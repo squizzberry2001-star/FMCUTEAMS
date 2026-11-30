@@ -430,9 +430,13 @@ function normalizePicForMatch(name: string): string {
 
 export function matchOrRegisterUserByName(
   rawName: string,
-  usersList: User[]
+  usersList: User[],
+  jobTitle?: string
 ): { user: User; isNew: boolean } {
   const clean = String(rawName || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanJobTitle = String(jobTitle || '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -443,18 +447,28 @@ export function matchOrRegisterUserByName(
         id: '',
         name: '',
         email: '',
-        role: 'FMCU Specialist',
+        role: cleanJobTitle || 'FMCU Specialist',
         isAdmin: false,
       },
       isNew: false,
     };
   }
 
+  const enrichRole = (u: User): User => {
+    if (
+      cleanJobTitle &&
+      (!u.role || /^(fmcu specialist|staff|user|-)$/i.test(u.role.trim()))
+    ) {
+      u.role = cleanJobTitle;
+    }
+    return u;
+  };
+
   const norm = normalizePicForMatch(clean);
 
   // 1. Exact or normalized match
   const exact = usersList.find((u) => normalizePicForMatch(u.name || '') === norm);
-  if (exact) return { user: exact, isNew: false };
+  if (exact) return { user: enrichRole(exact), isNew: false };
 
   // 2. Token + Initial match (e.g. "M. Ghifary" / "M Ghifary" vs "Muhammad Ghifary")
   const tokens = norm.split(' ').filter((t) => t.length >= 1);
@@ -485,7 +499,7 @@ export function matchOrRegisterUserByName(
       bestUser = u;
     }
   }
-  if (bestUser) return { user: bestUser, isNew: false };
+  if (bestUser) return { user: enrichRole(bestUser), isNew: false };
 
   // 3. Auto-register new employee account with default password "0000" (deterministic unique slug)
   const baseSlug = clean
@@ -502,7 +516,7 @@ export function matchOrRegisterUserByName(
     id: candidateId,
     name: clean,
     email: `${baseSlug.replace(/-/g, '.')}@fmcu.com`,
-    role: 'FMCU Specialist',
+    role: cleanJobTitle || 'FMCU Specialist',
     password: '0000',
     isAdmin: false,
     avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
@@ -537,6 +551,121 @@ function classifyNonVisitCategory(desc: string, loc: string): ScheduleCategory {
   return 'OPERATION';
 }
 
+interface ScheduleSheetColumnMap {
+  startRow: number;
+  nameCol: number;
+  jobTitleCol: number;
+  startDateCol: number;
+  startTimeCol: number;
+  endDateCol: number;
+  endTimeCol: number;
+  descCol: number;
+  locCol: number;
+}
+
+/**
+ * Dynamically detect schedule column indices per worksheet.
+ * Seamlessly supports:
+ * - Legacy 7-column template: Nama | Start Date | Start Time | End Date | End Time | Description | Location
+ * - New 8-column template:    Nama | Job Title | Start Date | Start Time | End Date | End Time | Description | Location
+ * - Any future extra/reordered columns (e.g., NIK, Area, Division)
+ */
+function detectScheduleColumnMap(rows: any[][]): ScheduleSheetColumnMap {
+  const fallback7: ScheduleSheetColumnMap = {
+    startRow: 0,
+    nameCol: 0,
+    jobTitleCol: -1,
+    startDateCol: 1,
+    startTimeCol: 2,
+    endDateCol: 3,
+    endTimeCol: 4,
+    descCol: 5,
+    locCol: 6,
+  };
+
+  for (let i = 0; i < Math.min(12, rows.length); i++) {
+    const row = rows[i];
+    if (!Array.isArray(row) || row.length < 3) continue;
+
+    let nameCol = -1;
+    let jobTitleCol = -1;
+    let startDateCol = -1;
+    let startTimeCol = -1;
+    let endDateCol = -1;
+    let endTimeCol = -1;
+    let descCol = -1;
+    let locCol = -1;
+
+    for (let c = 0; c < row.length; c++) {
+      const h = String(row[c] ?? '')
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+      if (!h) continue;
+
+      if (nameCol < 0 && /^(nama(\s*(lengkap|karyawan|pic|personil|staff))?|name|pic|personil|trainer)$/.test(h)) {
+        nameCol = c;
+      } else if (jobTitleCol < 0 && /^(job\s*title|jabatan|posisi|position|role|title|divisi|department)$/.test(h)) {
+        jobTitleCol = c;
+      } else if (startDateCol < 0 && /^(start\s*date|tanggal(\s*mulai)?|tgl(\s*mulai)?|date)$/.test(h)) {
+        startDateCol = c;
+      } else if (startTimeCol < 0 && /^(start\s*time|jam\s*mulai|waktu\s*mulai|mulai)$/.test(h)) {
+        startTimeCol = c;
+      } else if (endDateCol < 0 && /^(end\s*date|tanggal\s*selesai|tgl\s*selesai)$/.test(h)) {
+        endDateCol = c;
+      } else if (endTimeCol < 0 && /^(end\s*time|jam\s*selesai|waktu\s*selesai|selesai)$/.test(h)) {
+        endTimeCol = c;
+      } else if (descCol < 0 && /^(description|deskripsi|agenda|kegiatan|aktivitas|activity|detail)$/.test(h)) {
+        descCol = c;
+      } else if (locCol < 0 && /^(location|lokasi|toko|store|tempat|cabang)$/.test(h)) {
+        locCol = c;
+      }
+    }
+
+    const matchedCount = [nameCol, startDateCol, descCol, locCol].filter((v) => v >= 0).length;
+    if (matchedCount >= 2 && (nameCol >= 0 || startDateCol >= 0)) {
+      const resolvedName = nameCol >= 0 ? nameCol : 0;
+      const resolvedStartDate =
+        startDateCol >= 0 ? startDateCol : jobTitleCol === 1 ? 2 : resolvedName + 1;
+      return {
+        startRow: i + 1,
+        nameCol: resolvedName,
+        jobTitleCol,
+        startDateCol: resolvedStartDate,
+        startTimeCol: startTimeCol >= 0 ? startTimeCol : resolvedStartDate + 1,
+        endDateCol: endDateCol >= 0 ? endDateCol : resolvedStartDate + 2,
+        endTimeCol: endTimeCol >= 0 ? endTimeCol : resolvedStartDate + 3,
+        descCol: descCol >= 0 ? descCol : resolvedStartDate + 4,
+        locCol: locCol >= 0 ? locCol : resolvedStartDate + 5,
+      };
+    }
+  }
+
+  // Headerless fallback: detect if Col B (index 1) is text (Job Title) while Col C (index 2) is a valid date
+  for (let i = 0; i < Math.min(5, rows.length); i++) {
+    const row = rows[i];
+    if (!Array.isArray(row) || row.length < 7) continue;
+    const col1Date = parseExcelSerialDate(row[1]);
+    const col2Date = parseExcelSerialDate(row[2]);
+    if (!col1Date && col2Date) {
+      return {
+        startRow: i,
+        nameCol: 0,
+        jobTitleCol: 1,
+        startDateCol: 2,
+        startTimeCol: 3,
+        endDateCol: 4,
+        endTimeCol: 5,
+        descCol: 6,
+        locCol: 7,
+      };
+    }
+  }
+
+  return fallback7;
+}
+
 // ============================================================================
 // PARSE SINGLE EXCEL WORKSHEET FOLLOWING STRICT FMCU CORPORATE RULES
 // ============================================================================
@@ -547,7 +676,7 @@ export function parseScheduleExcelSheet(
 ): ParsedExcelScheduleSummary {
   const rows: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
   const allStores = getMasterStores();
-  const workingUsers: User[] = [...existingUsers];
+  const workingUsers: User[] = existingUsers.map((u) => ({ ...u }));
 
   const agendas: ScheduleAgenda[] = [];
   const matchedUsersSet = new Set<string>();
@@ -562,47 +691,35 @@ export function parseScheduleExcelSheet(
   let offCount = 0;
   let cutiCount = 0;
 
-  // Detect header row (supports Indonesian/English variants)
-  let startRow = 0;
-  for (let i = 0; i < Math.min(10, rows.length); i++) {
-    const firstCell = String(rows[i]?.[0] || '')
-      .trim()
-      .toLowerCase();
-    const secondCell = String(rows[i]?.[1] || '')
-      .trim()
-      .toLowerCase();
-    if (
-      firstCell === 'nama' ||
-      firstCell === 'name' ||
-      firstCell === 'pic' ||
-      secondCell.includes('start date') ||
-      secondCell.includes('tanggal')
-    ) {
-      startRow = i + 1;
-      break;
-    }
-  }
+  // Dynamically map columns per worksheet (supports 7-col legacy & 8-col Job Title format)
+  const colMap = detectScheduleColumnMap(rows);
+  const startRow = colMap.startRow;
 
   let lastValidRawName = '';
+  let lastValidJobTitle = '';
   const safeSheetSlug = sheetName.replace(/[^a-zA-Z0-9_-]/g, '') || 'Sheet';
 
   for (let r = startRow; r < rows.length; r++) {
     const row = rows[r];
     if (!row || row.length < 2) {
       lastValidRawName = '';
+      lastValidJobTitle = '';
       continue;
     }
 
-    const rawName = String(row[0] || '').trim();
-    const rawStartDate = row[1];
-    const rawStartTime = row[2];
-    const rawEndDate = row[3];
-    const rawEndTime = row[4];
-    const rawDesc = String(row[5] || '').trim();
-    const rawLoc = String(row[6] || '').trim();
+    const rawName = String(row[colMap.nameCol] ?? '').trim();
+    const rawJobTitle =
+      colMap.jobTitleCol >= 0 ? String(row[colMap.jobTitleCol] ?? '').trim() : '';
+    const rawStartDate = row[colMap.startDateCol];
+    const rawStartTime = row[colMap.startTimeCol];
+    const rawEndDate = row[colMap.endDateCol];
+    const rawEndTime = row[colMap.endTimeCol];
+    const rawDesc = String(row[colMap.descCol] ?? '').trim();
+    const rawLoc = String(row[colMap.locCol] ?? '').trim();
 
     if (!rawName && !rawStartDate && !rawDesc && !rawLoc) {
       lastValidRawName = '';
+      lastValidJobTitle = '';
       continue;
     }
 
@@ -614,12 +731,20 @@ export function parseScheduleExcelSheet(
     // Carry forward merged-cell PIC name ONLY if this row has a valid date + activity
     const effectiveRawName = rawName || (rawStartDate && (rawDesc || rawLoc) ? lastValidRawName : '');
     if (!effectiveRawName) continue;
-    if (rawName) lastValidRawName = rawName;
+    if (rawName) {
+      lastValidRawName = rawName;
+      lastValidJobTitle = rawJobTitle;
+    }
+    const effectiveJobTitle = rawJobTitle || lastValidJobTitle;
 
     const dateStr = parseExcelSerialDate(rawStartDate);
     if (!dateStr) continue;
 
-    const { user: matchedUser, isNew } = matchOrRegisterUserByName(effectiveRawName, workingUsers);
+    const { user: matchedUser, isNew } = matchOrRegisterUserByName(
+      effectiveRawName,
+      workingUsers,
+      effectiveJobTitle
+    );
     if (!matchedUser || !matchedUser.name) continue;
     if (isNew) newUsersCount++;
 
@@ -861,20 +986,23 @@ export function parseScheduleExcelSheet(
             });
           });
         } else {
-          // Fallback if Col G is empty but Col F has store name after 'Visit Store'
-          const { store: matchedStore, cleanName } = matchStoreFromLocationPart(
-            cleanPointTitle,
-            allStores
-          );
+          // Fallback if Location column is empty: check if Description contains a store name after 'Visit Store'
+          const strippedAfterVisit = cleanPointTitle
+            .replace(/^(?:visit\s*store|visit|refershment\s*qsc|refreshment\s*qsc)\s*[-:–]?\s*/i, '')
+            .trim();
+          const hasExplicitStoreInTitle = strippedAfterVisit.length >= 2;
+          const { store: matchedStore, cleanName } = hasExplicitStoreInTitle
+            ? matchStoreFromLocationPart(strippedAfterVisit, allStores)
+            : { store: null, cleanName: '' };
           const storeCode = matchedStore ? matchedStore.code : 'STORE';
-          const storeName = matchedStore ? matchedStore.name : cleanName || cleanPointTitle;
+          const storeName = matchedStore ? matchedStore.name : cleanName;
           const bestieOwner = matchedStore ? getBestieByStoreCode(matchedStore.code) : '';
           if (matchedStore) matchedStoresSet.add(matchedStore.code);
           visitCount++;
 
           agendas.push({
             id: `xl-${safeSheetSlug}-${r}-${idx}`,
-            title: `${visitPrefix} - ${storeName}`,
+            title: storeName ? `${visitPrefix} - ${storeName}` : `${visitPrefix} (Toko Belum Ditentukan)`,
             date: dateStr,
             endDate: endDateStr,
             time: startTime,
@@ -882,7 +1010,7 @@ export function parseScheduleExcelSheet(
             category: 'VISIT',
             location: matchedStore
               ? `${matchedStore.name} (${matchedStore.code}) - ${matchedStore.city}`
-              : storeName,
+              : storeName || 'Belum Ditentukan',
             pic: matchedUser.name,
             description: descPart,
             rawDescription: rawDesc,
@@ -1047,7 +1175,7 @@ export async function parseScheduleExcelFile(
   const availableSheets: string[] = workbook.SheetNames || [];
 
   const combinedAgendas: ScheduleAgenda[] = [];
-  let workingUsers = [...existingUsers];
+  let workingUsers = existingUsers.map((u) => ({ ...u }));
   let totalVisit = 0;
   let totalNso = 0;
   let totalNonStore = 0;

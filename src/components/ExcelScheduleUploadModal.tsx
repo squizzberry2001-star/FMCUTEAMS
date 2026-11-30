@@ -74,7 +74,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
     } catch (err: any) {
       console.error('Excel Parsing Error:', err);
       setErrorMessage(
-        err?.message || 'Gagal mengekstrak berkas Excel. Pastikan format kolom sesuai template (Nama, Start Date, Start Time, End Date, End Time, Description, Location).'
+        err?.message || 'Gagal mengekstrak berkas Excel. Pastikan format kolom sesuai template (7 kolom standar atau 8 kolom dengan Job Title: Nama, [Job Title], Start Date, Start Time, End Date, End Time, Description, Location).'
       );
     } finally {
       setIsParsing(false);
@@ -204,7 +204,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-medium truncate">
-                Membaca jadwal kerja 7 kolom resmi, auto klasifikasi nama, tanggal, jam 24H, dan toko
+                Membaca jadwal 7 kolom &amp; 8 kolom (+ Job Title), auto klasifikasi nama, tanggal, jam 24H, dan toko
               </p>
             </div>
           </div>
@@ -273,7 +273,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                     Klik untuk memilih berkas Excel atau Drag & Drop di sini
                   </h4>
                   <p className="text-xs text-slate-400 font-medium mt-1">
-                    Mendukung berkas Excel (.xlsx / .xls) template "TEMPLET EXCEL JADWAL"
+                    Mendukung template Excel (.xlsx / .xls) format 7 kolom maupun 8 kolom (+ Job Title) &amp; multi-sheet
                   </p>
                 </div>
               )}
