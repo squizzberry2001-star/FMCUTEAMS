@@ -29,9 +29,17 @@ import {
   flushPendingSchedulesQueue,
   fetchMasterStoresFromCloud,
   subscribeMasterStoresCloudSync,
+  saveAgendasToIdb,
+  loadAgendasFromIdb,
+  saveUsersToIdb,
+  loadUsersFromIdb,
   type CloudSyncResult,
 } from './services/cloudScheduleSyncService';
-import { fetchAllVisitReportsFromCloud } from './services/crossDeviceVisitSyncService';
+import {
+  fetchAllVisitReportsFromCloud,
+  cacheVisitReportSafelyToLocal,
+  purgeBloatedVisitReportsFromLocalStorage,
+} from './services/crossDeviceVisitSyncService';
 import {
   initSilentBackgroundPositioning,
   hydrateAgendasWithLocalAttendance,
@@ -49,7 +57,6 @@ import {
   stopLivePresenceHeartbeat,
 } from './services/userLivePresenceService';
 import {
-  fetchOnlineUserPasswords,
   mergeUsersWithOnlinePasswords,
   USER_PASSWORD_SYNC_EVENT,
   FMCU_USERS_STORAGE_KEY,
@@ -298,24 +305,38 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Save master agendas to localStorage safely
+  const hasHydratedDurableRef = useRef(false);
+  const [isInitialCloudSyncing, setIsInitialCloudSyncing] = useState(true);
+
+  // Save master agendas to durable IndexedDB (unlimited quota) + best-effort localStorage
   useEffect(() => {
     try {
       localStorage.setItem('fmcu_agendas_master_v6', JSON.stringify(agendas));
     } catch (e) {
       console.warn('localStorage agendas quota warning:', e);
     }
+    if (hasHydratedDurableRef.current && agendas.length > 0) {
+      saveAgendasToIdb(agendas, 'local');
+    }
   }, [agendas]);
 
   // ==========================================================================
   // CROSS-DEVICE REAL-TIME ONLINE SCHEDULE SYNC (Cloudflare D1 + GAS Vault)
+  // - Schedules sync FIRST & INDEPENDENTLY (never blocked by 22 MB visit reports!)
+  // - D1-quota-friendly intervals (2 min schedules, 10 min users/stores, 3 min reports)
+  // - Durable IndexedDB cache guarantees 0ms instant restore on mobile reload
   // ==========================================================================
-  const isSyncingCloudRef = useRef(false);
+  const isSyncingSchedulesRef = useRef(false);
+  const isSyncingUsersRef = useRef(false);
+  const isSyncingReportsRef = useRef(false);
+  const lastScheduleSyncMsRef = useRef(0);
+  const lastUsersSyncMsRef = useRef(0);
+  const lastReportsSyncMsRef = useRef(0);
   const lastMasterStoreSyncRef = useRef(0);
 
   const syncMasterStoresFromCloud = async (force = false) => {
     const nowMs = Date.now();
-    if (!force && nowMs - lastMasterStoreSyncRef.current < 30000) return;
+    if (!force && nowMs - lastMasterStoreSyncRef.current < 600_000) return;
     lastMasterStoreSyncRef.current = nowMs;
 
     try {
@@ -338,31 +359,33 @@ export const App: React.FC = () => {
     }
   };
 
-  const syncSchedulesFromCloud = async () => {
-    if (isSyncingCloudRef.current) return;
-    isSyncingCloudRef.current = true;
+  // Background users + online passwords sync (1 single call, never duplicated!)
+  const syncUsersAndPasswordsBackground = async (force = false) => {
+    const nowMs = Date.now();
+    if (isSyncingUsersRef.current) return;
+    if (!force && nowMs - lastUsersSyncMsRef.current < 600_000) return;
+    isSyncingUsersRef.current = true;
     try {
-      // Retry any offline/failed bulk import queue first
-      if (getPendingSchedulesQueue()) {
-        await flushPendingSchedulesQueue();
+      const cloudUsers = await fetchUsersFromCloud(force).catch(() => null);
+      if (!cloudUsers || !Array.isArray(cloudUsers) || cloudUsers.length === 0) return;
+      lastUsersSyncMsRef.current = Date.now();
+
+      const writeProtected = isScheduleSyncProtected();
+      const cleanName = (n: string) =>
+        (n || '').toLowerCase().replace(/\([^)]+\)\s*/g, '').replace(/\s+/g, ' ').trim();
+
+      // Extract passwords directly from the single users fetch (eliminates redundant DB scan)
+      const cloudPasswords: Record<string, string> = {};
+      for (const cu of cloudUsers) {
+        if (cu?.name && cu?.password) {
+          const k = cleanName(cu.name);
+          if (k) cloudPasswords[k] = String(cu.password).trim();
+          if (cu.id) cloudPasswords[String(cu.id)] = String(cu.password).trim();
+        }
       }
 
-      const [cloudAgendas, cloudUsers, cloudReports, rawCloudPasswords] = await Promise.all([
-        fetchSchedulesFromCloud(),
-        fetchUsersFromCloud().catch(() => null),
-        fetchAllVisitReportsFromCloud(true).catch(() => null),
-        fetchOnlineUserPasswords().catch(() => ({} as Record<string, string>)),
-      ]);
-      const cloudPasswords: Record<string, string> = (rawCloudPasswords as Record<string, string>) || {};
-
-      // Never overwrite local agendas/users while a bulk write is in-flight or pending retry
-      const writeProtected = isScheduleSyncProtected() || getPendingSchedulesQueue() !== null;
-
-      // Cross-device user sync (newly auto-registered Excel PICs) + online password sync
-      if (!writeProtected && cloudUsers && Array.isArray(cloudUsers) && cloudUsers.length > 0) {
+      if (!writeProtected) {
         setUsers((prev) => {
-          const cleanName = (n: string) =>
-            (n || '').toLowerCase().replace(/\([^)]+\)\s*/g, '').replace(/\s+/g, ' ').trim();
           const byKey = new Map(prev.map((u) => [cleanName(u.name), u]));
           let changed = false;
           for (const cu of cloudUsers) {
@@ -373,19 +396,27 @@ export const App: React.FC = () => {
               changed = true;
             }
           }
-          return changed ? Array.from(byKey.values()) : prev;
+          const next = changed ? Array.from(byKey.values()) : prev;
+          const { updatedList, hasChanges } = mergeUsersWithOnlinePasswords(next, cloudPasswords);
+          const finalUsers = hasChanges ? updatedList : next;
+          if (changed || hasChanges) {
+            saveUsersToIdb(finalUsers);
+            return finalUsers;
+          }
+          return prev;
         });
-      }
-
-      if (cloudPasswords && Object.keys(cloudPasswords).length > 0) {
+      } else if (Object.keys(cloudPasswords).length > 0) {
         setUsers((prev) => {
           const { updatedList, hasChanges } = mergeUsersWithOnlinePasswords(prev, cloudPasswords);
           return hasChanges ? updatedList : prev;
         });
+      }
+
+      if (Object.keys(cloudPasswords).length > 0) {
         setUser((prevUser) => {
           if (!prevUser) return null;
-          const cleanName = prevUser.name.toLowerCase().replace(/\([^)]+\)\s*/g, '').trim();
-          const onlinePass = cloudPasswords[cleanName] || (prevUser.id ? cloudPasswords[String(prevUser.id)] : undefined);
+          const k = cleanName(prevUser.name);
+          const onlinePass = cloudPasswords[k] || (prevUser.id ? cloudPasswords[String(prevUser.id)] : undefined);
           if (onlinePass && onlinePass !== prevUser.password) {
             const next = { ...prevUser, password: onlinePass, nik: prevUser.nik || onlinePass };
             try {
@@ -398,67 +429,118 @@ export const App: React.FC = () => {
           return prevUser;
         });
       }
+    } catch (err) {
+      console.warn('Cloud users sync warning:', err);
+    } finally {
+      isSyncingUsersRef.current = false;
+    }
+  };
 
-      // Cache cloud reports to localStorage so that all components instantly have updated reports
-      if (cloudReports && Array.isArray(cloudReports) && cloudReports.length > 0) {
-        for (const rep of cloudReports) {
-          const repKey = `fmcu_visit_report_${rep.agendaId || rep.id}`;
-          try {
-            const existingRaw = localStorage.getItem(repKey);
-            if (existingRaw) {
-              const existingParsed = JSON.parse(existingRaw);
-              const localMs = Number(existingParsed.updatedAtMs || 0);
-              const remoteMs = Number(rep.updatedAtMs || 0);
-              // Do NOT overwrite if local copy has fresher unsynced changes!
-              if (localMs > remoteMs) continue;
-            }
-            localStorage.setItem(repKey, JSON.stringify(rep));
-          } catch {
-            // ignore quota
-          }
-        }
+  // Non-blocking background visit reports sync:
+  // NEVER delays schedules & ALWAYS stores heavy base64 photos in IndexedDB (not localStorage!)
+  const syncVisitReportsBackground = async (force = false) => {
+    const nowMs = Date.now();
+    if (isSyncingReportsRef.current) return;
+    if (!force && nowMs - lastReportsSyncMsRef.current < 180_000) return;
+    isSyncingReportsRef.current = true;
+    try {
+      const cloudReports = await fetchAllVisitReportsFromCloud(false).catch(() => null);
+      if (!cloudReports || !Array.isArray(cloudReports) || cloudReports.length === 0) return;
+      lastReportsSyncMsRef.current = Date.now();
+
+      const reportMap = new Map<string, any>();
+      for (const rep of cloudReports) {
+        cacheVisitReportSafelyToLocal(rep);
+        if (rep.agendaId) reportMap.set(String(rep.agendaId), rep);
+        if (rep.id) reportMap.set(String(rep.id), rep);
       }
 
-      // Guard: Do NOT let polling overwrite local agendas while a write is protected or queued
-      if (!writeProtected && cloudAgendas !== null) {
-        const deletedIds = getDeletedAgendaIds();
-        if (cloudAgendas.length > 0 || deletedIds.size > 0) {
-          let hydratedCloud = hydrateAgendasWithLocalAttendance(cloudAgendas);
-
-          if (cloudReports && cloudReports.length > 0) {
-            const reportMap = new Map<string, any>();
-            cloudReports.forEach((r) => {
-              if (r.agendaId) reportMap.set(r.agendaId, r);
-              if (r.id) reportMap.set(r.id, r);
-            });
-
-            hydratedCloud = hydratedCloud.map((a) => {
-              const matchedRep = reportMap.get(a.id);
-              if (matchedRep) {
-                return {
-                  ...a,
-                  completed: true,
-                  actualIn: a.actualIn || matchedRep.actualIn,
-                  actualOut: a.actualOut || matchedRep.actualOut,
-                };
-              }
-              return a;
-            });
+      // Gently patch completion & actual IN/OUT status onto already-displayed agendas
+      setAgendas((prev) => {
+        let changed = false;
+        const patched = prev.map((a) => {
+          const matchedRep = reportMap.get(String(a.id));
+          if (!matchedRep) return a;
+          const nextIn = a.actualIn || matchedRep.actualIn;
+          const nextOut = a.actualOut || matchedRep.actualOut;
+          if (a.completed && a.actualIn === nextIn && a.actualOut === nextOut) {
+            return a;
           }
+          changed = true;
+          return {
+            ...a,
+            completed: true,
+            actualIn: nextIn,
+            actualOut: nextOut,
+          };
+        });
+        if (changed) {
+          saveAgendasToIdb(patched, 'cloud');
+          return patched;
+        }
+        return prev;
+      });
+    } catch (err) {
+      console.warn('Cloud visit reports background sync warning:', err);
+    } finally {
+      isSyncingReportsRef.current = false;
+    }
+  };
 
+  const syncSchedulesFromCloud = async (force = false) => {
+    const nowMs = Date.now();
+    if (isSyncingSchedulesRef.current) return;
+    // Throttle rapid focus/visibility triggers to minimum 30s unless explicitly forced
+    if (!force && nowMs - lastScheduleSyncMsRef.current < 30_000) return;
+
+    isSyncingSchedulesRef.current = true;
+    try {
+      // Retry any offline/failed bulk import queue first (smartly skips D1 if quota exhausted)
+      if (getPendingSchedulesQueue()) {
+        await flushPendingSchedulesQueue();
+      }
+
+      // PRIORITY 1: Fetch schedules IMMEDIATELY & ALONE (never wait on 22 MB visit_reports!)
+      const cloudAgendas = await fetchSchedulesFromCloud();
+      const writeProtected = isScheduleSyncProtected();
+
+      if (!writeProtected && cloudAgendas !== null) {
+        lastScheduleSyncMsRef.current = Date.now();
+        const deletedIds = getDeletedAgendaIds();
+
+        if (cloudAgendas.length > 0) {
+          const hydratedCloud = hydrateAgendasWithLocalAttendance(cloudAgendas);
           const filteredCloud = hydratedCloud.filter((a) => !deletedIds.has(String(a.id)));
           const cloudIdSet = new Set(filteredCloud.map((a) => a.id));
 
           setAgendas((prev) => {
-            // Cloud is the master cross-device source of truth!
-            // Keep un-synced local drafts (draft-, local-) that are not deleted
+            // Preserve completion flags already patched from local reports or unsynced drafts
+            const prevCompletedMap = new Map(
+              prev
+                .filter((a) => a.completed || a.actualIn || a.actualOut)
+                .map((a) => [a.id, a])
+            );
+            const enrichedCloud = filteredCloud.map((a) => {
+              const prevMatch = prevCompletedMap.get(a.id);
+              if (!prevMatch) return a;
+              return {
+                ...a,
+                completed: a.completed || prevMatch.completed,
+                actualIn: a.actualIn || prevMatch.actualIn,
+                actualOut: a.actualOut || prevMatch.actualOut,
+              };
+            });
+
             const unsyncedLocal = prev.filter(
               (a) =>
                 !cloudIdSet.has(a.id) &&
                 !deletedIds.has(String(a.id)) &&
                 (a.id.startsWith('local-') || a.id.startsWith('draft-'))
             );
-            const merged = unsyncedLocal.length > 0 ? [...unsyncedLocal, ...filteredCloud] : filteredCloud;
+            const merged = unsyncedLocal.length > 0 ? [...unsyncedLocal, ...enrichedCloud] : enrichedCloud;
+
+            // Persist immediately to durable IndexedDB so mobile never loses schedules on reload
+            saveAgendasToIdb(merged, 'cloud');
 
             const buildSig = (list: ScheduleAgenda[]) =>
               list
@@ -473,48 +555,103 @@ export const App: React.FC = () => {
             }
             return prev;
           });
+        } else if (cloudAgendas.length === 0 && deletedIds.size > 0) {
+          // Safety guard: NEVER wipe a populated schedule (>5 items) to [] on an unexpected empty cloud response
+          setAgendas((prev) => (prev.length <= 5 ? [] : prev));
         }
       }
+
+      // PRIORITY 2 & 3: Fire users & visit reports completely in the background (non-blocking!)
+      void syncUsersAndPasswordsBackground(force);
+      void syncVisitReportsBackground(force);
     } catch (err) {
       console.warn('Cloud schedule sync warning:', err);
     } finally {
-      isSyncingCloudRef.current = false;
+      isSyncingSchedulesRef.current = false;
+      setIsInitialCloudSyncing(false);
     }
   };
 
   useEffect(() => {
-    // 1. Initial sync on load (Schedules + Master Toko IDB/Cloud hydration)
-    syncSchedulesFromCloud();
-    syncMasterStoresFromCloud(true);
+    let active = true;
 
-    // 2. Poll every 5 seconds when tab is active so changes from other devices appear online
+    // 0. Boot-time cleanup: migrate any bloated multi-MB visit reports out of 5 MB localStorage into IndexedDB
+    purgeBloatedVisitReportsFromLocalStorage();
+
+    // 1. Instant IndexedDB durable hydration (~15ms) BEFORE cloud fetch finishes
+    (async () => {
+      try {
+        const [idbSnap, idbUsers] = await Promise.all([
+          loadAgendasFromIdb(),
+          loadUsersFromIdb(),
+        ]);
+        if (!active) return;
+
+        if (idbUsers && idbUsers.length > 0) {
+          setUsers((prev) => (idbUsers.length > prev.length ? idbUsers : prev));
+        }
+
+        if (idbSnap && Array.isArray(idbSnap.agendas) && idbSnap.agendas.length > 0) {
+          const deletedIds = getDeletedAgendaIds();
+          const cleanedIdb = hydrateAgendasWithLocalAttendance(
+            idbSnap.agendas.filter((a) => !deletedIds.has(String(a.id)))
+          );
+          if (cleanedIdb.length > 0) {
+            setAgendas((prev) => {
+              // If localStorage previously failed quota and fell back to old seed (530 items),
+              // immediately restore the durable IndexedDB cloud snapshot!
+              const hasLocalV6 = (() => {
+                try {
+                  return Boolean(localStorage.getItem('fmcu_agendas_master_v6'));
+                } catch {
+                  return false;
+                }
+              })();
+              if (!hasLocalV6 || cleanedIdb.length > prev.length) {
+                return cleanedIdb;
+              }
+              return prev;
+            });
+          }
+        }
+      } finally {
+        hasHydratedDurableRef.current = true;
+        if (active) {
+          syncSchedulesFromCloud(true);
+          syncMasterStoresFromCloud(true);
+        }
+      }
+    })();
+
+    // 2. Quota-friendly background sync every 2 minutes when tab is active
+    //    (Protects Cloudflare D1 5M/day free tier from exhausting in 20 minutes!)
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && !document.hidden) {
-        syncSchedulesFromCloud();
+        syncSchedulesFromCloud(false);
         syncMasterStoresFromCloud(false);
       }
-    }, 5000);
+    }, 120_000);
 
-    // 3. Sync immediately when user focuses or switches back to the app
+    // 3. Sync when user switches back to the app (throttled to >= 30s internally)
     const handleVisibility = () => {
       if (!document.hidden) {
-        syncSchedulesFromCloud();
+        syncSchedulesFromCloud(false);
         syncMasterStoresFromCloud(false);
       }
     };
     const handleFocus = () => {
-      syncSchedulesFromCloud();
+      syncSchedulesFromCloud(false);
       syncMasterStoresFromCloud(false);
     };
     const handleOnline = () => {
-      syncSchedulesFromCloud();
+      syncSchedulesFromCloud(true);
       syncMasterStoresFromCloud(true);
     };
     const handleStorage = (e: StorageEvent) => {
       if (e.key === 'fmcu_agendas_master_v6' && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue);
-          if (Array.isArray(parsed)) setAgendas(parsed);
+          if (Array.isArray(parsed) && parsed.length > 0) setAgendas(parsed);
         } catch {
           // ignore
         }
@@ -540,11 +677,15 @@ export const App: React.FC = () => {
         const delId = String(payload.agendaId);
         markAgendaDeletedLocally(delId);
         setAgendas((prev) => prev.filter((a) => String(a.id) !== delId));
+        return;
       }
       if (payload && payload.type === 'MASTER_STORES_UPDATED') {
         hydrateMasterStoresFromIdb();
+        return;
       }
-      syncSchedulesFromCloud();
+      if (payload && (payload.type === 'SCHEDULES_UPDATED' || payload.type === 'SCHEDULE_SAVED')) {
+        syncSchedulesFromCloud(true);
+      }
     });
 
     const unsubMasterCloud = subscribeMasterStoresCloudSync(() => {
@@ -563,6 +704,7 @@ export const App: React.FC = () => {
     window.addEventListener('fmcu:schedule:deleted', handleScheduleDeletedEvent);
 
     return () => {
+      active = false;
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
@@ -760,7 +902,9 @@ export const App: React.FC = () => {
       nextAgendas = [...importedAgendas, ...keptOtherDates];
     }
 
-    // Immediate local persistence + state update BEFORE cloud push so Admin & User views update immediately
+    // Immediate local persistence (IndexedDB + localStorage) BEFORE cloud push so Admin & User views update immediately
+    saveAgendasToIdb(nextAgendas, 'import');
+    saveUsersToIdb(nextUsers);
     try {
       localStorage.setItem(FMCU_USERS_STORAGE_KEY, JSON.stringify(nextUsers));
       localStorage.setItem('fmcu_users_v5', JSON.stringify(nextUsers));
@@ -946,6 +1090,12 @@ export const App: React.FC = () => {
       )}
       <PwaInstallPrompt readyToShow={!showSplash} />
       <PageTransitionLoader visible={isPageTransitioning} />
+      {isInitialCloudSyncing && !showSplash && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9990] pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-900/90 text-white text-[11px] font-semibold shadow-lg backdrop-blur-md">
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+          <span>Menyinkronkan jadwal terbaru...</span>
+        </div>
+      )}
       <div className="h-screen w-full bg-[#F8F9FD] flex flex-col overflow-hidden relative select-none">
       {/* Admin / Executive Viewer Preview Floating Header */}
       {user.isAdmin && adminPreviewMode && (

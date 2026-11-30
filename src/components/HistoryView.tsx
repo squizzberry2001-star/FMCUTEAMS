@@ -19,7 +19,10 @@ import { DeveloperFooter } from './DeveloperFooter';
 import { LeaderboardTopVisit } from './LeaderboardTopVisit';
 import { ScheduleAgenda, User } from '../types';
 import { VisitReportData } from '../types/visitReport';
-import { fetchAllVisitReportsFromCloud } from '../services/crossDeviceVisitSyncService';
+import {
+  fetchAllVisitReportsFromCloud,
+  cacheVisitReportSafelyToLocal,
+} from '../services/crossDeviceVisitSyncService';
 import {
   getStoresWithOwnership,
   isSamePersonName,
@@ -231,28 +234,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [storeSearch, setStoreSearch] = useState('');
   const [cloudReports, setCloudReports] = useState<(VisitReportData & { updatedAtMs?: number })[]>([]);
 
-  // Real-time Cloud GDrive Visit Reports Fetcher
+  // Real-time Cloud GDrive Visit Reports Fetcher (throttled & localStorage-safe)
   useEffect(() => {
     let isMounted = true;
     const loadReports = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const reps = await fetchAllVisitReportsFromCloud(true);
+        const reps = await fetchAllVisitReportsFromCloud(false);
         if (isMounted && reps && Array.isArray(reps)) {
           setCloudReports(reps);
           for (const r of reps) {
-            const key = `fmcu_visit_report_${r.agendaId || r.id}`;
-            try {
-              const existingRaw = localStorage.getItem(key);
-              if (existingRaw) {
-                const existingParsed = JSON.parse(existingRaw);
-                const localMs = Number(existingParsed.updatedAtMs || 0);
-                const remoteMs = Number(r.updatedAtMs || 0);
-                if (localMs > remoteMs) continue; // Keep fresher local draft!
-              }
-              localStorage.setItem(key, JSON.stringify(r));
-            } catch {
-              // ignore storage quota
-            }
+            cacheVisitReportSafelyToLocal(r);
           }
         }
       } catch (e) {
@@ -261,7 +253,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     };
 
     loadReports();
-    const interval = setInterval(loadReports, 6000);
+    const interval = setInterval(loadReports, 120_000);
     return () => {
       isMounted = false;
       clearInterval(interval);

@@ -1,5 +1,11 @@
 import { VisitReportData, EvidencePhoto } from '../types/visitReport';
-import { CLOUDFLARE_D1_API_URL, GAS_VAULT_API_URL } from './cloudScheduleSyncService';
+import {
+  CLOUDFLARE_D1_API_URL,
+  GAS_VAULT_API_URL,
+  isD1QuotaExhausted,
+  inspectD1ErrorPayload,
+  clearD1QuotaCooldown,
+} from './cloudScheduleSyncService';
 
 // ============================================================================
 // CROSS-DEVICE REAL-TIME VISIT REPORT SYNC SERVICE
@@ -172,10 +178,12 @@ export function filterReportWithTombstones(report: VisitReportData & { updatedAt
   };
 }
 
-// In-memory cache to prevent redundant network fetches
+// In-memory cache & in-flight deduplication to prevent redundant 22 MB network fetches
 let cachedReportsList: (VisitReportData & { updatedAtMs?: number })[] | null = null;
 let lastCacheFetchTime = 0;
-const CACHE_TTL_MS = 3000; // 3 seconds TTL
+let inFlightReportsFetch: Promise<(VisitReportData & { updatedAtMs?: number })[]> | null = null;
+const CACHE_TTL_MS = 60_000; // 60 seconds TTL (protects D1 quota & prevents GAS 22 MB storms)
+const KEEP_ALIVE_MAX_BYTES = 48_000;
 
 // Open IndexedDB safely
 const openPhotoDb = (): Promise<IDBDatabase> => {
@@ -275,62 +283,233 @@ function sanitizeReportForCloud(report: VisitReportData): VisitReportData {
   };
 }
 
+function isHeavyInlinePhoto(val?: string | null): boolean {
+  if (!val || typeof val !== 'string') return false;
+  return val.length > 2000 && (val.startsWith('data:image') || val.startsWith('data:application'));
+}
+
+function buildLightVisitReportStub(
+  report: VisitReportData & { updatedAtMs?: number }
+): VisitReportData & { updatedAtMs?: number } {
+  return {
+    ...report,
+    storeFrontPhoto: isHeavyInlinePhoto(report.storeFrontPhoto) ? '__IDB__' : report.storeFrontPhoto,
+    qscSheetPhoto: isHeavyInlinePhoto(report.qscSheetPhoto) ? '__IDB__' : report.qscSheetPhoto,
+    qscSheetTop: isHeavyInlinePhoto(report.qscSheetTop) ? '__IDB__' : report.qscSheetTop,
+    qscSheetBottom: isHeavyInlinePhoto(report.qscSheetBottom) ? '__IDB__' : report.qscSheetBottom,
+    evidencePhotos: Array.isArray(report.evidencePhotos)
+      ? report.evidencePhotos.map((p) => ({
+          ...p,
+          photoUrl: isHeavyInlinePhoto(p.photoUrl) ? '__IDB__' : p.photoUrl,
+          rawPhotoUrl: isHeavyInlinePhoto(p.rawPhotoUrl) ? undefined : p.rawPhotoUrl,
+        }))
+      : report.evidencePhotos,
+    caPhotos: Array.isArray(report.caPhotos)
+      ? report.caPhotos.map((p) => ({
+          ...p,
+          photoUrl: isHeavyInlinePhoto(p.photoUrl) ? '__IDB__' : p.photoUrl,
+          rawPhotoUrl: isHeavyInlinePhoto(p.rawPhotoUrl) ? undefined : p.rawPhotoUrl,
+        }))
+      : report.caPhotos,
+  };
+}
+
 /**
- * Fetch all visit reports from Cloud Vault (with short caching)
- * Primary: Cloudflare D1 Edge SQLite (<100ms)
- * Backup: Google Apps Script Hidden Vault
+ * Safely cache a visit report locally without ever blowing up the browser's 5 MB localStorage quota.
+ * Heavy base64 photos are stored in IndexedDB while localStorage keeps only a lightweight (~2 KB) stub.
  */
-export async function fetchAllVisitReportsFromCloud(forceFresh = false): Promise<(VisitReportData & { updatedAtMs?: number })[]> {
+export function cacheVisitReportSafelyToLocal(
+  report: VisitReportData & { updatedAtMs?: number }
+): void {
+  if (!report || !(report.agendaId || report.id) || typeof localStorage === 'undefined') return;
+  const repKey = `${LOCAL_STORAGE_PREFIX}${report.agendaId || report.id}`;
+
+  try {
+    const existingRaw = localStorage.getItem(repKey);
+    if (existingRaw) {
+      const existingParsed = JSON.parse(existingRaw);
+      const localMs = Number(existingParsed?.updatedAtMs || 0);
+      const remoteMs = Number(report.updatedAtMs || 0);
+      if (localMs > remoteMs && remoteMs > 0) return;
+    }
+  } catch {
+    // ignore parse error
+  }
+
+  // Persist heavy base64 photos in IndexedDB (unlimited quota)
+  const hasAnyHeavyPhoto =
+    isHeavyInlinePhoto(report.storeFrontPhoto) ||
+    isHeavyInlinePhoto(report.qscSheetPhoto) ||
+    isHeavyInlinePhoto(report.qscSheetTop) ||
+    isHeavyInlinePhoto(report.qscSheetBottom) ||
+    (Array.isArray(report.evidencePhotos) && report.evidencePhotos.some((p) => isHeavyInlinePhoto(p.photoUrl))) ||
+    (Array.isArray(report.caPhotos) && report.caPhotos.some((p) => isHeavyInlinePhoto(p.photoUrl)));
+
+  if (hasAnyHeavyPhoto) {
+    saveVisitPhotosToIdb(repKey, {
+      storeFrontPhoto: report.storeFrontPhoto,
+      qscSheetPhoto: report.qscSheetPhoto,
+      qscSheetTop: report.qscSheetTop,
+      qscSheetBottom: report.qscSheetBottom,
+      evidencePhotos: report.evidencePhotos,
+      caPhotos: report.caPhotos,
+    });
+  }
+
+  // Always save ONLY the lightweight metadata stub to localStorage so schedules never hit QuotaExceededError
+  try {
+    const lightStub = buildLightVisitReportStub(report);
+    localStorage.setItem(repKey, JSON.stringify(lightStub));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+/**
+ * Boot-time migration: evicts any previously cached multi-megabyte visit reports (>100 KB)
+ * from localStorage into IndexedDB so mobile browsers immediately reclaim their 5 MB quota
+ * and can persist schedules cleanly.
+ */
+export function purgeBloatedVisitReportsFromLocalStorage(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const keysToCheck: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(LOCAL_STORAGE_PREFIX)) {
+        keysToCheck.push(k);
+      }
+    }
+    for (const k of keysToCheck) {
+      const raw = localStorage.getItem(k);
+      if (!raw || raw.length < 100_000) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          saveVisitPhotosToIdb(k, {
+            storeFrontPhoto: parsed.storeFrontPhoto,
+            qscSheetPhoto: parsed.qscSheetPhoto,
+            qscSheetTop: parsed.qscSheetTop,
+            qscSheetBottom: parsed.qscSheetBottom,
+            evidencePhotos: parsed.evidencePhotos,
+            caPhotos: parsed.caPhotos,
+          });
+          const lightStub = buildLightVisitReportStub(parsed);
+          localStorage.setItem(k, JSON.stringify(lightStub));
+        }
+      } catch {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller ? controller.signal : undefined,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch all visit reports from Cloud Vault (with deduplication, timeout & 60s caching).
+ * Primary: Cloudflare D1 Edge SQLite (auto-bypassed when D1 quota cooldown is active)
+ * Backup: Google Apps Script Hidden Vault (bounded timeout so it never hangs forever)
+ */
+export async function fetchAllVisitReportsFromCloud(
+  forceFresh = false
+): Promise<(VisitReportData & { updatedAtMs?: number })[]> {
   const now = Date.now();
   if (!forceFresh && cachedReportsList && now - lastCacheFetchTime < CACHE_TTL_MS) {
     return cachedReportsList;
   }
 
-  // 1. Primary: Cloudflare D1 Edge SQLite (<100ms)
-  try {
-    const res = await fetch(CLOUDFLARE_D1_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'db_get_collection',
-        collection: D1_REPORTS_COLLECTION,
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json().catch(() => null);
-      if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
-        cachedReportsList = json.data.map((r: any) => filterReportWithTombstones(r));
-        lastCacheFetchTime = now;
-        return cachedReportsList || [];
-      }
-    }
-  } catch (err) {
-    console.warn('fetchAllVisitReportsFromCloud D1 error:', err);
+  // Deduplicate concurrent fetches across App, AdminPortal, HistoryView
+  if (inFlightReportsFetch) {
+    return inFlightReportsFetch;
   }
 
-  // 2. Backup Fallback: Google Apps Script Hidden Vault
-  try {
-    const res = await fetch(GAS_VAULT_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'db_get_collection',
-        collection: GAS_VISIT_REPORTS_COLLECTION,
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json().catch(() => null);
-      if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
-        cachedReportsList = json.data.map((r: any) => filterReportWithTombstones(r));
-        lastCacheFetchTime = now;
-        return cachedReportsList || [];
+  inFlightReportsFetch = (async () => {
+    try {
+      // 1. Primary: Cloudflare D1 Edge SQLite (skipped in 0ms when quota cooldown active)
+      if (!isD1QuotaExhausted()) {
+        try {
+          const res = await fetchWithTimeout(
+            `${CLOUDFLARE_D1_API_URL}?t=${Date.now()}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'db_get_collection',
+                collection: D1_REPORTS_COLLECTION,
+              }),
+            },
+            12_000
+          );
+          if (res.ok) {
+            const json = await res.json().catch(() => null);
+            if (json && json.status === 'ERROR') {
+              inspectD1ErrorPayload(500, String(json.message || ''));
+            } else if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
+              clearD1QuotaCooldown();
+              cachedReportsList = json.data.map((r: any) => filterReportWithTombstones(r));
+              lastCacheFetchTime = Date.now();
+              return cachedReportsList || [];
+            }
+          } else {
+            const errText = await res.text().catch(() => '');
+            inspectD1ErrorPayload(res.status, errText);
+          }
+        } catch (err) {
+          console.warn('fetchAllVisitReportsFromCloud D1 error:', err);
+        }
       }
-    }
-  } catch (err) {
-    console.warn('fetchAllVisitReportsFromCloud GAS fallback warning:', err);
-  }
 
-  return cachedReportsList || [];
+      // 2. Backup Fallback: Google Apps Script Hidden Vault (45s bounded timeout)
+      try {
+        const res = await fetchWithTimeout(
+          `${GAS_VAULT_API_URL}?t=${Date.now()}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'db_get_collection',
+              collection: GAS_VISIT_REPORTS_COLLECTION,
+            }),
+          },
+          45_000
+        );
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
+            cachedReportsList = json.data.map((r: any) => filterReportWithTombstones(r));
+            lastCacheFetchTime = Date.now();
+            return cachedReportsList || [];
+          }
+        }
+      } catch (err) {
+        console.warn('fetchAllVisitReportsFromCloud GAS fallback warning:', err);
+      }
+
+      return cachedReportsList || [];
+    } finally {
+      inFlightReportsFetch = null;
+    }
+  })();
+
+  return inFlightReportsFetch;
 }
 
 /**
@@ -389,42 +568,8 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
   };
 
   // 1. Instant local persistence & multi-tab broadcast (0ms latency)
-  try {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}${report.agendaId}`, JSON.stringify(enrichedReport));
-  } catch {
-    try {
-      // Light copy if localStorage quota exceeded
-      // NOTE: Use '__IDB__' so the app knows a photo exists and restores it from IndexedDB!
-      const lightCopy = {
-        ...enrichedReport,
-        storeFrontPhoto: enrichedReport.storeFrontPhoto ? '__IDB__' : '',
-        qscSheetPhoto: enrichedReport.qscSheetPhoto ? '__IDB__' : '',
-        qscSheetTop: enrichedReport.qscSheetTop ? '__IDB__' : '',
-        qscSheetBottom: enrichedReport.qscSheetBottom ? '__IDB__' : '',
-        evidencePhotos: (enrichedReport.evidencePhotos || []).map((p) => ({
-          ...p,
-          photoUrl: p.photoUrl ? '__IDB__' : '',
-        })),
-        caPhotos: (enrichedReport.caPhotos || []).map((p) => ({
-          ...p,
-          photoUrl: p.photoUrl ? '__IDB__' : '',
-        })),
-      };
-      localStorage.setItem(`${LOCAL_STORAGE_PREFIX}${report.agendaId}`, JSON.stringify(lightCopy));
-    } catch {
-      // ignore
-    }
-  }
-
-  // Also cache photos in IndexedDB for resilience (unlimited storage)
-  saveVisitPhotosToIdb(`${LOCAL_STORAGE_PREFIX}${report.agendaId}`, {
-    storeFrontPhoto: enrichedReport.storeFrontPhoto,
-    qscSheetPhoto: enrichedReport.qscSheetPhoto,
-    qscSheetTop: enrichedReport.qscSheetTop,
-    qscSheetBottom: enrichedReport.qscSheetBottom,
-    evidencePhotos: enrichedReport.evidencePhotos,
-    caPhotos: enrichedReport.caPhotos,
-  });
+  // Always persist heavy base64 photos to IndexedDB & keep localStorage lightweight (~2 KB stub)
+  cacheVisitReportSafelyToLocal(enrichedReport);
 
   broadcastVisitUpdateLocally(enrichedReport);
 
@@ -444,7 +589,7 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
     try {
       const rawQueue = localStorage.getItem(OFFLINE_VISIT_QUEUE_KEY);
       const queue: Record<string, any> = rawQueue ? JSON.parse(rawQueue) : {};
-      queue[report.agendaId] = enrichedReport;
+      queue[report.agendaId] = buildLightVisitReportStub(enrichedReport);
       localStorage.setItem(OFFLINE_VISIT_QUEUE_KEY, JSON.stringify(queue));
     } catch {
       // ignore
@@ -452,51 +597,76 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
     return false;
   }
 
-  // 3. Push to Cloudflare D1 Edge SQLite (~200ms) - Primary Engine
+  // 3. Push to Cloudflare D1 Edge SQLite (~200ms) - Primary Engine (auto-bypassed if quota exhausted)
   let d1Success = false;
-  try {
-    const res = await fetch(CLOUDFLARE_D1_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+  if (!isD1QuotaExhausted()) {
+    try {
+      const d1Body = JSON.stringify({
         action: 'db_save_item',
         collection: D1_REPORTS_COLLECTION,
         item: enrichedReport,
-      }),
-      keepalive: true,
-    });
-    if (res.ok) {
-      const json = await res.json().catch(() => null);
-      if (json && json.status === 'SUCCESS') {
-        d1Success = true;
+      });
+      const res = await fetchWithTimeout(
+        `${CLOUDFLARE_D1_API_URL}?t=${Date.now()}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: d1Body,
+          keepalive: d1Body.length < KEEP_ALIVE_MAX_BYTES,
+        },
+        15_000
+      );
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && json.status === 'ERROR') {
+          inspectD1ErrorPayload(500, String(json.message || ''));
+        } else if (json && json.status === 'SUCCESS') {
+          clearD1QuotaCooldown();
+          d1Success = true;
+        }
+      } else {
+        const errText = await res.text().catch(() => '');
+        inspectD1ErrorPayload(res.status, errText);
       }
+    } catch (err) {
+      console.warn('pushVisitReportToCloud D1 warning:', err);
     }
-  } catch (err) {
-    console.warn('pushVisitReportToCloud D1 warning:', err);
   }
 
-  // 4. Background redundancy to Google Apps Script Hidden Vault (fire-and-forget, never blocks)
-  (async () => {
+  // 4. Redundancy to Google Apps Script Hidden Vault (awaited if D1 failed/bypassed, else background)
+  const gasPushPromise = (async (): Promise<boolean> => {
     try {
-      await fetch(GAS_VAULT_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'db_save_item',
-          collection: GAS_VISIT_REPORTS_COLLECTION,
-          item: enrichedReport,
-        }),
-      });
+      const gasRes = await fetchWithTimeout(
+        `${GAS_VAULT_API_URL}?t=${Date.now()}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'db_save_item',
+            collection: GAS_VISIT_REPORTS_COLLECTION,
+            item: enrichedReport,
+          }),
+        },
+        40_000
+      );
+      if (gasRes.ok) {
+        const json = await gasRes.json().catch(() => null);
+        return Boolean(json && (json.status === 'SUCCESS' || json.ok === true));
+      }
     } catch {
       // ignore GAS background errors
     }
+    return false;
   })();
 
-  return d1Success;
+  if (d1Success) {
+    return true;
+  }
+  return await gasPushPromise;
 }
 
 /**
- * Fast synchronous-like flush to Cloudflare D1 during beforeunload / pagehide / tab close
+ * Fast synchronous-like flush to Cloud during beforeunload / pagehide / tab close
  */
 export function flushVisitReportImmediate(report: VisitReportData & { updatedAtMs?: number }): void {
   if (!report || !report.agendaId) return;
@@ -508,30 +678,34 @@ export function flushVisitReportImmediate(report: VisitReportData & { updatedAtM
     updatedAtMs: nowMs,
   };
 
-  // Immediate localStorage write
-  try {
-    localStorage.setItem(`${LOCAL_STORAGE_PREFIX}${report.agendaId}`, JSON.stringify(enrichedReport));
-  } catch {}
+  // Immediate safe local persistence (never blows 5 MB localStorage quota)
+  cacheVisitReportSafelyToLocal(enrichedReport);
 
-  // Send beacon / keepalive fetch
+  // Send beacon / keepalive fetch ONLY when payload fits browser 64 KiB cap
   if (typeof navigator !== 'undefined' && navigator.onLine) {
     try {
+      const targetUrl = isD1QuotaExhausted() ? GAS_VAULT_API_URL : CLOUDFLARE_D1_API_URL;
+      const collection = isD1QuotaExhausted() ? GAS_VISIT_REPORTS_COLLECTION : D1_REPORTS_COLLECTION;
       const payloadStr = JSON.stringify({
         action: 'db_save_item',
-        collection: D1_REPORTS_COLLECTION,
+        collection,
         item: enrichedReport,
       });
 
-      if (typeof fetch !== 'undefined') {
-        fetch(CLOUDFLARE_D1_API_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: payloadStr,
-          keepalive: true,
-        }).catch(() => {});
-      } else if (navigator.sendBeacon) {
-        const blob = new Blob([payloadStr], { type: 'application/json' });
-        navigator.sendBeacon(CLOUDFLARE_D1_API_URL, blob);
+      if (payloadStr.length < KEEP_ALIVE_MAX_BYTES) {
+        if (typeof fetch !== 'undefined') {
+          fetch(targetUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': isD1QuotaExhausted() ? 'text/plain;charset=utf-8' : 'application/json',
+            },
+            body: payloadStr,
+            keepalive: true,
+          }).catch(() => {});
+        } else if (navigator.sendBeacon) {
+          const blob = new Blob([payloadStr], { type: 'text/plain;charset=utf-8' });
+          navigator.sendBeacon(targetUrl, blob);
+        }
       }
     } catch {
       // ignore
@@ -573,7 +747,7 @@ export function subscribeToCrossDeviceVisit(
   agendaId: string,
   getCurrentUpdatedAtMs: () => number,
   onRemoteUpdate: (report: VisitReportData) => void,
-  pollIntervalMs = 7000
+  pollIntervalMs = 45_000
 ): () => void {
   let isSubscribed = true;
 
@@ -595,14 +769,14 @@ export function subscribeToCrossDeviceVisit(
 
   visitSyncBroadcastChannel?.addEventListener('message', channelHandler);
 
-  // 2. Cloud Poll check function
+  // 2. Cloud Poll check function (respects 60s cache when D1 quota cooldown active so we never download 22 MB every few sec)
   const checkCloudOnce = async () => {
     if (!isSubscribed) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     try {
-      const cloudReport = await fetchVisitReportFromCloud(agendaId, true);
+      const cloudReport = await fetchVisitReportFromCloud(agendaId, !isD1QuotaExhausted());
       if (!isSubscribed || !cloudReport) return;
 
       const remoteMs = cloudReport.updatedAtMs || 0;
@@ -617,8 +791,9 @@ export function subscribeToCrossDeviceVisit(
     }
   };
 
-  // 3. Periodic interval
-  const intervalId = setInterval(checkCloudOnce, pollIntervalMs);
+  // 3. Periodic interval (minimum 30s to protect D1 & mobile bandwidth)
+  const safePollMs = Math.max(30_000, pollIntervalMs);
+  const intervalId = setInterval(checkCloudOnce, safePollMs);
 
   // 4. Trigger on tab focus and online
   const onFocusOrOnline = () => {

@@ -166,9 +166,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [isRefreshingLive, setIsRefreshingLive] = useState(false);
 
   // Schedule Sync Queue & Feedback
-  const [pendingSyncCount, setPendingSyncCount] = useState<number>(
-    () => getPendingSchedulesQueue()?.agendas?.length || 0
-  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => {
+    const q = getPendingSchedulesQueue();
+    return q?.d1Pending && q?.gasPending ? q.agendas.length : 0;
+  });
   const [isRetryingSync, setIsRetryingSync] = useState(false);
   const [syncFeedback, setSyncFeedback] = useState<{
     ok: boolean;
@@ -250,11 +251,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
   useEffect(() => {
     refreshCloudReports();
-    const timer = setInterval(refreshCloudReports, 45_000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        refreshCloudReports();
+      }
+    }, 120_000);
     return () => clearInterval(timer);
   }, [refreshCloudReports]);
 
-  // 3. Realtime User Live GPS Presence (15s poll + BroadcastChannel)
+  // 3. Realtime User Live GPS Presence (45s poll when active + BroadcastChannel)
   const refreshLivePresences = useCallback(async () => {
     setIsRefreshingLive(true);
     try {
@@ -272,21 +277,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     const unsub = subscribeToLivePresences((updated) => {
       setLivePresences(updated);
     });
-    const timer = setInterval(refreshLivePresences, 15_000);
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        refreshLivePresences();
+      }
+    }, 45_000);
     return () => {
       unsub();
       clearInterval(timer);
     };
   }, [refreshLivePresences]);
 
-  // 4. Pending schedule sync tracker
+  // 4. Pending schedule sync tracker (only flag when BOTH D1 and GAS failed — never spam when GAS already synced)
   useEffect(() => {
     const syncQueueCheck = () => {
       const q = getPendingSchedulesQueue();
-      setPendingSyncCount(q?.d1Pending ? q.agendas.length : 0);
+      setPendingSyncCount(q?.d1Pending && q?.gasPending ? q.agendas.length : 0);
     };
     syncQueueCheck();
-    const timer = setInterval(syncQueueCheck, 5_000);
+    const timer = setInterval(syncQueueCheck, 15_000);
     return () => clearInterval(timer);
   }, [agendas.length]);
 

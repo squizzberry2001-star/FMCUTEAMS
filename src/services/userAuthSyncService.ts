@@ -1,5 +1,11 @@
 import { User } from '../types';
-import { CLOUDFLARE_D1_API_URL, GAS_VAULT_API_URL } from './cloudScheduleSyncService';
+import {
+  CLOUDFLARE_D1_API_URL,
+  GAS_VAULT_API_URL,
+  isD1QuotaExhausted,
+  inspectD1ErrorPayload,
+  clearD1QuotaCooldown,
+} from './cloudScheduleSyncService';
 
 export const USER_PASSWORD_SYNC_EVENT = 'fmcu:user:password:updated';
 export const FMCU_USERS_STORAGE_KEY = 'fmcu_users_v6';
@@ -91,25 +97,33 @@ export async function syncUserPasswordOnline(
 
   let cloudSynced = false;
 
-  // 4. Push ke Cloudflare D1 Edge SQLite (~20ms)
-  try {
-    const d1Res = await fetch(CLOUDFLARE_D1_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'db_save_item',
-        collection: 'users',
-        item: cloudItem,
-      }),
-    });
-    if (d1Res.ok) {
-      const d1Json = await d1Res.json().catch(() => null);
-      if (d1Json && d1Json.status === 'SUCCESS') {
-        cloudSynced = true;
+  // 4. Push ke Cloudflare D1 Edge SQLite (~20ms) - auto-bypassed if quota exhausted
+  if (!isD1QuotaExhausted()) {
+    try {
+      const d1Res = await fetch(CLOUDFLARE_D1_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'db_save_item',
+          collection: 'users',
+          item: cloudItem,
+        }),
+      });
+      if (d1Res.ok) {
+        const d1Json = await d1Res.json().catch(() => null);
+        if (d1Json && d1Json.status === 'ERROR') {
+          inspectD1ErrorPayload(500, String(d1Json.message || ''));
+        } else if (d1Json && d1Json.status === 'SUCCESS') {
+          clearD1QuotaCooldown();
+          cloudSynced = true;
+        }
+      } else {
+        const errText = await d1Res.text().catch(() => '');
+        inspectD1ErrorPayload(d1Res.status, errText);
       }
+    } catch (err) {
+      console.warn('Gagal sinkron password ke Cloudflare D1:', err);
     }
-  } catch (err) {
-    console.warn('Gagal sinkron password ke Cloudflare D1:', err);
   }
 
   // 5. Push ke Google Apps Script Vault (Backup redundansi cloud)
@@ -148,33 +162,41 @@ export async function syncUserPasswordOnline(
 export async function fetchOnlineUserPasswords(): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
 
-  try {
-    // 1. Coba Cloudflare D1
-    const d1Res = await fetch(CLOUDFLARE_D1_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'db_get_collection',
-        collection: 'users',
-      }),
-    });
+  if (!isD1QuotaExhausted()) {
+    try {
+      // 1. Coba Cloudflare D1
+      const d1Res = await fetch(CLOUDFLARE_D1_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'db_get_collection',
+          collection: 'users',
+        }),
+      });
 
-    if (d1Res.ok) {
-      const d1Json = await d1Res.json().catch(() => null);
-      if (d1Json && d1Json.status === 'SUCCESS' && Array.isArray(d1Json.data)) {
-        d1Json.data.forEach((u: any) => {
-          if (u?.name && u?.password) {
-            const key = normalizeKey(u.name);
-            result[key] = String(u.password).trim();
-            if (u.id) result[String(u.id)] = String(u.password).trim();
-            if (u.username) result[normalizeKey(u.username)] = String(u.password).trim();
-          }
-        });
-        return result;
+      if (d1Res.ok) {
+        const d1Json = await d1Res.json().catch(() => null);
+        if (d1Json && d1Json.status === 'ERROR') {
+          inspectD1ErrorPayload(500, String(d1Json.message || ''));
+        } else if (d1Json && d1Json.status === 'SUCCESS' && Array.isArray(d1Json.data)) {
+          clearD1QuotaCooldown();
+          d1Json.data.forEach((u: any) => {
+            if (u?.name && u?.password) {
+              const key = normalizeKey(u.name);
+              result[key] = String(u.password).trim();
+              if (u.id) result[String(u.id)] = String(u.password).trim();
+              if (u.username) result[normalizeKey(u.username)] = String(u.password).trim();
+            }
+          });
+          return result;
+        }
+      } else {
+        const errText = await d1Res.text().catch(() => '');
+        inspectD1ErrorPayload(d1Res.status, errText);
       }
+    } catch (err) {
+      console.warn('Fetch online passwords from D1 error:', err);
     }
-  } catch (err) {
-    console.warn('Fetch online passwords from D1 error:', err);
   }
 
   // 2. Fallback GAS Vault

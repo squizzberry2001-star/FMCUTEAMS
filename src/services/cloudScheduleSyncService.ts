@@ -15,12 +15,209 @@ export const GAS_VAULT_API_URL =
 const DELETED_AGENDA_IDS_KEY = 'fmcu_deleted_agenda_ids_v5';
 const SCHEDULE_WRITE_LOCK_KEY = 'fmcu_schedule_write_protect_until_v1';
 const PENDING_SCHEDULES_QUEUE_KEY = 'fmcu_pending_schedules_queue_v1';
+const D1_QUOTA_COOLDOWN_KEY = 'fmcu_d1_quota_cooldown_until_v1';
+
+const SCHEDULES_IDB_NAME = 'fmcu_schedules_durable_db_v1';
+const SCHEDULES_IDB_STORE = 'kv';
+const SCHEDULES_IDB_AGENDAS_KEY = 'agendas_master';
+const SCHEDULES_IDB_USERS_KEY = 'users_master';
 
 const MASTER_STORES_COLLECTION = 'stores'; // Cloudflare D1 only allows 'schedules', 'users', 'reports', 'stores'
 const GAS_MASTER_STORES_META_COLLECTION = 'master_stores_meta';
 const MASTER_STORES_CHUNK_SIZE = 200; // Fallback chunk size if db_save_collection hits size limits
 const KEEP_ALIVE_MAX_BYTES = 48_000; // Browser fetch keepalive hard cap is 64 KiB
 const GAS_BACKGROUND_GRACE_MS = 1_800; // Do not stall Admin UI spinner for slow GAS Drive writes after D1 succeeds
+
+// ============================================================================
+// CLOUDFLARE D1 QUOTA CIRCUIT BREAKER
+// Prevents hammering D1 (HTTP 500 daily row read limit) and routes immediately
+// to GAS Vault with 0ms penalty until D1 quota resets.
+// ============================================================================
+let d1QuotaCooldownUntilMs = 0;
+
+export function isD1QuotaExhausted(): boolean {
+  const now = Date.now();
+  if (now < d1QuotaCooldownUntilMs) return true;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const stored = Number(localStorage.getItem(D1_QUOTA_COOLDOWN_KEY) || '0');
+      if (stored > now) {
+        d1QuotaCooldownUntilMs = stored;
+        return true;
+      }
+      if (stored > 0 && stored <= now) {
+        localStorage.removeItem(D1_QUOTA_COOLDOWN_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+export function markD1QuotaExhausted(reason = '', isDailyLimit = true): void {
+  const now = Date.now();
+  let durationMs = 2 * 60 * 1000; // 2 min cooldown for generic 5xx
+  if (isDailyLimit) {
+    // Cooldown until next UTC midnight + 2 min, capped at 30 min so plan upgrades recover automatically
+    const nextUtcMidnight = Date.UTC(
+      new Date(now).getUTCFullYear(),
+      new Date(now).getUTCMonth(),
+      new Date(now).getUTCDate() + 1,
+      0,
+      2,
+      0
+    );
+    durationMs = Math.min(Math.max(60_000, nextUtcMidnight - now), 30 * 60 * 1000);
+  }
+  const until = now + durationMs;
+  if (until > d1QuotaCooldownUntilMs) {
+    d1QuotaCooldownUntilMs = until;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(D1_QUOTA_COOLDOWN_KEY, String(until));
+      } catch {
+        // ignore
+      }
+    }
+    console.warn(
+      `[FMCU CloudSync] Cloudflare D1 bypassed for ${Math.round(durationMs / 60000)}m (routing directly to GAS Vault).`,
+      reason ? reason.slice(0, 160) : ''
+    );
+  }
+}
+
+export function clearD1QuotaCooldown(): void {
+  d1QuotaCooldownUntilMs = 0;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(D1_QUOTA_COOLDOWN_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function inspectD1ErrorPayload(status: number, bodyText: string): boolean {
+  const text = String(bodyText || '');
+  const isDailyLimit =
+    /D1_ERROR|daily row read limit|exceeded D1|quota|limit/i.test(text) || status === 429;
+  if (isDailyLimit) {
+    markD1QuotaExhausted(text, true);
+    return true;
+  }
+  if (status >= 500) {
+    markD1QuotaExhausted(`HTTP ${status}: ${text}`, false);
+    return true;
+  }
+  return false;
+}
+
+// ============================================================================
+// DURABLE INDEXEDDB CACHE FOR SCHEDULES & USERS
+// Immune to mobile Safari/Chrome 5 MB localStorage QuotaExceededError so
+// schedules NEVER vanish on reload/reopen!
+// ============================================================================
+function openSchedulesIdb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      return reject(new Error('IndexedDB unavailable'));
+    }
+    const req = indexedDB.open(SCHEDULES_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SCHEDULES_IDB_STORE)) {
+        db.createObjectStore(SCHEDULES_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export interface DurableAgendasSnapshot {
+  agendas: ScheduleAgenda[];
+  savedAtMs: number;
+  source: 'cloud' | 'import' | 'local';
+}
+
+export async function saveAgendasToIdb(
+  agendas: ScheduleAgenda[],
+  source: 'cloud' | 'import' | 'local' = 'local'
+): Promise<void> {
+  if (!Array.isArray(agendas)) return;
+  try {
+    const db = await openSchedulesIdb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(SCHEDULES_IDB_STORE, 'readwrite');
+      const snapshot: DurableAgendasSnapshot = {
+        agendas,
+        savedAtMs: Date.now(),
+        source,
+      };
+      tx.objectStore(SCHEDULES_IDB_STORE).put(snapshot, SCHEDULES_IDB_AGENDAS_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // ignore IDB errors (e.g. private browsing)
+  }
+}
+
+export async function loadAgendasFromIdb(): Promise<DurableAgendasSnapshot | null> {
+  try {
+    const db = await openSchedulesIdb();
+    return await new Promise<DurableAgendasSnapshot | null>((resolve) => {
+      const tx = db.transaction(SCHEDULES_IDB_STORE, 'readonly');
+      const req = tx.objectStore(SCHEDULES_IDB_STORE).get(SCHEDULES_IDB_AGENDAS_KEY);
+      req.onsuccess = () => {
+        const res = req.result;
+        if (res && Array.isArray(res.agendas)) {
+          resolve(res as DurableAgendasSnapshot);
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUsersToIdb(users: User[]): Promise<void> {
+  if (!Array.isArray(users) || users.length === 0) return;
+  try {
+    const db = await openSchedulesIdb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(SCHEDULES_IDB_STORE, 'readwrite');
+      tx.objectStore(SCHEDULES_IDB_STORE).put({ users, savedAtMs: Date.now() }, SCHEDULES_IDB_USERS_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function loadUsersFromIdb(): Promise<User[] | null> {
+  try {
+    const db = await openSchedulesIdb();
+    return await new Promise<User[] | null>((resolve) => {
+      const tx = db.transaction(SCHEDULES_IDB_STORE, 'readonly');
+      const req = tx.objectStore(SCHEDULES_IDB_STORE).get(SCHEDULES_IDB_USERS_KEY);
+      req.onsuccess = () => {
+        const res = req.result;
+        resolve(res && Array.isArray(res.users) && res.users.length > 0 ? res.users : null);
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
 
 export interface CloudSyncResult {
   ok: boolean;
@@ -132,7 +329,15 @@ export function isScheduleSyncProtected(): boolean {
       // ignore
     }
   }
-  if (getPendingSchedulesQueue() !== null) return true;
+  const pending = getPendingSchedulesQueue();
+  if (pending !== null) {
+    // If GAS already succeeded and only D1 is pending while D1 quota is exhausted,
+    // GAS is already authoritative — allow normal reads from GAS instead of locking forever!
+    if (pending.d1Pending && !pending.gasPending && isD1QuotaExhausted()) {
+      return false;
+    }
+    return true;
+  }
   return false;
 }
 
@@ -142,8 +347,47 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
   if (!pending) return null;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
 
-  // Avoid hammering GAS every 5s if D1 already synced and GAS just recently attempted
-  if (!pending.d1Pending && pending.gasPending && Date.now() - (pending.savedAtMs || 0) < 15_000) {
+  // If ONLY D1 is pending (GAS already succeeded!):
+  // - Never hammer D1 while D1 quota cooldown is active!
+  // - Never waste bandwidth re-writing GAS redundantly!
+  if (pending.d1Pending && !pending.gasPending) {
+    if (isD1QuotaExhausted()) {
+      return null;
+    }
+    if (Date.now() - (pending.savedAtMs || 0) < 30_000) {
+      return null;
+    }
+    isFlushingPendingQueue = true;
+    try {
+      const enriched = pending.agendas.map(enrichAgendaForCloud);
+      const d1Ok = await pushCollectionWithFallback(CLOUDFLARE_D1_API_URL, 'schedules', enriched, {
+        singleItemAction: 'db_save_item',
+        singleItemKey: 'item',
+        deleteItemAction: 'db_delete_item',
+        deleteIdKey: 'id',
+        concurrency: 10,
+        maxDirectCollectionBytes: 2_500_000,
+        timeoutMs: 20_000,
+      });
+      if (d1Ok) {
+        clearPendingSchedulesQueue();
+      } else {
+        // Bump savedAtMs so we don't spin every tick
+        savePendingSchedulesQueue({ ...pending, savedAtMs: Date.now() });
+      }
+      return {
+        ok: true,
+        d1Synced: d1Ok,
+        gasSynced: true,
+        syncedCount: pending.agendas.length,
+      };
+    } finally {
+      isFlushingPendingQueue = false;
+    }
+  }
+
+  // Avoid hammering GAS if D1 already synced and GAS just recently attempted
+  if (!pending.d1Pending && pending.gasPending && Date.now() - (pending.savedAtMs || 0) < 20_000) {
     return null;
   }
 
@@ -162,10 +406,12 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
           deleteIdKey: 'scheduleId',
           concurrency: 4,
           maxDirectCollectionBytes: 2_500_000,
-          timeoutMs: 25_000,
+          timeoutMs: 35_000,
         });
         if (gasOk) {
           clearPendingSchedulesQueue();
+        } else {
+          savePendingSchedulesQueue({ ...pending, savedAtMs: Date.now() });
         }
         return {
           ok: true,
@@ -178,6 +424,7 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
       }
     }
 
+    // Both D1 and GAS pending: push cleanly (will auto-skip D1 if quota exhausted)
     return await pushAllSchedulesToCloud(pending.agendas, pending.users, {
       clearDeletedTombstones: true,
     });
@@ -428,6 +675,12 @@ async function postCloudEndpoint(
   payload: Record<string, any>,
   options: PostCloudOptions = {}
 ): Promise<any> {
+  const isD1 = url === CLOUDFLARE_D1_API_URL;
+  // Circuit breaker: skip Cloudflare D1 immediately when quota cooldown is active (0ms!)
+  if (isD1 && isD1QuotaExhausted()) {
+    return null;
+  }
+
   const bodyStr = JSON.stringify(payload);
   // CRITICAL FIX: Never set keepalive:true for payloads >= 48 KB (browser fetch limit is 64 KiB)
   const useKeepalive = Boolean(options.keepalive) && bodyStr.length < KEEP_ALIVE_MAX_BYTES;
@@ -449,14 +702,31 @@ async function postCloudEndpoint(
         signal: controller ? controller.signal : undefined,
       });
       if (timer) clearTimeout(timer);
+
       if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (isD1 && inspectD1ErrorPayload(res.status, errText)) {
+          // Immediately abort retries when D1 quota / 5xx tripped the circuit breaker
+          return null;
+        }
         if (attempt < maxAttempts) {
           await new Promise((r) => setTimeout(r, 350 * attempt));
           continue;
         }
         return null;
       }
-      return await res.json().catch(() => null);
+
+      const json = await res.json().catch(() => null);
+      if (isD1) {
+        if (json && json.status === 'ERROR') {
+          inspectD1ErrorPayload(500, String(json.message || ''));
+          return null;
+        }
+        if (isCloudRespSuccess(json)) {
+          clearD1QuotaCooldown();
+        }
+      }
+      return json;
     } catch (err) {
       if (timer) clearTimeout(timer);
       if (attempt < maxAttempts) {
@@ -503,6 +773,11 @@ async function pushCollectionWithFallback(
     timeoutMs?: number;
   } = {}
 ): Promise<boolean> {
+  const isD1 = url === CLOUDFLARE_D1_API_URL;
+  if (isD1 && isD1QuotaExhausted()) {
+    return false;
+  }
+
   const maxDirectBytes = options.maxDirectCollectionBytes ?? 280_000;
   const serializedLen = JSON.stringify(items).length;
 
@@ -520,9 +795,15 @@ async function pushCollectionWithFallback(
     if (isCloudRespSuccess(resp)) {
       return true;
     }
-    if (items.length === 0) {
+    // CRITICAL: If D1 quota/5xx tripped OR collection is large (>250 items), NEVER explode into
+    // thousands of per-item HTTP calls that hammer the server & stall the browser!
+    if (items.length === 0 || (isD1 && isD1QuotaExhausted()) || items.length > 250) {
       return false;
     }
+  }
+
+  if (isD1 && isD1QuotaExhausted()) {
+    return false;
   }
 
   // 2. Large-payload or fallback path:
@@ -594,162 +875,222 @@ function parseUpdatedAtMs(item: any): number {
 
 let cachedTombstonesMap: Map<string, number> = new Map();
 let lastTombstoneFetchMs = 0;
+let inFlightSchedulesFetch: Promise<ScheduleAgenda[] | null> | null = null;
+let inFlightUsersFetch: Promise<User[] | null> | null = null;
+let cachedCloudUsers: User[] | null = null;
+let lastCloudUsersFetchMs = 0;
 
 /**
- * Fetch latest schedules from Cloudflare D1 Edge DB (or fallback to Google Apps Script Vault).
- * Returns null if BOTH cloud endpoints failed (offline/error), or ScheduleAgenda[] (possibly []) on success.
+ * Fetch latest schedules from Cloudflare D1 Edge DB (or directly from Google Apps Script Vault
+ * when D1 quota cooldown is active).
+ * Deduplicates concurrent calls and returns null on network/API failure (never returns a bogus []).
  */
-export async function fetchSchedulesFromCloud(): Promise<ScheduleAgenda[] | null> {
-  // 0. Fetch GAS tombstones with 20s cache so 5s polling hits fast D1 (~800ms) instead of stalling on GAS
-  const tombstoneAgeMs = Date.now() - lastTombstoneFetchMs;
-  const tombstonePromise =
-    tombstoneAgeMs < 20_000 && lastTombstoneFetchMs > 0
-      ? Promise.resolve(cachedTombstonesMap)
-      : (async (): Promise<Map<string, number>> => {
-          const map = new Map<string, number>();
-          try {
-            const resp = await postCloudEndpoint(
-              GAS_VAULT_API_URL,
-              {
-                action: 'db_get_collection',
-                collection: 'deleted_schedules',
-              },
-              { timeoutMs: 8_000 }
-            );
-            if (isCloudRespSuccess(resp) && Array.isArray(resp.data)) {
-              resp.data.forEach((item: any) => {
-                const id = String(item?.id || item || '').trim();
-                const deletedAtMs = Number(item?.deletedAtMs || 0);
-                if (id) {
-                  const prev = map.get(id) || 0;
-                  map.set(id, Math.max(prev, deletedAtMs));
+export function fetchSchedulesFromCloud(): Promise<ScheduleAgenda[] | null> {
+  if (inFlightSchedulesFetch) {
+    return inFlightSchedulesFetch;
+  }
+
+  inFlightSchedulesFetch = (async (): Promise<ScheduleAgenda[] | null> => {
+    try {
+      // 0. Fetch GAS tombstones with 60s cache in parallel (never stalls schedule display)
+      const tombstoneAgeMs = Date.now() - lastTombstoneFetchMs;
+      const tombstonePromise =
+        tombstoneAgeMs < 60_000 && lastTombstoneFetchMs > 0
+          ? Promise.resolve(cachedTombstonesMap)
+          : (async (): Promise<Map<string, number>> => {
+              const map = new Map<string, number>();
+              try {
+                const resp = await postCloudEndpoint(
+                  GAS_VAULT_API_URL,
+                  {
+                    action: 'db_get_collection',
+                    collection: 'deleted_schedules',
+                  },
+                  { timeoutMs: 8_000 }
+                );
+                if (isCloudRespSuccess(resp) && Array.isArray(resp.data)) {
+                  resp.data.forEach((item: any) => {
+                    const id = String(item?.id || item || '').trim();
+                    const deletedAtMs = Number(item?.deletedAtMs || 0);
+                    if (id) {
+                      const prev = map.get(id) || 0;
+                      map.set(id, Math.max(prev, deletedAtMs));
+                    }
+                  });
+                  cachedTombstonesMap = map;
+                  lastTombstoneFetchMs = Date.now();
                 }
-              });
-              cachedTombstonesMap = map;
-              lastTombstoneFetchMs = Date.now();
-            }
-          } catch {
-            // ignore
+              } catch {
+                // ignore
+              }
+              return cachedTombstonesMap.size > 0 ? cachedTombstonesMap : map;
+            })();
+
+      // 1. Try Cloudflare D1 Edge SQLite first (~200-900ms), instantly skipped (0ms) if D1 quota exhausted
+      let rawList: any[] | null = null;
+      let d1AuthoritativeNonEmpty = false;
+
+      if (!isD1QuotaExhausted()) {
+        const d1Resp = await postCloudEndpoint(
+          CLOUDFLARE_D1_API_URL,
+          {
+            action: 'db_get_collection',
+            collection: 'schedules',
+          },
+          { timeoutMs: 8_000 }
+        );
+        if (isCloudRespSuccess(d1Resp) && Array.isArray(d1Resp.data)) {
+          const d1Data = d1Resp.data;
+          rawList = d1Data;
+          d1AuthoritativeNonEmpty = d1Data.length > 0;
+        }
+      }
+
+      // 2. Fallback / Direct read from GAS Vault if D1 was skipped, failed, returned empty,
+      //    or D1 write is still pending while GAS already has the newest upload
+      const pendingQueue = getPendingSchedulesQueue();
+      const shouldQueryGas =
+        rawList === null ||
+        rawList.length === 0 ||
+        Boolean(pendingQueue && pendingQueue.d1Pending && !pendingQueue.gasPending);
+
+      if (shouldQueryGas) {
+        const gasResp = await postCloudEndpoint(
+          GAS_VAULT_API_URL,
+          {
+            action: 'db_get_collection',
+            collection: 'schedules',
+          },
+          { timeoutMs: 35_000, retries: 1 }
+        );
+        const gasOk = isCloudRespSuccess(gasResp) && Array.isArray(gasResp.data);
+        if (gasOk) {
+          if (rawList === null || gasResp.data.length > 0 || !d1AuthoritativeNonEmpty) {
+            rawList = gasResp.data;
           }
-          return cachedTombstonesMap.size > 0 ? cachedTombstonesMap : map;
-        })();
-
-  // 1. Try Cloudflare D1 Edge SQLite first (~200-900ms)
-  const d1Resp = await postCloudEndpoint(
-    CLOUDFLARE_D1_API_URL,
-    {
-      action: 'db_get_collection',
-      collection: 'schedules',
-    },
-    { timeoutMs: 10_000 }
-  );
-
-  // Give GAS tombstones at most 1s extra if cache is stale; otherwise use cached map immediately
-  const cloudTombstones = await Promise.race([
-    tombstonePromise,
-    new Promise<Map<string, number>>((resolve) =>
-      setTimeout(() => resolve(cachedTombstonesMap), 1_000)
-    ),
-  ]);
-  const localDeletedIds = getDeletedAgendaIds();
-
-  let rawList: any[] | null =
-    isCloudRespSuccess(d1Resp) && Array.isArray(d1Resp.data) ? d1Resp.data : null;
-
-  // 2. Fallback to GAS Vault if D1 failed, returned empty, OR D1 write is still pending in queue
-  const pendingQueue = getPendingSchedulesQueue();
-  const shouldFallbackToGas =
-    rawList === null ||
-    rawList.length === 0 ||
-    Boolean(pendingQueue && pendingQueue.d1Pending && !pendingQueue.gasPending);
-
-  if (shouldFallbackToGas) {
-    const gasResp = await postCloudEndpoint(
-      GAS_VAULT_API_URL,
-      {
-        action: 'db_get_collection',
-        collection: 'schedules',
-      },
-      { timeoutMs: 20_000 }
-    );
-    if (isCloudRespSuccess(gasResp) && Array.isArray(gasResp.data)) {
-      if (rawList === null || gasResp.data.length > 0) {
-        rawList = gasResp.data;
+        } else if (!d1AuthoritativeNonEmpty) {
+          // CRITICAL SAFETY: If D1 was empty/failed and GAS failed/timed out,
+          // treat as transient network error (null) so local agendas are NEVER wiped to []!
+          rawList = null;
+        }
       }
-    }
-  }
 
-  // Network/API error on both endpoints
-  if (rawList === null) return null;
+      // Give GAS tombstones at most 1.5s extra if still in-flight; otherwise use cached map
+      const cloudTombstones = await Promise.race([
+        tombstonePromise,
+        new Promise<Map<string, number>>((resolve) =>
+          setTimeout(() => resolve(cachedTombstonesMap), 1_500)
+        ),
+      ]);
+      const localDeletedIds = getDeletedAgendaIds();
 
-  const agendas: ScheduleAgenda[] = [];
-  for (const item of rawList) {
-    if (!item || !item.id) continue;
-    const itemId = String(item.id);
-    const itemUpdatedAtMs = parseUpdatedAtMs(item);
-    const cloudDeletedAtMs = cloudTombstones.get(itemId);
+      // Network/API error on both endpoints
+      if (rawList === null) return null;
 
-    // Tombstone check: if item was re-uploaded AFTER tombstone (updatedAtMs > deletedAtMs + 2s), keep it!
-    if (cloudDeletedAtMs !== undefined) {
-      if (itemUpdatedAtMs <= cloudDeletedAtMs + 2000) {
-        markAgendaDeletedLocally(itemId);
-        continue;
+      const agendas: ScheduleAgenda[] = [];
+      for (const item of rawList) {
+        if (!item || !item.id) continue;
+        const itemId = String(item.id);
+        const itemUpdatedAtMs = parseUpdatedAtMs(item);
+        const cloudDeletedAtMs = cloudTombstones.get(itemId);
+
+        // Tombstone check: if item was re-uploaded AFTER tombstone (updatedAtMs > deletedAtMs + 2s), keep it!
+        if (cloudDeletedAtMs !== undefined) {
+          if (itemUpdatedAtMs <= cloudDeletedAtMs + 2000) {
+            markAgendaDeletedLocally(itemId);
+            continue;
+          }
+        }
+
+        if (
+          localDeletedIds.has(itemId) &&
+          (cloudDeletedAtMs === undefined || itemUpdatedAtMs <= cloudDeletedAtMs + 2000)
+        ) {
+          continue;
+        }
+
+        const normalized = normalizeCloudScheduleToAgenda(item);
+        if (normalized) {
+          agendas.push(normalized);
+        }
       }
-    }
 
-    if (localDeletedIds.has(itemId) && (cloudDeletedAtMs === undefined || itemUpdatedAtMs <= cloudDeletedAtMs + 2000)) {
-      continue;
+      return agendas;
+    } finally {
+      inFlightSchedulesFetch = null;
     }
+  })();
 
-    const normalized = normalizeCloudScheduleToAgenda(item);
-    if (normalized) {
-      agendas.push(normalized);
-    }
-  }
-
-  return agendas;
+  return inFlightSchedulesFetch;
 }
 
 /**
- * Fetch users collection from Cloudflare D1 (or fallback to GAS Vault)
+ * Fetch users collection from Cloudflare D1 (or directly from GAS Vault when D1 quota cooldown is active).
+ * Cached for 60s and deduplicated across concurrent callers to protect D1 row read quota.
  */
-export async function fetchUsersFromCloud(): Promise<User[] | null> {
-  const d1Resp = await postCloudEndpoint(
-    CLOUDFLARE_D1_API_URL,
-    { action: 'db_get_collection', collection: 'users' },
-    { timeoutMs: 12_000 }
-  );
-
-  let rawUsers: any[] | null =
-    isCloudRespSuccess(d1Resp) && Array.isArray(d1Resp.data) ? d1Resp.data : null;
-
-  if (!rawUsers || rawUsers.length === 0) {
-    const gasResp = await postCloudEndpoint(
-      GAS_VAULT_API_URL,
-      { action: 'db_get_collection', collection: 'users' },
-      { timeoutMs: 18_000 }
-    );
-    if (isCloudRespSuccess(gasResp) && Array.isArray(gasResp.data)) {
-      rawUsers = gasResp.data;
-    }
+export function fetchUsersFromCloud(forceFresh = false): Promise<User[] | null> {
+  const now = Date.now();
+  if (!forceFresh && cachedCloudUsers && now - lastCloudUsersFetchMs < 60_000) {
+    return Promise.resolve(cachedCloudUsers);
+  }
+  if (inFlightUsersFetch) {
+    return inFlightUsersFetch;
   }
 
-  if (rawUsers === null) return null;
+  inFlightUsersFetch = (async (): Promise<User[] | null> => {
+    try {
+      let rawUsers: any[] | null = null;
 
-  return rawUsers
-    .filter((u) => u && u.name && String(u.name).trim().length > 0)
-    .map((u) => ({
-      id: u.id ? String(u.id) : undefined,
-      name: String(u.name).trim(),
-      email: String(u.email || ''),
-      avatar: u.avatar ? String(u.avatar) : undefined,
-      role: u.role ? String(u.role) : undefined,
-      password: u.password ? String(u.password) : undefined,
-      nik: u.nik ? String(u.nik) : undefined,
-      isAdmin: Boolean(u.isAdmin),
-      isExecutiveViewer: Boolean(u.isExecutiveViewer),
-      accessLevel: u.accessLevel,
-    }));
+      if (!isD1QuotaExhausted()) {
+        const d1Resp = await postCloudEndpoint(
+          CLOUDFLARE_D1_API_URL,
+          { action: 'db_get_collection', collection: 'users' },
+          { timeoutMs: 10_000 }
+        );
+        if (isCloudRespSuccess(d1Resp) && Array.isArray(d1Resp.data)) {
+          rawUsers = d1Resp.data;
+        }
+      }
+
+      if (!rawUsers || rawUsers.length === 0) {
+        const gasResp = await postCloudEndpoint(
+          GAS_VAULT_API_URL,
+          { action: 'db_get_collection', collection: 'users' },
+          { timeoutMs: 20_000 }
+        );
+        if (isCloudRespSuccess(gasResp) && Array.isArray(gasResp.data)) {
+          rawUsers = gasResp.data;
+        }
+      }
+
+      if (rawUsers === null) return cachedCloudUsers;
+
+      const parsed = rawUsers
+        .filter((u) => u && u.name && String(u.name).trim().length > 0)
+        .map((u) => ({
+          id: u.id ? String(u.id) : undefined,
+          name: String(u.name).trim(),
+          email: String(u.email || ''),
+          avatar: u.avatar ? String(u.avatar) : undefined,
+          role: u.role ? String(u.role) : undefined,
+          password: u.password ? String(u.password) : undefined,
+          nik: u.nik ? String(u.nik) : undefined,
+          isAdmin: Boolean(u.isAdmin),
+          isExecutiveViewer: Boolean(u.isExecutiveViewer),
+          accessLevel: u.accessLevel,
+        }));
+
+      if (parsed.length > 0) {
+        cachedCloudUsers = parsed;
+        lastCloudUsersFetchMs = Date.now();
+      }
+      return parsed;
+    } finally {
+      inFlightUsersFetch = null;
+    }
+  })();
+
+  return inFlightUsersFetch;
 }
 
 async function cleanGasTombstonesForIds(idsToRestore: Set<string>, replaceAll = false): Promise<void> {
@@ -811,7 +1152,9 @@ export async function pushAllSchedulesToCloud(
   isBulkWriteInFlight = true;
   markScheduleWriteProtection(60_000);
 
-  // Persist locally to offline queue immediately in case tab closes or network fails mid-upload
+  // Persist locally to durable IndexedDB + offline queue immediately in case tab closes or network fails mid-upload
+  saveAgendasToIdb(agendas, 'import');
+  if (users && users.length > 0) saveUsersToIdb(users);
   savePendingSchedulesQueue({
     agendas,
     users,
@@ -896,8 +1239,8 @@ export async function pushAllSchedulesToCloud(
             deleteItemAction: 'db_delete_schedule',
             deleteIdKey: 'scheduleId',
             concurrency: 4,
-            maxDirectCollectionBytes: 2_500_000,
-            timeoutMs: 25_000,
+            maxDirectCollectionBytes: 4_000_000,
+            timeoutMs: 40_000,
           }
         );
         if (cleanUsers) {

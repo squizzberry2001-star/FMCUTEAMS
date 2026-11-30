@@ -141,12 +141,13 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
       setLivePresences(updated);
     });
 
-    // 3. Periodic cloud polling every 20s
+    // 3. Periodic cloud polling every 45s (only when tab visible)
     const pollInterval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchLiveUserPresencesFromCloud().then((res) => {
         if (Array.isArray(res)) setLivePresences(res);
       });
-    }, 20000);
+    }, 45_000);
 
     return () => {
       unsubscribe();

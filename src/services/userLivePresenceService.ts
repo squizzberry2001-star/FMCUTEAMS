@@ -1,6 +1,11 @@
 import { User } from '../types';
 import { isSamePersonName } from '../data/masterStoresData';
-import { CLOUDFLARE_D1_API_URL, GAS_VAULT_API_URL } from './cloudScheduleSyncService';
+import {
+  CLOUDFLARE_D1_API_URL,
+  GAS_VAULT_API_URL,
+  isD1QuotaExhausted,
+  inspectD1ErrorPayload,
+} from './cloudScheduleSyncService';
 
 // ============================================================================
 // REALTIME USER WEB ACCESS & LIVE GPS PRESENCE SERVICE
@@ -128,16 +133,27 @@ export function saveLocalActivePresence(presence: UserLivePresence): void {
 }
 
 async function postCloudPresence(payload: Record<string, any>): Promise<any> {
-  try {
-    const sep = CLOUDFLARE_D1_API_URL.includes('?') ? '&' : '?';
-    const res = await fetch(`${CLOUDFLARE_D1_API_URL}${sep}t=${Date.now()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) return await res.json();
-  } catch {
-    // fallback to GAS
+  if (!isD1QuotaExhausted()) {
+    try {
+      const sep = CLOUDFLARE_D1_API_URL.includes('?') ? '&' : '?';
+      const res = await fetch(`${CLOUDFLARE_D1_API_URL}${sep}t=${Date.now()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json && json.status === 'SUCCESS') return json;
+        if (json && json.status === 'ERROR') {
+          inspectD1ErrorPayload(500, String(json.message || ''));
+        }
+      } else {
+        const errText = await res.text().catch(() => '');
+        inspectD1ErrorPayload(res.status, errText);
+      }
+    } catch {
+      // fallback to GAS
+    }
   }
 
   try {
