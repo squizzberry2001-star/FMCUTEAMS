@@ -903,29 +903,40 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   // Form State
   const [formData, setFormData] = useState<VisitReportData>(() => {
-    const cleanStoreName =
-      agenda.storeName ||
-      agenda.title
-        .replace(/^Audit & Store Visit - Cabang /i, '')
-        .replace(/ - SENSE OF URGENCY$/i, '')
-        .trim() ||
-      agenda.location;
+    const rawTitleStore = agenda.title
+      .replace(/^Audit & Store Visit - Cabang /i, '')
+      .replace(/^(?:Visit\s*Store|Refreshment\s*QSC)\s*[-:–]?\s*/i, '')
+      .replace(/\s*\(Toko Belum Ditentukan\)\s*$/i, '')
+      .replace(/ - SENSE OF URGENCY$/i, '')
+      .trim();
+    const rawLocationStore =
+      agenda.location && !/^belum ditentukan$/i.test(agenda.location.trim())
+        ? agenda.location.trim()
+        : '';
+    const cleanStoreName = agenda.storeName || rawTitleStore || rawLocationStore;
     const matchedMasterStore =
-      findMasterStoreByCodeOrName(agenda.storeCode) ||
-      findMasterStoreByCodeOrName(cleanStoreName) ||
-      findMasterStoreByCodeOrName(agenda.location);
+      (agenda.storeCode && agenda.storeCode !== 'STORE'
+        ? findMasterStoreByCodeOrName(agenda.storeCode)
+        : undefined) ||
+      (cleanStoreName ? findMasterStoreByCodeOrName(cleanStoreName) : undefined) ||
+      (rawLocationStore ? findMasterStoreByCodeOrName(rawLocationStore) : undefined);
 
     const resolvedStoreName = matchedMasterStore?.name || cleanStoreName;
-    const resolvedStoreCode = agenda.storeCode || matchedMasterStore?.code || '3013';
+    const resolvedStoreCode =
+      (agenda.storeCode && agenda.storeCode !== 'STORE' ? agenda.storeCode : '') ||
+      matchedMasterStore?.code ||
+      '';
     const resolvedStoreType = agenda.storeType || matchedMasterStore?.type || 'CVS';
-    const resolvedStoreHead = agenda.storeHead || matchedMasterStore?.storeHead || 'Sutris Ismawan';
-    const resolvedAreaManager = agenda.areaManager || matchedMasterStore?.areaManager || 'Hadi Ilman';
+    const resolvedStoreHead = agenda.storeHead || matchedMasterStore?.storeHead || '';
+    const resolvedAreaManager = agenda.areaManager || matchedMasterStore?.areaManager || '';
     const resolvedRegionalManager =
-      agenda.regionalManager || matchedMasterStore?.regionalManager || 'Novy Rusnani';
+      agenda.regionalManager || matchedMasterStore?.regionalManager || '';
     const resolvedStoreEmail =
       agenda.storeEmail ||
       matchedMasterStore?.email ||
-      `store.${resolvedStoreName.toLowerCase().replace(/\s+/g, '')}@familymartindonesia.com`;
+      (resolvedStoreName
+        ? `store.${resolvedStoreName.toLowerCase().replace(/\s+/g, '')}@familymartindonesia.com`
+        : '');
 
     const savedGps = localStorage.getItem('fmcu_live_gps') || '-6.2293, 106.8256';
     const initialInTime = agenda.actualIn || '';
@@ -944,13 +955,13 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           actualOut: agenda.actualOut || parsed.actualOut || initialOutTime,
           actualInSubmitted: Boolean(agenda.actualIn || parsed.actualIn),
           visitorName: user?.name || agenda.pic || parsed.visitorName || 'Marisa Giselina',
-          storeName: parsed.storeName || resolvedStoreName,
-          storeCode: parsed.storeCode || resolvedStoreCode,
+          storeName: parsed.storeName !== undefined ? parsed.storeName : resolvedStoreName,
+          storeCode: parsed.storeCode !== undefined ? parsed.storeCode : resolvedStoreCode,
           storeType: parsed.storeType || resolvedStoreType,
-          storeHead: parsed.storeHead || resolvedStoreHead,
-          areaManager: parsed.areaManager || resolvedAreaManager,
-          regionalManager: parsed.regionalManager || resolvedRegionalManager,
-          storeEmail: parsed.storeEmail || resolvedStoreEmail,
+          storeHead: parsed.storeHead !== undefined ? parsed.storeHead : resolvedStoreHead,
+          areaManager: parsed.areaManager !== undefined ? parsed.areaManager : resolvedAreaManager,
+          regionalManager: parsed.regionalManager !== undefined ? parsed.regionalManager : resolvedRegionalManager,
+          storeEmail: parsed.storeEmail !== undefined ? parsed.storeEmail : resolvedStoreEmail,
         });
       } catch (e) {
         console.error(e);
@@ -1048,6 +1059,33 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       crews: updatedCrews,
     }));
     setShowStorePickerBar(false);
+  };
+
+  const handleManualStoreNameBlur = (rawValue: string) => {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return;
+    const exactMaster = getStoresWithOwnership(
+      formData.visitorName || user?.name || agenda.pic
+    ).find((s) => s.name.trim().toLowerCase() === trimmed.toLowerCase());
+    if (!exactMaster) return;
+
+    setFormData((prev) => {
+      if (prev.storeCode === exactMaster.code) return prev;
+      const updatedCrews = [...prev.crews];
+      if (updatedCrews[0] && !updatedCrews[0].name && exactMaster.storeHead) {
+        updatedCrews[0] = { ...updatedCrews[0], name: exactMaster.storeHead };
+      }
+      return {
+        ...prev,
+        storeCode: exactMaster.code,
+        storeType: exactMaster.type || prev.storeType || 'CVS',
+        storeHead: prev.storeHead || exactMaster.storeHead || '',
+        areaManager: prev.areaManager || exactMaster.areaManager || '',
+        regionalManager: prev.regionalManager || exactMaster.regionalManager || '',
+        storeEmail: prev.storeEmail || exactMaster.email || '',
+        crews: updatedCrews,
+      };
+    });
   };
 
   // Step Nav: 1 (General Info & QSC), 2 (Observation), 3 (Evidence)
@@ -3258,9 +3296,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                 <h2 className="text-xs sm:text-sm font-black text-white truncate">
                   {formData.storeName || 'Store FamilyMart'}
                 </h2>
-                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-white/10 text-teal-200 border border-white/15 shrink-0">
-                  {formData.storeCode || '3013'}
-                </span>
+                {formData.storeCode && (
+                  <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-white/10 text-teal-200 border border-white/15 shrink-0">
+                    {formData.storeCode}
+                  </span>
+                )}
                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-slate-300 shrink-0">
                   {formData.storeType}
                 </span>
@@ -3419,7 +3459,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               </div>
             )}
 
-            {/* 1. Verified Locked Metadata Strip (Pengganti 4 Field Besar yang Terkunci) */}
+            {/* 1. Metadata Strip */}
             <div className="p-2.5 sm:p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 sm:gap-3 flex-wrap min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -3427,9 +3467,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                   <span className="font-black text-slate-800 truncate">
                     {formData.storeName || 'FamilyMart'}
                   </span>
-                  <span className="font-extrabold text-[10.5px] text-teal-800 bg-teal-100/80 px-1.5 py-0.2 rounded shrink-0">
-                    {formData.storeCode}
-                  </span>
+                  {formData.storeCode && (
+                    <span className="font-extrabold text-[10.5px] text-teal-800 bg-teal-100/80 px-1.5 py-0.2 rounded shrink-0">
+                      {formData.storeCode}
+                    </span>
+                  )}
                   <span className="text-[10.5px] font-bold text-slate-500 shrink-0">
                     ({formData.storeType})
                   </span>
@@ -3446,6 +3488,20 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
             {/* 2. Compact Form Inputs Grid: 2 Kolom Ramping */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+              {/* Nama Store (Editable Manual) */}
+              <div className="min-w-0 sm:col-span-2">
+                <label className="block text-[10.5px] font-extrabold text-slate-600 uppercase mb-1">
+                  Nama Store *
+                </label>
+                <input
+                  type="text"
+                  value={formData.storeName}
+                  onChange={(e) => setFormData({ ...formData, storeName: e.target.value })}
+                  onBlur={(e) => handleManualStoreNameBlur(e.target.value)}
+                  className="w-full h-9 sm:h-10 bg-slate-50 border border-slate-200 rounded-xl px-3 text-xs font-bold text-slate-900 focus:bg-white focus:border-teal-500 outline-none transition"
+                />
+              </div>
+
               {/* Tanggal Visit */}
               <div className="min-w-0">
                 <label className="block text-[10.5px] font-extrabold text-slate-600 uppercase mb-1">

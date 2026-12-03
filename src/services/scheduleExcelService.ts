@@ -12,11 +12,21 @@ import {
 // Ported 1:1 from C:\FMCUVISITREPORT\js\app.js (lines 18915-19825)
 // ============================================================================
 
+export interface ExcelScheduleSheetMeta {
+  name: string;
+  isHidden: boolean;
+  columnCount: number;
+  hasJobTitle: boolean;
+  dataRowCount: number;
+}
+
 export interface ParsedExcelScheduleSummary {
   sheetName: string;
   agendas: ScheduleAgenda[];
   updatedUsers: User[];
   newUsersCount: number;
+  updatedRolesCount?: number;
+  detectedFormat?: '7-col' | '8-col' | 'mixed';
   stats: {
     totalRows: number;
     visitCount: number;
@@ -419,6 +429,27 @@ export function matchStoreFromLocationPart(
   return { store: null, cleanName: cleaned };
 }
 
+const EXCEL_ERROR_VALUE_RE = /^#(N\/A|REF!|VALUE!|NAME\?|DIV\/0!|NUM!|NULL!|CALC!|SPILL!|GETTING_DATA)$/i;
+
+function sanitizeExcelText(val: any): string {
+  if (val === undefined || val === null) return '';
+  const str = String(val)
+    .replace(/\u00a0/g, ' ')
+    .trim();
+  if (!str || EXCEL_ERROR_VALUE_RE.test(str)) return '';
+  return str;
+}
+
+export function isGenericStaffRole(role?: string): boolean {
+  const r = String(role || '').trim();
+  return (
+    !r ||
+    /^(fmcu specialist|fmcu field operations|fmcu field specialist|field staff fmcu|field specialist fmcu|field operations|bestie fmcu|bestie field fmcu|staff lapangan fmcu|staff fmcu|staff|user|-)$/i.test(
+      r
+    )
+  );
+}
+
 function normalizePicForMatch(name: string): string {
   return String(name || '')
     .toLowerCase()
@@ -432,13 +463,13 @@ export function matchOrRegisterUserByName(
   rawName: string,
   usersList: User[],
   jobTitle?: string
-): { user: User; isNew: boolean } {
-  const clean = String(rawName || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const cleanJobTitle = String(jobTitle || '')
-    .replace(/\s+/g, ' ')
-    .trim();
+): { user: User; isNew: boolean; roleUpdated: boolean } {
+  const clean = sanitizeExcelText(rawName).replace(/\s+/g, ' ').trim();
+  const cleanJobTitle = sanitizeExcelText(jobTitle).replace(/\s+/g, ' ').trim();
+  const validJobTitle =
+    cleanJobTitle && cleanJobTitle !== '-' && !isGenericStaffRole(cleanJobTitle)
+      ? cleanJobTitle
+      : '';
 
   // Guard: never auto-register blank or placeholder names
   if (!clean || clean === '-' || /^(nama|name|total|jumlah|keterangan)$/i.test(clean)) {
@@ -447,28 +478,32 @@ export function matchOrRegisterUserByName(
         id: '',
         name: '',
         email: '',
-        role: cleanJobTitle || 'FMCU Specialist',
+        role: validJobTitle || 'FMCU Specialist',
         isAdmin: false,
       },
       isNew: false,
+      roleUpdated: false,
     };
   }
 
-  const enrichRole = (u: User): User => {
+  const enrichRole = (u: User): { user: User; isNew: boolean; roleUpdated: boolean } => {
     if (
-      cleanJobTitle &&
-      (!u.role || /^(fmcu specialist|staff|user|-)$/i.test(u.role.trim()))
+      validJobTitle &&
+      !u.isAdmin &&
+      !u.isExecutiveViewer &&
+      (u.role || '').trim() !== validJobTitle
     ) {
-      u.role = cleanJobTitle;
+      u.role = validJobTitle;
+      return { user: u, isNew: false, roleUpdated: true };
     }
-    return u;
+    return { user: u, isNew: false, roleUpdated: false };
   };
 
   const norm = normalizePicForMatch(clean);
 
   // 1. Exact or normalized match
   const exact = usersList.find((u) => normalizePicForMatch(u.name || '') === norm);
-  if (exact) return { user: enrichRole(exact), isNew: false };
+  if (exact) return enrichRole(exact);
 
   // 2. Token + Initial match (e.g. "M. Ghifary" / "M Ghifary" vs "Muhammad Ghifary")
   const tokens = norm.split(' ').filter((t) => t.length >= 1);
@@ -499,7 +534,7 @@ export function matchOrRegisterUserByName(
       bestUser = u;
     }
   }
-  if (bestUser) return { user: enrichRole(bestUser), isNew: false };
+  if (bestUser) return enrichRole(bestUser);
 
   // 3. Auto-register new employee account with default password "0000" (deterministic unique slug)
   const baseSlug = clean
@@ -516,7 +551,7 @@ export function matchOrRegisterUserByName(
     id: candidateId,
     name: clean,
     email: `${baseSlug.replace(/-/g, '.')}@fmcu.com`,
-    role: cleanJobTitle || 'FMCU Specialist',
+    role: validJobTitle || 'FMCU Specialist',
     password: '0000',
     isAdmin: false,
     avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
@@ -524,7 +559,7 @@ export function matchOrRegisterUserByName(
     )}`,
   };
   usersList.push(newUser);
-  return { user: newUser, isNew: true };
+  return { user: newUser, isNew: true, roleUpdated: Boolean(validJobTitle) };
 }
 
 function classifyNonVisitCategory(desc: string, loc: string): ScheduleCategory {
@@ -532,15 +567,15 @@ function classifyNonVisitCategory(desc: string, loc: string): ScheduleCategory {
   if (/\b(nso|new\s+store\s+opening|reopening|re-opening)\b/i.test(combined)) {
     return 'NSO';
   }
-  if (/\b(audit|kalibrasi|uji\s+kompetensi|sertifikasi|qsc)\b/i.test(combined)) {
-    return 'AUDIT';
-  }
-  if (
+  const isExplicitTraining =
     /\b(sbs|training|basic\s+training|refreshment|orientasi|kelas|pengajar|in\s+class|field\s+training)\b/i.test(
       combined
-    )
-  ) {
+    );
+  if (isExplicitTraining && !/\baudit\b/i.test(combined)) {
     return 'TRAINING';
+  }
+  if (/\b(audit|kalibrasi|uji\s+kompetensi|sertifikasi|qsc)\b/i.test(combined)) {
+    return 'AUDIT';
   }
   if (/\b(meeting|koordinasi|rapat|townhall|briefing|diskusi|sync)\b/i.test(combined)) {
     return 'MEETING';
@@ -681,6 +716,7 @@ export function parseScheduleExcelSheet(
   const agendas: ScheduleAgenda[] = [];
   const matchedUsersSet = new Set<string>();
   const matchedStoresSet = new Set<string>();
+  const updatedRoleUsersSet = new Set<string>();
   const scheduledDatesByUser = new Map<string, Set<string>>();
   const allDatesInSheet = new Set<string>();
 
@@ -707,15 +743,15 @@ export function parseScheduleExcelSheet(
       continue;
     }
 
-    const rawName = String(row[colMap.nameCol] ?? '').trim();
+    const rawName = sanitizeExcelText(row[colMap.nameCol]);
     const rawJobTitle =
-      colMap.jobTitleCol >= 0 ? String(row[colMap.jobTitleCol] ?? '').trim() : '';
+      colMap.jobTitleCol >= 0 ? sanitizeExcelText(row[colMap.jobTitleCol]) : '';
     const rawStartDate = row[colMap.startDateCol];
     const rawStartTime = row[colMap.startTimeCol];
     const rawEndDate = row[colMap.endDateCol];
     const rawEndTime = row[colMap.endTimeCol];
-    const rawDesc = String(row[colMap.descCol] ?? '').trim();
-    const rawLoc = String(row[colMap.locCol] ?? '').trim();
+    const rawDesc = sanitizeExcelText(row[colMap.descCol]);
+    const rawLoc = sanitizeExcelText(row[colMap.locCol]);
 
     if (!rawName && !rawStartDate && !rawDesc && !rawLoc) {
       lastValidRawName = '';
@@ -740,13 +776,14 @@ export function parseScheduleExcelSheet(
     const dateStr = parseExcelSerialDate(rawStartDate);
     if (!dateStr) continue;
 
-    const { user: matchedUser, isNew } = matchOrRegisterUserByName(
+    const { user: matchedUser, isNew, roleUpdated } = matchOrRegisterUserByName(
       effectiveRawName,
       workingUsers,
       effectiveJobTitle
     );
     if (!matchedUser || !matchedUser.name) continue;
     if (isNew) newUsersCount++;
+    if (roleUpdated) updatedRoleUsersSet.add(matchedUser.name);
 
     const endDateStr = parseExcelSerialDate(rawEndDate) || dateStr;
     const startTime = parseExcelTime24(rawStartTime, '08:30');
@@ -1143,6 +1180,8 @@ export function parseScheduleExcelSheet(
     agendas,
     updatedUsers: workingUsers,
     newUsersCount,
+    updatedRolesCount: updatedRoleUsersSet.size,
+    detectedFormat: colMap.jobTitleCol >= 0 ? '8-col' : '7-col',
     stats: {
       totalRows: agendas.length,
       visitCount,
@@ -1156,23 +1195,80 @@ export function parseScheduleExcelSheet(
   };
 }
 
+function inspectScheduleSheetMeta(
+  workbook: XLSX.WorkBook,
+  sheetName: string
+): ExcelScheduleSheetMeta {
+  const ws = workbook.Sheets[sheetName];
+  const wbSheetInfo = workbook.Workbook?.Sheets?.find(
+    (s: any) => s && s.name === sheetName
+  );
+  const isHidden = Boolean(wbSheetInfo && Number(wbSheetInfo.Hidden) > 0);
+  if (!ws) {
+    return { name: sheetName, isHidden, columnCount: 7, hasJobTitle: false, dataRowCount: 0 };
+  }
+  const rows: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+  const colMap = detectScheduleColumnMap(rows);
+  const headerRow = colMap.startRow > 0 ? rows[colMap.startRow - 1] || [] : rows[0] || [];
+  const columnCount = Math.max(
+    headerRow.filter((v: any) => String(v ?? '').trim() !== '').length,
+    colMap.jobTitleCol >= 0 ? 8 : 7
+  );
+
+  let dataRowCount = 0;
+  for (let r = colMap.startRow; r < rows.length; r++) {
+    const row = rows[r];
+    if (!row || row.length < 2) continue;
+    const dStr = parseExcelSerialDate(row[colMap.startDateCol]);
+    const desc = sanitizeExcelText(row[colMap.descCol]);
+    const loc = sanitizeExcelText(row[colMap.locCol]);
+    if (dStr && (desc || loc)) {
+      dataRowCount++;
+    }
+  }
+
+  return {
+    name: sheetName,
+    isHidden,
+    columnCount,
+    hasJobTitle: colMap.jobTitleCol >= 0,
+    dataRowCount,
+  };
+}
+
 // ============================================================================
 // PARSE COMPLETE EXCEL WORKBOOK FILE (SUPPORTS MULTI-SHEET OR SINGLE SHEET)
 // ============================================================================
 export interface ExcelWorkbookParseResult {
   workbook: XLSX.WorkBook;
   availableSheets: string[];
+  sheetMeta: ExcelScheduleSheetMeta[];
+  resolvedSheetMode: string;
   summary: ParsedExcelScheduleSummary;
 }
 
 export async function parseScheduleExcelFile(
   file: File,
   existingUsers: User[],
-  sheetNameOption: 'ALL' | string = 'ALL'
+  sheetNameOption: 'AUTO' | 'VISIBLE' | 'ALL' | string = 'ALL'
 ): Promise<ExcelWorkbookParseResult> {
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array' });
   const availableSheets: string[] = workbook.SheetNames || [];
+  const sheetMeta: ExcelScheduleSheetMeta[] = availableSheets.map((sName) =>
+    inspectScheduleSheetMeta(workbook, sName)
+  );
+
+  const visibleDataSheets = sheetMeta
+    .filter((m) => !m.isHidden && m.dataRowCount > 0)
+    .map((m) => m.name);
+  const hasHiddenSheets = sheetMeta.some((m) => m.isHidden);
+
+  let resolvedSheetMode = sheetNameOption;
+  if (sheetNameOption === 'AUTO') {
+    resolvedSheetMode =
+      hasHiddenSheets && visibleDataSheets.length > 0 ? 'VISIBLE' : 'ALL';
+  }
 
   const combinedAgendas: ScheduleAgenda[] = [];
   let workingUsers = existingUsers.map((u) => ({ ...u }));
@@ -1184,18 +1280,30 @@ export async function parseScheduleExcelFile(
   let totalNewUsers = 0;
   const matchedUsersSet = new Set<string>();
   const matchedStoresSet = new Set<string>();
+  const updatedRoleUsersSet = new Set<string>();
 
-  const sheetsToParse =
-    sheetNameOption === 'ALL'
-      ? availableSheets
-      : availableSheets.filter(
-          (s: string) => s.trim().toLowerCase() === sheetNameOption.trim().toLowerCase()
-        );
+  let sheetsToParse: string[];
+  if (resolvedSheetMode === 'ALL') {
+    sheetsToParse = availableSheets;
+  } else if (resolvedSheetMode === 'VISIBLE') {
+    sheetsToParse = visibleDataSheets.length > 0 ? visibleDataSheets : availableSheets;
+  } else {
+    sheetsToParse = availableSheets.filter(
+      (s: string) => s.trim().toLowerCase() === resolvedSheetMode.trim().toLowerCase()
+    );
+  }
+
+  const parsedMeta = sheetMeta.filter((m) => sheetsToParse.includes(m.name));
+  const has8Col = parsedMeta.some((m) => m.hasJobTitle);
+  const has7Col = parsedMeta.some((m) => !m.hasJobTitle);
+  const detectedFormat: '7-col' | '8-col' | 'mixed' =
+    has8Col && has7Col ? 'mixed' : has8Col ? '8-col' : '7-col';
 
   const seenAgendaIds = new Set<string>();
   sheetsToParse.forEach((sName: string, sheetIdx: number) => {
     const ws = workbook.Sheets[sName];
     if (!ws) return;
+    const prevRoles = new Map(workingUsers.map((u) => [u.name.toLowerCase(), u.role || '']));
     const res = parseScheduleExcelSheet(ws, sName, workingUsers);
     for (const ag of res.agendas) {
       let uniqueId = ag.id;
@@ -1206,6 +1314,12 @@ export async function parseScheduleExcelFile(
       combinedAgendas.push(uniqueId === ag.id ? ag : { ...ag, id: uniqueId });
     }
     workingUsers = res.updatedUsers;
+    workingUsers.forEach((u) => {
+      const prevRole = prevRoles.get(u.name.toLowerCase());
+      if (u.role && prevRole !== undefined && prevRole !== u.role) {
+        updatedRoleUsersSet.add(u.name);
+      }
+    });
     totalVisit += res.stats.visitCount;
     totalNso += res.stats.nsoCount;
     totalNonStore += res.stats.nonStoreAgendaCount;
@@ -1218,17 +1332,27 @@ export async function parseScheduleExcelFile(
     });
   });
 
+  const summarySheetLabel =
+    resolvedSheetMode === 'ALL'
+      ? `Semua Sheet (${availableSheets.length} Periode Minggu)`
+      : resolvedSheetMode === 'VISIBLE'
+      ? sheetsToParse.length === 1
+        ? sheetsToParse[0]
+        : `Sheet Aktif (${sheetsToParse.length} Sheet)`
+      : resolvedSheetMode;
+
   return {
     workbook,
     availableSheets,
+    sheetMeta,
+    resolvedSheetMode,
     summary: {
-      sheetName:
-        sheetNameOption === 'ALL'
-          ? `Semua Sheet (${availableSheets.length} Periode Minggu)`
-          : sheetNameOption,
+      sheetName: summarySheetLabel,
       agendas: combinedAgendas,
       updatedUsers: workingUsers,
       newUsersCount: totalNewUsers,
+      updatedRolesCount: updatedRoleUsersSet.size,
+      detectedFormat,
       stats: {
         totalRows: combinedAgendas.length,
         visitCount: totalVisit,
@@ -1244,23 +1368,60 @@ export async function parseScheduleExcelFile(
 }
 
 // ============================================================================
-// EXPORT SCHEDULE TO OFFICIAL 7-COLUMN EXCEL TEMPLATE ("Templete Jadwal.xlsx")
+// EXPORT SCHEDULE TO OFFICIAL EXCEL TEMPLATE (8-COL WITH JOB TITLE OR 7-COL)
 // ============================================================================
 export function generateTemplateJadwalSheetData(
   agendas: ScheduleAgenda[],
   users: User[],
-  targetUserName = 'ALL'
+  targetUserName = 'ALL',
+  includeJobTitle = true
 ): any[][] {
-  const header = [
-    'Nama',
-    'Start Date',
-    'Start Time',
-    'End Date',
-    'End Time',
-    'Description',
-    'Location',
-  ];
+  const header = includeJobTitle
+    ? [
+        'Nama',
+        'Job Title',
+        'Start Date',
+        'Start Time',
+        'End Date',
+        'End Time',
+        'Description',
+        'Location',
+      ]
+    : [
+        'Nama',
+        'Start Date',
+        'Start Time',
+        'End Date',
+        'End Time',
+        'Description',
+        'Location',
+      ];
   const rows: any[][] = [header];
+
+  const pushRow = (
+    user: User,
+    startDate: string,
+    startTime: string,
+    endDate: string,
+    endTime: string,
+    desc: string,
+    loc: string
+  ) => {
+    if (includeJobTitle) {
+      rows.push([
+        user.name,
+        user.role || '',
+        startDate,
+        startTime,
+        endDate,
+        endTime,
+        desc,
+        loc,
+      ]);
+    } else {
+      rows.push([user.name, startDate, startTime, endDate, endTime, desc, loc]);
+    }
+  };
 
   const nonAdminUsers = users
     .filter((u) => !u.isAdmin)
@@ -1288,15 +1449,15 @@ export function generateTemplateJadwalSheetData(
       // Check if it's a single OFF or CUTI item
       if (dayItems.length === 1 && (dayItems[0].category === 'OFF' || dayItems[0].category === 'CUTI')) {
         const item = dayItems[0];
-        rows.push([
-          u.name,
+        pushRow(
+          u,
           dateStr,
           item.time || '08:30',
           item.endDate || dateStr,
           item.endTime || '17:30',
-          item.category === 'CUTI' ? 'Cuti' : 'Off',
-          '',
-        ]);
+          item.category === 'CUTI' ? 'CUTI' : 'OFF',
+          ''
+        );
         continue;
       }
 
@@ -1309,23 +1470,23 @@ export function generateTemplateJadwalSheetData(
         const descText =
           item.rawDescription ||
           (item.category === 'VISIT'
-            ? 'Visit Store'
+            ? 'Agenda : Visit Store'
             : item.title);
         const locText =
-          item.rawLocation ||
+          item.rawLocation ??
           (item.category === 'VISIT'
             ? item.storeName || item.location
             : item.location);
 
-        rows.push([
-          u.name,
+        pushRow(
+          u,
           dateStr,
           item.time || '08:30',
           item.endDate || dateStr,
           item.endTime || '17:30',
           descText,
-          locText,
-        ]);
+          locText
+        );
       } else {
         // Multi-point formatting (1. ... \n 2. ...)
         const startTime = itemsToExport[0].time || '08:30';
@@ -1337,15 +1498,7 @@ export function generateTemplateJadwalSheetData(
           const joinedStores = itemsToExport
             .map((i) => i.storeName || i.location)
             .join(' & ');
-          rows.push([
-            u.name,
-            dateStr,
-            startTime,
-            dateStr,
-            endTime,
-            'Visit Store',
-            joinedStores,
-          ]);
+          pushRow(u, dateStr, startTime, dateStr, endTime, 'Agenda : Visit Store', joinedStores);
         } else {
           const numberedDesc = itemsToExport
             .map((item, idx) => {
@@ -1364,15 +1517,7 @@ export function generateTemplateJadwalSheetData(
             })
             .join('\n');
 
-          rows.push([
-            u.name,
-            dateStr,
-            startTime,
-            dateStr,
-            endTime,
-            numberedDesc,
-            numberedLoc,
-          ]);
+          pushRow(u, dateStr, startTime, dateStr, endTime, numberedDesc, numberedLoc);
         }
       }
     }
@@ -1385,21 +1530,33 @@ export function exportScheduleToTemplateExcel(
   agendas: ScheduleAgenda[],
   users: User[],
   targetUserName = 'ALL',
-  sheetLabel = 'Jadwal FMCU'
+  sheetLabel = 'Jadwal FMCU',
+  includeJobTitle = true
 ): void {
-  const sheetData = generateTemplateJadwalSheetData(agendas, users, targetUserName);
+  const sheetData = generateTemplateJadwalSheetData(agendas, users, targetUserName, includeJobTitle);
   const ws = XLSX.utils.aoa_to_sheet(sheetData);
 
-  // Official corporate column widths from C:\FMCUVISITREPORT\js\app.js
-  ws['!cols'] = [
-    { wch: 22 }, // Nama
-    { wch: 14 }, // Start Date
-    { wch: 13 }, // Start Time
-    { wch: 14 }, // End Date
-    { wch: 13 }, // End Time
-    { wch: 54 }, // Description
-    { wch: 58 }, // Location
-  ];
+  // Official corporate column widths (supports 8-column Job Title format and legacy 7-column format)
+  ws['!cols'] = includeJobTitle
+    ? [
+        { wch: 24 }, // Nama
+        { wch: 26 }, // Job Title
+        { wch: 14 }, // Start Date
+        { wch: 13 }, // Start Time
+        { wch: 14 }, // End Date
+        { wch: 13 }, // End Time
+        { wch: 54 }, // Description
+        { wch: 58 }, // Location
+      ]
+    : [
+        { wch: 22 }, // Nama
+        { wch: 14 }, // Start Date
+        { wch: 13 }, // Start Time
+        { wch: 14 }, // End Date
+        { wch: 13 }, // End Time
+        { wch: 54 }, // Description
+        { wch: 58 }, // Location
+      ];
 
   const wb = XLSX.utils.book_new();
   const safeSheetName = sheetLabel.slice(0, 31).replace(/[\\/?*[\]]/g, '-');
@@ -1453,11 +1610,41 @@ type MasterStoreFieldKey =
   | 'coordinates';
 
 const MASTER_STORE_HEADER_ALIASES: Record<MasterStoreFieldKey, string[]> = {
-  code: ['kode toko', 'store code', 'kd toko', 'id toko', 'no toko', 'kode', 'code', 'store_code', 'store id'],
-  name: ['nama toko', 'store name', 'nama cabang', 'cabang', 'outlet', 'toko', 'name', 'store_name'],
+  code: [
+    'kode toko',
+    'store code',
+    'kd toko',
+    'id toko',
+    'no toko',
+    'kode site',
+    'site code',
+    'site_code',
+    'site id',
+    'site',
+    'kode',
+    'code',
+    'store_code',
+    'store id',
+  ],
+  name: [
+    'nama toko',
+    'store name',
+    'sitedescr',
+    'site descr',
+    'site description',
+    'site name',
+    'site_name',
+    'nama site',
+    'nama cabang',
+    'cabang',
+    'outlet',
+    'toko',
+    'name',
+    'store_name',
+  ],
   type: ['tipe toko', 'store type', 'store class', 'kategori toko', 'tipe', 'type', 'class', 'kelas', 'format'],
   city: ['kota / wilayah', 'kota/wilayah', 'kota / kabupaten', 'kota/kabupaten', 'kota', 'city', 'kabupaten'],
-  region: ['wilayah', 'region', 'regional', 'area'],
+  region: ['province', 'provinsi', 'propinsi', 'wilayah', 'region', 'regional', 'area'],
   address: ['alamat lengkap', 'alamat toko', 'alamat', 'address', 'lokasi'],
   areaManager: ['area manager (am)', 'area manager', 'nama am', 'area_manager', 'am'],
   areaManagerEmail: ['email am', 'am email', 'area manager email', 'email area manager'],
@@ -1466,6 +1653,8 @@ const MASTER_STORE_HEADER_ALIASES: Record<MasterStoreFieldKey, string[]> = {
   storeHead: ['store head', 'kepala toko', 'pic toko', 'store leader', 'store_head', 'sh'],
   email: ['email toko', 'store email', 'e-mail', 'email'],
   storePhone: [
+    'store mobile phone',
+    'store mobile',
     'no. telepon toko',
     'no telepon toko',
     'no. telp toko',
@@ -1486,6 +1675,17 @@ const MASTER_STORE_HEADER_ALIASES: Record<MasterStoreFieldKey, string[]> = {
   coordinates: ['koordinat', 'coordinates', 'lat,lng', 'lat/lng', 'lat lng'],
 };
 
+const IGNORED_MASTER_STORE_HEADERS = new Set([
+  'store head phone',
+  'area manager phone',
+  'regional manager phone',
+  'head of operation',
+  'head operation phone',
+  'head operation email',
+  'opening date',
+  'district',
+]);
+
 function normalizeHeaderCell(val: any): string {
   return String(val || '')
     .toLowerCase()
@@ -1497,6 +1697,18 @@ function normalizeHeaderCell(val: any): string {
 function matchHeaderField(headerText: string): MasterStoreFieldKey | null {
   const norm = normalizeHeaderCell(headerText);
   if (!norm) return null;
+
+  const strippedForIgnore = norm.replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (
+    IGNORED_MASTER_STORE_HEADERS.has(norm) ||
+    IGNORED_MASTER_STORE_HEADERS.has(strippedForIgnore) ||
+    /(store\s*head|area\s*manager|regional\s*manager|head\s*(of\s*)?operation)\s*(phone|telp|hp|no)/i.test(
+      strippedForIgnore
+    ) ||
+    /head\s*(of\s*)?operation\s*email/i.test(strippedForIgnore)
+  ) {
+    return null;
+  }
 
   // 1. Exact alias match first (most specific)
   for (const [field, aliases] of Object.entries(MASTER_STORE_HEADER_ALIASES) as [
@@ -1777,48 +1989,95 @@ export async function parseMasterStoreExcelFile(
     throw new Error('Berkas Excel tidak memiliki worksheet yang dapat dibaca.');
   }
 
-  const targetSheetName =
-    sheetNameOption && availableSheets.includes(sheetNameOption)
-      ? sheetNameOption
-      : availableSheets.find((s: string) => /master|toko|store/i.test(s)) || availableSheets[0];
+  const detectMasterStoreHeaders = (sheet: XLSX.WorkSheet) => {
+    if (!sheet || !sheet['!ref']) return null;
+    const sheetRange = XLSX.utils.decode_range(sheet['!ref']);
+    for (let r = sheetRange.s.r; r <= Math.min(sheetRange.e.r, sheetRange.s.r + 15); r++) {
+      const candidateMap = new Map<number, MasterStoreFieldKey>();
+      const candidateLabels: Record<string, string> = {};
+      for (let c = sheetRange.s.c; c <= sheetRange.e.c; c++) {
+        const headerStr = getWorksheetCellDisplayString(sheet, r, c);
+        const matchedField = matchHeaderField(headerStr);
+        if (matchedField && !Array.from(candidateMap.values()).includes(matchedField)) {
+          candidateMap.set(c, matchedField);
+          candidateLabels[matchedField] = headerStr;
+        }
+      }
+      const fields = new Set(candidateMap.values());
+      if (fields.has('code') && (fields.has('name') || candidateMap.size >= 3)) {
+        return {
+          headerRowIdx: r,
+          colMap: candidateMap,
+          detectedColumns: candidateLabels,
+          range: sheetRange,
+        };
+      }
+    }
+    return null;
+  };
+
+  let targetSheetName = '';
+  let detectedHeader: ReturnType<typeof detectMasterStoreHeaders> = null;
+
+  if (sheetNameOption && availableSheets.includes(sheetNameOption)) {
+    targetSheetName = sheetNameOption;
+    const explicitWs = workbook.Sheets[targetSheetName];
+    if (!explicitWs || !explicitWs['!ref']) {
+      throw new Error(`Worksheet "${targetSheetName}" kosong.`);
+    }
+    detectedHeader = detectMasterStoreHeaders(explicitWs);
+  } else {
+    const isSheetHidden = (name: string) => {
+      const info = workbook.Workbook?.Sheets?.find((s: any) => s && s.name === name);
+      return Boolean(info && Number(info.Hidden) > 0);
+    };
+    const prioritizedSheets = [...availableSheets].sort((a, b) => {
+      const aHidden = isSheetHidden(a) ? 1 : 0;
+      const bHidden = isSheetHidden(b) ? 1 : 0;
+      if (aHidden !== bHidden) return aHidden - bHidden;
+      const aMatch = /master|toko|store|list|pic|site/i.test(a) ? 0 : 1;
+      const bMatch = /master|toko|store|list|pic|site/i.test(b) ? 0 : 1;
+      return aMatch - bMatch;
+    });
+
+    for (const sName of prioritizedSheets) {
+      const candidateWs = workbook.Sheets[sName];
+      const found = candidateWs ? detectMasterStoreHeaders(candidateWs) : null;
+      if (found) {
+        targetSheetName = sName;
+        detectedHeader = found;
+        break;
+      }
+    }
+    if (!targetSheetName) {
+      targetSheetName = prioritizedSheets[0];
+    }
+  }
 
   const ws = workbook.Sheets[targetSheetName];
   if (!ws || !ws['!ref']) {
     throw new Error(`Worksheet "${targetSheetName}" kosong.`);
   }
 
-  const range = XLSX.utils.decode_range(ws['!ref']);
-
-  // Detect header row within first 10 rows
-  let headerRowIdx = -1;
-  let colMap = new Map<number, MasterStoreFieldKey>();
-  const detectedColumns: Record<string, string> = {};
-
-  for (let r = range.s.r; r <= Math.min(range.e.r, range.s.r + 10); r++) {
-    const candidateMap = new Map<number, MasterStoreFieldKey>();
-    const candidateLabels: Record<string, string> = {};
-    for (let c = range.s.c; c <= range.e.c; c++) {
-      const headerStr = getWorksheetCellDisplayString(ws, r, c);
-      const matchedField = matchHeaderField(headerStr);
-      if (matchedField && !Array.from(candidateMap.values()).includes(matchedField)) {
-        candidateMap.set(c, matchedField);
-        candidateLabels[matchedField] = headerStr;
-      }
+  if (!detectedHeader) {
+    // Give a helpful hint if the user accidentally uploaded a Schedule Excel into Master Store drawer
+    const previewRows = (XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as any[][]).slice(0, 8);
+    const looksLikeSchedule = previewRows.some((row) => {
+      if (!Array.isArray(row)) return false;
+      const joined = row.map((v) => String(v ?? '').toLowerCase()).join('|');
+      return /start\s*date/.test(joined) && /(description|location)/.test(joined);
+    });
+    if (looksLikeSchedule) {
+      throw new Error(
+        'Berkas ini terdeteksi sebagai file Jadwal (Schedule), bukan Master Toko. Silakan unggah di menu "Agenda & Jadwal" → "Import Excel".'
+      );
     }
-    const fields = new Set(candidateMap.values());
-    if (fields.has('code') && (fields.has('name') || candidateMap.size >= 3)) {
-      headerRowIdx = r;
-      colMap = candidateMap;
-      Object.assign(detectedColumns, candidateLabels);
-      break;
-    }
-  }
-
-  if (headerRowIdx === -1) {
     throw new Error(
-      'Header kolom Master Toko tidak terdeteksi. Pastikan terdapat minimal kolom "Kode Toko" (Code) dan "Nama Toko" (Name).'
+      'Header kolom Master Toko tidak terdeteksi. Pastikan terdapat minimal kolom "Kode Toko" (Code / Site) dan "Nama Toko" (Name / SiteDescr).'
     );
   }
+
+  const { headerRowIdx, colMap, detectedColumns, range } = detectedHeader;
 
   const existingCodeSet = new Set(
     existingStores.map((s) => String(s.code || '').trim().toUpperCase()).filter(Boolean)
@@ -1853,6 +2112,18 @@ export async function parseMasterStoreExcelFile(
     const excelRowNum = r + 1;
     const code = normalizeIncomingStoreCode(String(rawRecord.code || ''), existingCodeSet);
     const name = String(rawRecord.name || '').trim();
+
+    // Skip footer legend / note rows (e.g. ": Coming soon", ": Temporarily Closed", "Store") with no store code, name, address, or coordinates
+    if (
+      !code &&
+      !name &&
+      !String(rawRecord.address || '').trim() &&
+      !String(rawRecord.city || '').trim() &&
+      !String(rawRecord.lat ?? '').trim() &&
+      !String(rawRecord.lng ?? '').trim()
+    ) {
+      continue;
+    }
 
     if (!code) {
       const reason = `Baris ${excelRowNum}: Kode Toko kosong.`;
@@ -1891,22 +2162,38 @@ export async function parseMasterStoreExcelFile(
       parsedLng = null;
     }
 
-    const cityOrRegion = String(rawRecord.city || rawRecord.region || '').trim();
+    const cleanStoreText = (val: any): string => {
+      const s = sanitizeExcelText(val);
+      if (!s || s === '0' || s === '-') return '';
+      return s;
+    };
+
+    const cityOrRegion = cleanStoreText(rawRecord.city) || cleanStoreText(rawRecord.region);
+    const cleanRegion = cleanStoreText(rawRecord.region);
+    const cleanType = cleanStoreText(rawRecord.type);
+    const cleanAddress = cleanStoreText(rawRecord.address);
+    const cleanStoreHead = cleanStoreText(rawRecord.storeHead);
+    const cleanAm = cleanStoreText(rawRecord.areaManager);
+    const cleanAmEmail = cleanStoreText(rawRecord.areaManagerEmail);
+    const cleanRm = cleanStoreText(rawRecord.regionalManager);
+    const cleanRmEmail = cleanStoreText(rawRecord.regionalManagerEmail);
+    const cleanEmail = cleanStoreText(rawRecord.email);
+    const cleanPhone = cleanStoreText(rawRecord.storePhone);
 
     const storeObj: Partial<MasterStore> = {
       code,
       ...(name ? { name } : {}),
-      ...(rawRecord.type ? { type: String(rawRecord.type).trim() } : {}),
+      ...(cleanType ? { type: cleanType } : {}),
       ...(cityOrRegion ? { city: cityOrRegion } : {}),
-      ...(rawRecord.region ? ({ region: String(rawRecord.region).trim() } as Partial<MasterStore>) : {}),
-      ...(rawRecord.address ? { address: String(rawRecord.address).trim() } : {}),
-      ...(rawRecord.storeHead ? { storeHead: String(rawRecord.storeHead).trim() } : {}),
-      ...(rawRecord.areaManager ? { areaManager: String(rawRecord.areaManager).trim() } : {}),
-      ...(rawRecord.areaManagerEmail ? { areaManagerEmail: String(rawRecord.areaManagerEmail).trim() } : {}),
-      ...(rawRecord.regionalManager ? { regionalManager: String(rawRecord.regionalManager).trim() } : {}),
-      ...(rawRecord.regionalManagerEmail ? { regionalManagerEmail: String(rawRecord.regionalManagerEmail).trim() } : {}),
-      ...(rawRecord.email ? { email: String(rawRecord.email).trim() } : {}),
-      ...(rawRecord.storePhone ? { storePhone: String(rawRecord.storePhone).trim() } : {}),
+      ...(cleanRegion ? ({ region: cleanRegion } as Partial<MasterStore>) : {}),
+      ...(cleanAddress ? { address: cleanAddress } : {}),
+      ...(cleanStoreHead ? { storeHead: cleanStoreHead } : {}),
+      ...(cleanAm ? { areaManager: cleanAm } : {}),
+      ...(cleanAmEmail ? { areaManagerEmail: cleanAmEmail } : {}),
+      ...(cleanRm ? { regionalManager: cleanRm } : {}),
+      ...(cleanRmEmail ? { regionalManagerEmail: cleanRmEmail } : {}),
+      ...(cleanEmail ? { email: cleanEmail } : {}),
+      ...(cleanPhone ? { storePhone: cleanPhone } : {}),
       ...(parsedLat !== null ? { lat: parsedLat, latitude: parsedLat } : {}),
       ...(parsedLng !== null ? { lng: parsedLng, longitude: parsedLng } : {}),
     };

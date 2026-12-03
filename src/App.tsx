@@ -45,7 +45,7 @@ import {
   hydrateAgendasWithLocalAttendance,
   flushOfflineAttendanceQueue,
 } from './services/actualAttendanceService';
-import { exportScheduleToTemplateExcel } from './services/scheduleExcelService';
+import { exportScheduleToTemplateExcel, isGenericStaffRole } from './services/scheduleExcelService';
 import {
   isSamePersonName,
   hydrateMasterStoresFromIdb,
@@ -881,12 +881,22 @@ export const App: React.FC = () => {
     const cleanUserKey = (name: string) =>
       (name || '').toLowerCase().replace(/\([^)]+\)\s*/g, '').replace(/\s+/g, ' ').trim();
 
-    // Merge users without duplicating normalized names
+    // Merge users without duplicating normalized names AND apply Job Title role updates from Excel
     const existingMap = new Map(users.map((u) => [cleanUserKey(u.name), u]));
     importedUsers.forEach((u) => {
       const key = cleanUserKey(u.name);
-      if (key && !existingMap.has(key)) {
+      if (!key) return;
+      const existing = existingMap.get(key);
+      if (!existing) {
         existingMap.set(key, u);
+      } else if (
+        !existing.isAdmin &&
+        !existing.isExecutiveViewer &&
+        u.role &&
+        !isGenericStaffRole(u.role) &&
+        existing.role !== u.role
+      ) {
+        existingMap.set(key, { ...existing, role: u.role });
       }
     });
 

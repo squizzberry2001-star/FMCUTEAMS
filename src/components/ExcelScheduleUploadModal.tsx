@@ -47,7 +47,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
   const [isParsing, setIsParsing] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [parseResult, setParseResult] = useState<ExcelWorkbookParseResult | null>(null);
-  const [selectedSheetMode, setSelectedSheetMode] = useState<string>('ALL');
+  const [selectedSheetMode, setSelectedSheetMode] = useState<string>('AUTO');
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [previewFilter, setPreviewFilter] = useState<'all' | 'visit' | 'nso' | 'non-store' | 'off'>('all');
   const [searchFilter, setSearchFilter] = useState<string>('');
@@ -61,7 +61,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleProcessFile = async (file: File, sheetChoice = selectedSheetMode) => {
+  const handleProcessFile = async (file: File, sheetChoice = 'AUTO') => {
     setSelectedFile(file);
     setIsParsing(true);
     setErrorMessage(null);
@@ -70,6 +70,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
     try {
       const res = await parseScheduleExcelFile(file, existingUsers, sheetChoice);
       setParseResult(res);
+      setSelectedSheetMode(res.resolvedSheetMode);
       confetti({ particleCount: 30, spread: 50, origin: { y: 0.6 } });
     } catch (err: any) {
       console.error('Excel Parsing Error:', err);
@@ -85,7 +86,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
     if (isSaving) return;
     const file = e.target.files?.[0];
     if (file) {
-      handleProcessFile(file, selectedSheetMode);
+      handleProcessFile(file, 'AUTO');
     }
     e.target.value = '';
   };
@@ -96,7 +97,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
     if (isSaving) return;
     const file = e.dataTransfer.files?.[0];
     if (file && (file.name.endsWith('.xlsx') || file.name.endsWith('.xls'))) {
-      handleProcessFile(file, selectedSheetMode);
+      handleProcessFile(file, 'AUTO');
     } else if (file) {
       setErrorMessage('Harap unggah berkas berekstensi .xlsx atau .xls');
     }
@@ -159,6 +160,21 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
       setIsSaving(false);
     }
   };
+
+  const userRoleByName = React.useMemo(() => {
+    const map = new Map<string, string>();
+    (parseResult?.summary.updatedUsers || []).forEach((u) => {
+      if (u.name && u.role) {
+        map.set(u.name.trim().toLowerCase(), u.role);
+      }
+    });
+    return map;
+  }, [parseResult]);
+
+  const hasHiddenSheets = (parseResult?.sheetMeta || []).some((m) => m.isHidden);
+  const visibleDataSheets = (parseResult?.sheetMeta || []).filter(
+    (m) => !m.isHidden && m.dataRowCount > 0
+  );
 
   // Filter agendas for preview table
   const displayedPreviewAgendas = (parseResult?.summary.agendas || []).filter((item) => {
@@ -312,17 +328,34 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
           {/* B. Sheet Selector (Jika Workbook memiliki lebih dari 1 sheet) */}
           {parseResult && parseResult.availableSheets.length > 0 && (
             <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200/80 space-y-2">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between text-xs gap-2">
                 <span className="font-extrabold text-slate-700 flex items-center gap-1.5">
                   <Layers className="w-4 h-4 text-teal-600" />
                   <span>Pilih Periode Sheet Excel:</span>
                 </span>
                 <span className="text-slate-400 font-medium">
                   {parseResult.availableSheets.length} sheet terdeteksi
+                  {hasHiddenSheets && visibleDataSheets.length > 0
+                    ? ` (${visibleDataSheets.length} aktif)`
+                    : ''}
                 </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {hasHiddenSheets && visibleDataSheets.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleSheetChange('VISIBLE')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 cursor-pointer ${
+                      selectedSheetMode === 'VISIBLE'
+                        ? 'bg-teal-600 text-white shadow-sm'
+                        : 'bg-white text-slate-700 border border-teal-200 hover:bg-teal-50'
+                    }`}
+                  >
+                    ✨ Sheet Aktif ({visibleDataSheets.map((s) => s.name).join(', ')})
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => handleSheetChange('ALL')}
@@ -332,23 +365,50 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                       : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  ✨ Ekstrak Semua Sheet Sekaligus
+                  📚 Semua Sheet ({parseResult.availableSheets.length})
                 </button>
 
-                {parseResult.availableSheets.map((sName) => (
-                  <button
-                    key={sName}
-                    type="button"
-                    onClick={() => handleSheetChange(sName)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 cursor-pointer ${
-                      selectedSheetMode === sName
-                        ? 'bg-teal-600 text-white shadow-sm'
-                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {sName}
-                  </button>
-                ))}
+                {parseResult.availableSheets.map((sName) => {
+                  const meta = parseResult.sheetMeta?.find((m) => m.name === sName);
+                  return (
+                    <button
+                      key={sName}
+                      type="button"
+                      onClick={() => handleSheetChange(sName)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 cursor-pointer inline-flex items-center gap-1.5 ${
+                        selectedSheetMode === sName
+                          ? 'bg-teal-600 text-white shadow-sm'
+                          : meta?.isHidden
+                          ? 'bg-slate-100/80 text-slate-500 border border-slate-200 hover:bg-slate-200/70'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>{sName}</span>
+                      {meta?.hasJobTitle && (
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded-full font-extrabold ${
+                            selectedSheetMode === sName
+                              ? 'bg-white/20 text-white'
+                              : 'bg-indigo-50 text-indigo-700 border border-indigo-200/80'
+                          }`}
+                        >
+                          8 Kol
+                        </span>
+                      )}
+                      {meta?.isHidden && (
+                        <span
+                          className={`text-[9px] px-1.5 py-0.5 rounded-full font-semibold ${
+                            selectedSheetMode === sName
+                              ? 'bg-white/20 text-white'
+                              : 'bg-slate-200/80 text-slate-500'
+                          }`}
+                        >
+                          Hidden
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -413,7 +473,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
 
               {/* Info Bar Klasifikasi Nama & Toko */}
               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between text-xs gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Users className="w-4 h-4 text-slate-500" />
                   <span className="text-slate-600 font-medium">
                     PIC Terdeteksi:{' '}
@@ -425,10 +485,24 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                         +{parseResult.summary.newUsersCount} Baru
                       </span>
                     )}
+                    {(parseResult.summary.updatedRolesCount || 0) > 0 && (
+                      <span className="ml-1 text-[10px] text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full font-bold">
+                        {parseResult.summary.updatedRolesCount} Job Title Sinkron
+                      </span>
+                    )}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {parseResult.summary.detectedFormat && (
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700">
+                      {parseResult.summary.detectedFormat === '8-col'
+                        ? 'Format 8 Kolom (+ Job Title)'
+                        : parseResult.summary.detectedFormat === 'mixed'
+                        ? 'Format Campuran (7 & 8 Kolom)'
+                        : 'Format 7 Kolom Standar'}
+                    </span>
+                  )}
                   <Store className="w-4 h-4 text-slate-500" />
                   <span className="text-slate-600 font-medium">
                     Toko Cocok Master:{' '}
@@ -508,7 +582,12 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                               </div>
                             </td>
                             <td className="py-2 px-3 whitespace-nowrap font-bold text-slate-800">
-                              {ag.pic}
+                              <div>{ag.pic}</div>
+                              {userRoleByName.get(ag.pic.trim().toLowerCase()) && (
+                                <div className="text-[10px] font-medium text-indigo-600">
+                                  {userRoleByName.get(ag.pic.trim().toLowerCase())}
+                                </div>
+                              )}
                             </td>
                             <td className="py-2 px-3 whitespace-nowrap">
                               <span

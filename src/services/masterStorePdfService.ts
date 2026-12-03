@@ -50,11 +50,28 @@ type CanonicalStoreField =
 const HEADER_MATCHERS: Array<{ field: CanonicalStoreField; patterns: RegExp[] }> = [
   {
     field: 'code',
-    patterns: [/^kode(\s*toko)?$/i, /^code$/i, /^store\s*code$/i, /^kd\.?\s*toko$/i, /^id\s*toko$/i, /^no\.?\s*toko$/i],
+    patterns: [
+      /^kode(\s*toko|\s*site)?$/i,
+      /^code$/i,
+      /^store\s*code$/i,
+      /^site(\s*code|\s*id)?$/i,
+      /^kd\.?\s*toko$/i,
+      /^id\s*toko$/i,
+      /^no\.?\s*toko$/i,
+    ],
   },
   {
     field: 'name',
-    patterns: [/^nama(\s*toko)?$/i, /^store(\s*name)?$/i, /^toko$/i, /^outlet$/i, /^cabang$/i],
+    patterns: [
+      /^nama(\s*toko|\s*site)?$/i,
+      /^site\s*descr(iption)?$/i,
+      /^sitedescr$/i,
+      /^site\s*name$/i,
+      /^store(\s*name)?$/i,
+      /^toko$/i,
+      /^outlet$/i,
+      /^cabang$/i,
+    ],
   },
   {
     field: 'type',
@@ -66,7 +83,7 @@ const HEADER_MATCHERS: Array<{ field: CanonicalStoreField; patterns: RegExp[] }>
   },
   {
     field: 'region',
-    patterns: [/^region(al)?$/i, /^zona$/i],
+    patterns: [/^province$/i, /^pro[pv]insi$/i, /^region(al)?$/i, /^zona$/i],
   },
   {
     field: 'address',
@@ -94,7 +111,12 @@ const HEADER_MATCHERS: Array<{ field: CanonicalStoreField; patterns: RegExp[] }>
   },
   {
     field: 'storePhone',
-    patterns: [/^(no\.?\s*)?(telp|telepon|hp|phone|wa|whatsapp)(\s*toko)?$/i, /^store\s*phone$/i, /^kontak$/i],
+    patterns: [
+      /^store\s*mobile(\s*phone)?$/i,
+      /^(no\.?\s*)?(telp|telepon|hp|phone|wa|whatsapp)(\s*toko)?$/i,
+      /^store\s*phone$/i,
+      /^kontak$/i,
+    ],
   },
   {
     field: 'storeHead',

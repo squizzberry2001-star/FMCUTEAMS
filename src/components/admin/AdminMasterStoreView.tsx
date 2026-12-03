@@ -871,7 +871,7 @@ export const AdminMasterStoreView: React.FC<AdminMasterStoreViewProps> = ({
                       : 'Pilih File PDF Master Store (atau Excel .xlsx)'}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Mendukung kolom Kode Toko, Nama Toko, Tipe, Kota, Alamat, GPS, SH, AM, RM
+                    Mendukung Master Toko &amp; List PIC (Kode/Site, Nama/SiteDescr, Tipe, Kota, Alamat, GPS, SH, AM, RM)
                   </div>
                 </div>
               </button>
