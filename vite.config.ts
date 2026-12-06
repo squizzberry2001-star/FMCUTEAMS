@@ -24,23 +24,31 @@ function nsoLocalApiPlugin(): Plugin {
             res.end('Missing url');
             return;
           }
-          const upstream = await fetch(targetUrl, {
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-              Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-            },
-          });
-          if (!upstream.ok) {
-            res.statusCode = upstream.status;
-            res.end('Fetch failed');
-            return;
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 12_000);
+          try {
+            const upstream = await fetch(targetUrl, {
+              redirect: 'follow',
+              signal: controller.signal,
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+              },
+            });
+            if (!upstream.ok) {
+              res.statusCode = upstream.status;
+              res.end('Fetch failed');
+              return;
+            }
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            res.setHeader('Content-Type', upstream.headers.get('Content-Type') || 'image/jpeg');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            res.statusCode = 200;
+            res.end(buf);
+          } finally {
+            clearTimeout(timeout);
           }
-          const buf = Buffer.from(await upstream.arrayBuffer());
-          res.setHeader('Content-Type', upstream.headers.get('Content-Type') || 'image/jpeg');
-          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          res.statusCode = 200;
-          res.end(buf);
         } catch {
           res.statusCode = 500;
           res.end('Error fetching image');

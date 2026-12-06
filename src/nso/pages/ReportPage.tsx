@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
 import { AppHeader } from '@nso/components/AppHeader';
 import { CoffeePopup } from '@nso/components/CoffeePopup';
@@ -21,6 +21,9 @@ export default function ReportPage() {
   const [report, setReport] = useState<ReportData | null>(null);
   const [message, setMessage] = useState('Loading...');
   const [downloading, setDownloading] = useState(false);
+  const [progressText, setProgressText] = useState('');
+  const [exportError, setExportError] = useState('');
+  const downloadingRef = useRef(false);
   const [corporateMode, setCorporateMode] = useState(true);
 
   useEffect(() => {
@@ -44,6 +47,7 @@ export default function ReportPage() {
   useEffect(() => {
     if (!report) return;
     const unsub = subscribeReport(id, (newData) => {
+      if (downloadingRef.current) return;
       const synced = syncCrewDependentRows(newData);
       setReport(synced);
     });
@@ -51,12 +55,28 @@ export default function ReportPage() {
   }, [id, report?.id]);
 
   async function downloadPdf() {
-    if (!report) return;
+    if (!report || downloadingRef.current) return;
+    downloadingRef.current = true;
     setDownloading(true);
+    setExportError('');
+    setProgressText('Menyiapkan halaman & foto...');
     try {
-      await exportReportToPdf(`Regional Bestie NSO Report - ${report.storeName}`);
+      await exportReportToPdf(
+        `Regional Bestie NSO Report - ${report.storeName}`,
+        ({ stage }) => setProgressText(stage)
+      );
+    } catch (err) {
+      console.error('Export PDF NSO gagal:', err);
+      const detail = err instanceof Error ? err.message : String(err || '');
+      setExportError(
+        detail
+          ? `Gagal membuat PDF: ${detail}`
+          : 'Gagal membuat PDF. Coba ulangi atau gunakan Print PDF.'
+      );
     } finally {
+      downloadingRef.current = false;
       setDownloading(false);
+      setProgressText('');
     }
   }
 
@@ -80,7 +100,16 @@ export default function ReportPage() {
         <button className="btn green download-btn" disabled={downloading} onClick={downloadPdf}>{downloading ? <span className="spinner" /> : null}{downloading ? 'Membuat PDF...' : 'Download PDF'}</button>
         <span className="muted">Export memakai halaman 960 x 540 pt.</span>
       </div>
-      {downloading ? <div className="pdf-loading no-print"><span className="spinner large" /> Menyiapkan PDF...</div> : null}
+      {downloading ? (
+        <div className="pdf-loading no-print">
+          <span className="spinner large" /> {progressText || 'Menyiapkan PDF...'}
+        </div>
+      ) : null}
+      {exportError ? (
+        <div className="print-toolbar no-print">
+          <span className="notice">{exportError}</span>
+        </div>
+      ) : null}
       <ReportPreview report={report} variant={corporateMode ? 'corporate' : 'standard'} />
     </main>
   );
