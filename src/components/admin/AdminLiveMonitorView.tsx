@@ -194,7 +194,8 @@ export const AdminLiveMonitorView: React.FC<AdminLiveMonitorViewProps> = ({
   const handleCreateUser = (e: React.FormEvent) => {
     e.preventDefault();
     if (!onAddUser || !newName.trim()) return;
-    const cleanNik = newNik.trim() || '0000';
+    const trimmedNik = newNik.trim();
+    const resolvedPassword = trimmedNik || '0000';
     const cleanEmail =
       newEmail.trim() ||
       `${newName.trim().toLowerCase().replace(/\s+/g, '.')}@familymartindonesia.com`;
@@ -203,14 +204,14 @@ export const AdminLiveMonitorView: React.FC<AdminLiveMonitorViewProps> = ({
       id: `usr_${Date.now()}`,
       name: newName.trim(),
       email: cleanEmail,
-      nik: cleanNik,
-      password: cleanNik,
+      nik: trimmedNik || undefined,
+      password: resolvedPassword,
       role: newRole.trim() || 'FMCU Field Specialist',
       isAdmin: false,
       accessLevel: 'STAFF',
     });
 
-    setToastMsg(`Personil "${newName.trim()}" ditambahkan (password default: ${cleanNik}).`);
+    setToastMsg(`Personil "${newName.trim()}" ditambahkan (password default: ${resolvedPassword}).`);
     setNewName('');
     setNewEmail('');
     setNewNik('');

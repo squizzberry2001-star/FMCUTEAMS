@@ -1190,7 +1190,14 @@ export async function pushAllSchedulesToCloud(
                   .replace(/[^a-z0-9]/g, '-')
                   .replace(/-+/g, '-')}`,
               username: u.email?.split('@')[0] || u.name.toLowerCase().replace(/\s+/g, '.'),
-              nik: u.nik || u.password || '0000',
+              nik:
+                u.isAdmin || u.isExecutiveViewer
+                  ? u.nik || ''
+                  : u.nik &&
+                      /^\d{6,}$/.test(String(u.nik).trim()) &&
+                      !['01012026', '02022026'].includes(String(u.nik).trim())
+                    ? String(u.nik).trim()
+                    : '',
             }))
         : null;
 

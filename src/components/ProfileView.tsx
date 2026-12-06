@@ -22,7 +22,11 @@ import confetti from 'canvas-confetti';
 import { User } from '../types';
 import { uploadProfilePhotoToGasGDrive } from '../utils/gdriveGasSync';
 import { saveCustomUserAvatarLocally, pushCustomAvatarToCloud } from '../services/userAvatarSyncService';
-import { syncUserPasswordOnline } from '../services/userAuthSyncService';
+import {
+  syncUserPasswordOnline,
+  isRealEmployeeNik,
+  resolveStaffPassword,
+} from '../services/userAuthSyncService';
 import { PageTransitionLoader } from './PageTransitionLoader';
 import { DeveloperFooter } from './DeveloperFooter';
 
@@ -165,11 +169,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setPasswordError(null);
     setPasswordSuccess(null);
 
-    // Validasi sandi saat ini (Mendukung password tersimpan, NIK, atau fallback default)
+    // Validasi sandi saat ini (Mendukung password tersimpan, NIK valid, atau default '0000')
+    const resolvedExpected = resolveStaffPassword(user);
     const isCurrentPasswordValid =
+      currentPassword === resolvedExpected ||
       currentPassword === user.password ||
-      (user.nik && currentPassword === user.nik) ||
-      (!user.password && currentPassword === (user.isAdmin ? '607090' : '0000')) ||
+      (isRealEmployeeNik(user.nik) && currentPassword === String(user.nik).trim()) ||
       (user.isAdmin && currentPassword === '607090');
 
     if (!isCurrentPasswordValid) {
@@ -204,7 +209,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       const updatedUser: User = {
         ...user,
         password: newPassword,
-        nik: user.nik || (/^\d+$/.test(newPassword) ? newPassword : user.nik),
+        nik: isRealEmployeeNik(user.nik)
+          ? String(user.nik).trim()
+          : isRealEmployeeNik(newPassword)
+            ? newPassword
+            : undefined,
       };
 
       if (onUpdateUser) {

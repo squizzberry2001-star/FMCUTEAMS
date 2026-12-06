@@ -24,6 +24,10 @@ import {
 import { ParacetamolHero3D } from './3d-icons/Illustrations';
 import { PageTransitionLoader } from './PageTransitionLoader';
 import { DeveloperFooter } from './DeveloperFooter';
+import {
+  isRealEmployeeNik,
+  resolveStaffPassword,
+} from '../services/userAuthSyncService';
 
 interface LoginPageProps {
   users?: User[];
@@ -104,11 +108,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    const expectedPassword = foundUser.password || foundUser.nik || '0000';
+    const expectedPassword = resolveStaffPassword(foundUser);
+    const hasValidNik = isRealEmployeeNik(foundUser.nik);
     const isPasswordValid =
       staffPassword === expectedPassword ||
-      (foundUser.nik && staffPassword === foundUser.nik) ||
-      (foundUser.password && staffPassword === foundUser.password);
+      (hasValidNik && staffPassword === String(foundUser.nik).trim());
 
     if (!isPasswordValid) {
       setTimeout(() => {
@@ -122,7 +126,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     const activeStaffUser = {
       ...foundUser,
       password: expectedPassword,
-      nik: foundUser.nik || (/^\d+$/.test(expectedPassword) ? expectedPassword : undefined),
+      nik: hasValidNik ? String(foundUser.nik).trim() : undefined,
     };
 
     setTimeout(() => {

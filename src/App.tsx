@@ -58,6 +58,11 @@ import {
 } from './services/userLivePresenceService';
 import {
   mergeUsersWithOnlinePasswords,
+  normalizeStaffUserAuth,
+  isLegacyInvalidStaffPassword,
+  isRealEmployeeNik,
+  DEFAULT_STAFF_PASSWORD,
+  syncUserPasswordOnline,
   USER_PASSWORD_SYNC_EVENT,
   FMCU_USERS_STORAGE_KEY,
 } from './services/userAuthSyncService';
@@ -106,24 +111,25 @@ export const App: React.FC = () => {
             initialUsers.map((u) => [u.name.toLowerCase().replace(/\([^)]+\)\s*/g, '').trim(), u])
           );
           return parsed.map((u: User) => {
+            if (u.isAdmin || u.isExecutiveViewer) return u;
             const cleanName = u.name.toLowerCase().replace(/\([^)]+\)\s*/g, '').trim();
             const seedUser = seedMap.get(cleanName);
-            if (seedUser && seedUser.nik && seedUser.password && seedUser.password !== '0000') {
-              if (!u.password || u.password === '0000') {
-                return { ...u, password: seedUser.password, nik: seedUser.nik };
+            let enriched = u;
+            if (seedUser && isRealEmployeeNik(seedUser.nik) && seedUser.password) {
+              if (!u.password || u.password === DEFAULT_STAFF_PASSWORD || isLegacyInvalidStaffPassword(u.password)) {
+                enriched = { ...enriched, password: seedUser.password, nik: seedUser.nik };
+              } else if (!isRealEmployeeNik(u.nik)) {
+                enriched = { ...enriched, nik: seedUser.nik };
               }
             }
-            if (seedUser && seedUser.nik && !u.nik) {
-              return { ...u, nik: seedUser.nik };
-            }
-            return u;
+            return normalizeStaffUserAuth(enriched);
           });
         }
       }
     } catch (e) {
       console.error(e);
     }
-    return initialUsers;
+    return initialUsers.map((u) => normalizeStaffUserAuth(u));
   });
 
   // 2. Master State for Agendas (Jadwal resmi dari TEMPLET EXCEL JADWAL.xlsx + Live Cloud Sync + Offline Attendance)
@@ -280,14 +286,25 @@ export const App: React.FC = () => {
       setUsers((prev) =>
         prev.map((u) => {
           const uName = u.name.toLowerCase().replace(/\([^)]+\)\s*/g, '').trim();
-          return uName === targetName ? { ...u, password: detail.newPassword, nik: u.nik || detail.newPassword } : u;
+          if (uName !== targetName) return u;
+          const keptNik = isRealEmployeeNik(u.nik)
+            ? String(u.nik).trim()
+            : isRealEmployeeNik(detail.newPassword)
+              ? String(detail.newPassword).trim()
+              : undefined;
+          return { ...u, password: detail.newPassword, nik: keptNik };
         })
       );
       setUser((curr) => {
         if (!curr) return null;
         const currName = curr.name.toLowerCase().replace(/\([^)]+\)\s*/g, '').trim();
         if (currName === targetName) {
-          const updated = { ...curr, password: detail.newPassword, nik: curr.nik || detail.newPassword };
+          const keptNik = isRealEmployeeNik(curr.nik)
+            ? String(curr.nik).trim()
+            : isRealEmployeeNik(detail.newPassword)
+              ? String(detail.newPassword).trim()
+              : undefined;
+          const updated = { ...curr, password: detail.newPassword, nik: keptNik };
           try {
             localStorage.setItem('fmcu_user_session_v3', JSON.stringify(updated));
           } catch {
@@ -374,25 +391,27 @@ export const App: React.FC = () => {
       const cleanName = (n: string) =>
         (n || '').toLowerCase().replace(/\([^)]+\)\s*/g, '').replace(/\s+/g, ' ').trim();
 
-      // Extract passwords directly from the single users fetch (eliminates redundant DB scan)
+      // Extract valid non-admin staff passwords directly from the single users fetch
       const cloudPasswords: Record<string, string> = {};
       for (const cu of cloudUsers) {
-        if (cu?.name && cu?.password) {
+        if (cu?.isAdmin || cu?.isExecutiveViewer) continue;
+        if (cu?.name && cu?.password && !isLegacyInvalidStaffPassword(cu.password)) {
+          const cleanPass = String(cu.password).trim();
           const k = cleanName(cu.name);
-          if (k) cloudPasswords[k] = String(cu.password).trim();
-          if (cu.id) cloudPasswords[String(cu.id)] = String(cu.password).trim();
+          if (k) cloudPasswords[k] = cleanPass;
+          if (cu.id) cloudPasswords[String(cu.id)] = cleanPass;
         }
       }
 
       if (!writeProtected) {
         setUsers((prev) => {
-          const byKey = new Map(prev.map((u) => [cleanName(u.name), u]));
+          const byKey = new Map(prev.map((u) => [cleanName(u.name), normalizeStaffUserAuth(u)]));
           let changed = false;
           for (const cu of cloudUsers) {
             const key = cleanName(cu.name);
             if (!key) continue;
             if (!byKey.has(key)) {
-              byKey.set(key, cu);
+              byKey.set(key, normalizeStaffUserAuth(cu));
               changed = true;
             }
           }
@@ -414,11 +433,21 @@ export const App: React.FC = () => {
 
       if (Object.keys(cloudPasswords).length > 0) {
         setUser((prevUser) => {
-          if (!prevUser) return null;
+          if (!prevUser || prevUser.isAdmin || prevUser.isExecutiveViewer) return prevUser;
           const k = cleanName(prevUser.name);
           const onlinePass = cloudPasswords[k] || (prevUser.id ? cloudPasswords[String(prevUser.id)] : undefined);
-          if (onlinePass && onlinePass !== prevUser.password) {
-            const next = { ...prevUser, password: onlinePass, nik: prevUser.nik || onlinePass };
+          if (
+            onlinePass &&
+            !isLegacyInvalidStaffPassword(onlinePass) &&
+            onlinePass !== prevUser.password &&
+            !(onlinePass === DEFAULT_STAFF_PASSWORD && isRealEmployeeNik(prevUser.nik))
+          ) {
+            const keptNik = isRealEmployeeNik(prevUser.nik)
+              ? String(prevUser.nik).trim()
+              : isRealEmployeeNik(onlinePass)
+                ? onlinePass
+                : undefined;
+            const next = { ...prevUser, password: onlinePass, nik: keptNik };
             try {
               localStorage.setItem('fmcu_user_session_v3', JSON.stringify(next));
             } catch {
@@ -588,7 +617,8 @@ export const App: React.FC = () => {
         if (!active) return;
 
         if (idbUsers && idbUsers.length > 0) {
-          setUsers((prev) => (idbUsers.length > prev.length ? idbUsers : prev));
+          const normalizedIdb = idbUsers.map((u) => normalizeStaffUserAuth(u));
+          setUsers((prev) => (normalizedIdb.length > prev.length ? normalizedIdb : prev));
         }
 
         if (idbSnap && Array.isArray(idbSnap.agendas) && idbSnap.agendas.length > 0) {
@@ -882,13 +912,13 @@ export const App: React.FC = () => {
       (name || '').toLowerCase().replace(/\([^)]+\)\s*/g, '').replace(/\s+/g, ' ').trim();
 
     // Merge users without duplicating normalized names AND apply Job Title role updates from Excel
-    const existingMap = new Map(users.map((u) => [cleanUserKey(u.name), u]));
+    const existingMap = new Map(users.map((u) => [cleanUserKey(u.name), normalizeStaffUserAuth(u)]));
     importedUsers.forEach((u) => {
       const key = cleanUserKey(u.name);
       if (!key) return;
       const existing = existingMap.get(key);
       if (!existing) {
-        existingMap.set(key, u);
+        existingMap.set(key, normalizeStaffUserAuth(u));
       } else if (
         !existing.isAdmin &&
         !existing.isExecutiveViewer &&
@@ -941,7 +971,14 @@ export const App: React.FC = () => {
 
   const handleResetUserPassword = (userName: string) => {
     setUsers((prev) =>
-      prev.map((u) => (u.name.toLowerCase() === userName.toLowerCase() ? { ...u, password: '0000' } : u))
+      prev.map((u) => {
+        if (u.name.toLowerCase() !== userName.toLowerCase()) return u;
+        if (u.isAdmin || u.isExecutiveViewer) return u;
+        const resetPass = isRealEmployeeNik(u.nik) ? String(u.nik).trim() : DEFAULT_STAFF_PASSWORD;
+        const updated = { ...u, password: resetPass };
+        void syncUserPasswordOnline(updated, resetPass);
+        return updated;
+      })
     );
   };
 

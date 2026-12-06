@@ -10,6 +10,82 @@ import {
 export const USER_PASSWORD_SYNC_EVENT = 'fmcu:user:password:updated';
 export const FMCU_USERS_STORAGE_KEY = 'fmcu_users_v6';
 export const FMCU_USER_SESSION_KEY = 'fmcu_user_session_v3';
+export const DEFAULT_STAFF_PASSWORD = '0000';
+
+const LEGACY_DUMMY_STAFF_PASSWORDS = new Set([
+  '123',
+  '01012026',
+  '02022026',
+  '-',
+  'null',
+  'undefined',
+]);
+
+/**
+ * Returns true if a stored staff password is a legacy/broken placeholder
+ * (e.g. OneGate 'TR-...' slugs, '123', '01012026', '02022026', non-numeric, or < 4 digits).
+ */
+export function isLegacyInvalidStaffPassword(val?: string | null): boolean {
+  if (!val) return true;
+  const clean = String(val).trim();
+  if (!clean) return true;
+  if (/^tr-/i.test(clean)) return true;
+  if (LEGACY_DUMMY_STAFF_PASSWORDS.has(clean.toLowerCase())) return true;
+  // Login password input is numeric-only ([0-9]*), minimum 4 digits
+  if (!/^\d{4,}$/.test(clean)) return true;
+  return false;
+}
+
+/**
+ * Returns true only for genuine employee NIK values (numeric >= 6 digits, excluding dummy placeholders).
+ */
+export function isRealEmployeeNik(val?: string | null): boolean {
+  if (!val) return false;
+  const clean = String(val).trim();
+  if (clean === DEFAULT_STAFF_PASSWORD) return false;
+  if (isLegacyInvalidStaffPassword(clean)) return false;
+  return /^\d{6,}$/.test(clean);
+}
+
+/**
+ * Resolve effective password for a user:
+ * - Admin & Executive Viewer remain completely untouched.
+ * - Staff with valid NIK or valid custom numeric password keep it.
+ * - Staff without a valid NIK default to '0000'.
+ */
+export function resolveStaffPassword(user?: Partial<User> | null): string {
+  if (!user) return DEFAULT_STAFF_PASSWORD;
+  if (user.isAdmin || user.isExecutiveViewer) {
+    return String(user.password || '').trim();
+  }
+  const rawPass = String(user.password || '').trim();
+  if (rawPass && !isLegacyInvalidStaffPassword(rawPass)) {
+    return rawPass;
+  }
+  const rawNik = String(user.nik || '').trim();
+  if (rawNik && isRealEmployeeNik(rawNik)) {
+    return rawNik;
+  }
+  return DEFAULT_STAFF_PASSWORD;
+}
+
+/**
+ * Normalize a non-admin staff user so invalid/legacy NIK or password placeholders
+ * cleanly fall back to default '0000' while preserving real NIKs, Admin, and Executive accounts.
+ */
+export function normalizeStaffUserAuth(user: User): User {
+  if (!user || user.isAdmin || user.isExecutiveViewer) return user;
+  const cleanNik = isRealEmployeeNik(user.nik) ? String(user.nik).trim() : undefined;
+  const cleanPassword = resolveStaffPassword({ ...user, nik: cleanNik });
+  if (user.nik === cleanNik && user.password === cleanPassword) {
+    return user;
+  }
+  return {
+    ...user,
+    nik: cleanNik,
+    password: cleanPassword,
+  };
+}
 
 let authBroadcastChannel: BroadcastChannel | null = null;
 try {
@@ -37,10 +113,15 @@ export async function syncUserPasswordOnline(
   }
 
   const cleanPassword = String(newPassword).trim();
+  const preservedNik = isRealEmployeeNik(user.nik)
+    ? String(user.nik).trim()
+    : isRealEmployeeNik(cleanPassword)
+      ? cleanPassword
+      : undefined;
   const updatedUser: User = {
     ...user,
     password: cleanPassword,
-    nik: user.nik || (/^\d+$/.test(cleanPassword) ? cleanPassword : user.nik),
+    nik: preservedNik,
   };
 
   // 1. Simpan segera ke localStorage (Instant offline & fast-reload guarantee)
@@ -55,7 +136,11 @@ export async function syncUserPasswordOnline(
       if (Array.isArray(parsed)) {
         const nextList = parsed.map((u: any) =>
           normalizeKey(u.name) === normalizeKey(user.name) || String(u.id) === String(user.id)
-            ? { ...u, password: cleanPassword, nik: updatedUser.nik || u.nik }
+            ? {
+                ...u,
+                password: cleanPassword,
+                nik: preservedNik || (isRealEmployeeNik(u.nik) ? String(u.nik).trim() : undefined),
+              }
             : u
         );
         localStorage.setItem(FMCU_USERS_STORAGE_KEY, JSON.stringify(nextList));
@@ -91,7 +176,7 @@ export async function syncUserPasswordOnline(
     ...updatedUser,
     username: user.email?.split('@')[0] || user.name.toLowerCase().replace(/\s+/g, '.'),
     password: cleanPassword,
-    nik: updatedUser.nik || cleanPassword,
+    nik: preservedNik || '',
     updatedAt: new Date().toISOString(),
   };
 
@@ -181,11 +266,13 @@ export async function fetchOnlineUserPasswords(): Promise<Record<string, string>
         } else if (d1Json && d1Json.status === 'SUCCESS' && Array.isArray(d1Json.data)) {
           clearD1QuotaCooldown();
           d1Json.data.forEach((u: any) => {
-            if (u?.name && u?.password) {
+            if (u?.isAdmin || u?.isExecutiveViewer) return;
+            const resolved = resolveStaffPassword(u);
+            if (u?.name && resolved && !isLegacyInvalidStaffPassword(resolved)) {
               const key = normalizeKey(u.name);
-              result[key] = String(u.password).trim();
-              if (u.id) result[String(u.id)] = String(u.password).trim();
-              if (u.username) result[normalizeKey(u.username)] = String(u.password).trim();
+              result[key] = resolved;
+              if (u.id) result[String(u.id)] = resolved;
+              if (u.username) result[normalizeKey(u.username)] = resolved;
             }
           });
           return result;
@@ -214,10 +301,12 @@ export async function fetchOnlineUserPasswords(): Promise<Record<string, string>
       const gasJson = await gasRes.json().catch(() => null);
       if (gasJson && gasJson.status === 'SUCCESS' && Array.isArray(gasJson.data)) {
         gasJson.data.forEach((u: any) => {
-          if (u?.name && u?.password) {
+          if (u?.isAdmin || u?.isExecutiveViewer) return;
+          const resolved = resolveStaffPassword(u);
+          if (u?.name && resolved && !isLegacyInvalidStaffPassword(resolved)) {
             const key = normalizeKey(u.name);
-            result[key] = String(u.password).trim();
-            if (u.id) result[String(u.id)] = String(u.password).trim();
+            result[key] = resolved;
+            if (u.id) result[String(u.id)] = resolved;
           }
         });
       }
@@ -242,19 +331,36 @@ export function mergeUsersWithOnlinePasswords(
 
   let hasChanges = false;
   const updatedList = users.map((u) => {
-    const nameKey = normalizeKey(u.name);
-    const idKey = String(u.id || '');
+    if (u.isAdmin || u.isExecutiveViewer) return u;
+
+    const normalized = normalizeStaffUserAuth(u);
+    if (normalized !== u) hasChanges = true;
+
+    const nameKey = normalizeKey(normalized.name);
+    const idKey = String(normalized.id || '');
     const onlinePass = cloudPasswords[nameKey] || (idKey ? cloudPasswords[idKey] : undefined);
 
-    if (onlinePass && onlinePass !== u.password) {
+    if (
+      onlinePass &&
+      !isLegacyInvalidStaffPassword(onlinePass) &&
+      onlinePass !== normalized.password
+    ) {
+      // Do not overwrite an existing real NIK with default '0000'
+      if (onlinePass === DEFAULT_STAFF_PASSWORD && isRealEmployeeNik(normalized.nik)) {
+        return normalized;
+      }
       hasChanges = true;
       return {
-        ...u,
+        ...normalized,
         password: onlinePass,
-        nik: u.nik || (/^\d+$/.test(onlinePass) ? onlinePass : u.nik),
+        nik: isRealEmployeeNik(normalized.nik)
+          ? normalized.nik
+          : isRealEmployeeNik(onlinePass)
+            ? onlinePass
+            : undefined,
       };
     }
-    return u;
+    return normalized;
   });
 
   return { updatedList, hasChanges };
