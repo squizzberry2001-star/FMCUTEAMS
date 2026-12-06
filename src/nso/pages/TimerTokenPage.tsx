@@ -95,6 +95,9 @@ export default function CustomerTimerPage() {
   const savingRef = useRef(false);
   const deviceIdRef = useRef('');
   const lastSelectedRef = useRef('');
+  const noteDebounceRef = useRef<number | null>(null);
+  const confirmStopDeadlineRef = useRef<number | null>(null);
+  const saveCurrentTimerRef = useRef<() => Promise<void>>(async () => {});
 
   async function load(fromRealtime = false) {
     let loaded: ReportData | null = null;
@@ -127,8 +130,13 @@ export default function CustomerTimerPage() {
   const activeGroup = useMemo(() => {
     if (!report) return null;
     const enabledGroups = report.speedGroups.filter((group) => group.timerEnabled);
-    return (queryGroupId ? enabledGroups.find((group) => group.id === queryGroupId) : null) ?? enabledGroups[0] ?? null;
-  }, [report, queryGroupId]);
+    const active = (queryGroupId ? enabledGroups.find((group) => group.id === queryGroupId) : null) ?? enabledGroups[0] ?? null;
+    if (active) return active;
+    if (lockedTransactionId && (running || confirmStop || savingRef.current)) {
+      return report.speedGroups.find((group) => group.transactions.some((trx) => trx.id === lockedTransactionId)) ?? null;
+    }
+    return null;
+  }, [report, queryGroupId, lockedTransactionId, running, confirmStop]);
 
   const cashierCrewOptions = useMemo(() => {
     if (!report || !activeGroup) return [];
@@ -218,7 +226,7 @@ export default function CustomerTimerPage() {
     }
   }, [activeGroup?.id, running]);
 
-  const groupEnabled = Boolean(activeGroup?.timerEnabled);
+  const groupEnabled = Boolean(activeGroup?.timerEnabled || (lockedTransactionId && (running || confirmStop)));
   const transactionRecorded = Boolean(activeTransaction?.actualTime);
   const ownedByOther = Boolean(activeTransaction?.lockedByDeviceId && activeTransaction.lockedByDeviceId !== deviceIdRef.current);
   const canStart = Boolean(customerReady && groupEnabled && activeTransaction && !transactionRecorded && !ownedByOther && !running && !confirmStop && lockedTransactionId);
@@ -226,28 +234,42 @@ export default function CustomerTimerPage() {
 
   useEffect(() => {
     if (!confirmStop) return;
-    setCountdown(30);
-    const interval = window.setInterval(() => {
-      setCountdown((value) => {
-        if (value <= 1) {
-          window.clearInterval(interval);
-          void saveCurrentTimer();
-          return 0;
-        }
-        return value - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
+    const deadline = confirmStopDeadlineRef.current ?? (Date.now() + 30_000);
+    confirmStopDeadlineRef.current = deadline;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setCountdown(remaining);
+      if (remaining <= 0) {
+        window.clearInterval(interval);
+        confirmStopDeadlineRef.current = null;
+        void saveCurrentTimerRef.current();
+      }
+    };
+    tick();
+    const interval = window.setInterval(tick, 500);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [confirmStop]);
 
   useEffect(() => {
     const note = serializeRatings(serviceRatings, extraOption);
     setKeterangan(note);
     if (!canSendNote || !note.trim()) return;
+    if (noteDebounceRef.current !== null) {
+      window.clearTimeout(noteDebounceRef.current);
+    }
     const timer = window.setTimeout(() => {
+      noteDebounceRef.current = null;
       void sendNote(note, true);
     }, 550);
-    return () => window.clearTimeout(timer);
+    noteDebounceRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (noteDebounceRef.current === timer) noteDebounceRef.current = null;
+    };
   }, [serviceRatings, extraOption, canSendNote]);
 
   // Customer profile step is intentionally skipped; timer starts directly from transaction selection.
@@ -308,6 +330,7 @@ export default function CustomerTimerPage() {
     setElapsed(total);
     setRunning(false);
     setConfirmStop(false);
+    confirmStopDeadlineRef.current = null;
     setMessage('Timer dipause. Tekan tombol Play untuk lanjut.');
   }
 
@@ -318,6 +341,7 @@ export default function CustomerTimerPage() {
     startRef.current = running ? Date.now() : null;
     setElapsed(0);
     setConfirmStop(false);
+    confirmStopDeadlineRef.current = null;
     setMessage(running ? 'Timer dimulai ulang dari 00:00.' : 'Timer sudah di-reset ke 00:00.');
   }
 
@@ -327,6 +351,7 @@ export default function CustomerTimerPage() {
     startRef.current = null;
     setElapsed(total);
     setRunning(false);
+    confirmStopDeadlineRef.current = Date.now() + 30_000;
     setConfirmStop(true);
     setMessage('Konfirmasi stop. Timer dijeda. Jika tidak dibatalkan, waktu tersimpan otomatis dalam 30 detik.');
   }
@@ -335,11 +360,13 @@ export default function CustomerTimerPage() {
     startRef.current = Date.now() - elapsed;
     setRunning(true);
     setConfirmStop(false);
+    confirmStopDeadlineRef.current = null;
     setCountdown(30);
     setMessage('Timer dilanjutkan.');
   }
 
   async function sendNote(note = keterangan, silent = false) {
+    if (savingRef.current) return;
     if (!report || !activeGroup || !activeTransaction || !canSendNote) return;
     setNoteSaving(true);
     try {
@@ -356,6 +383,11 @@ export default function CustomerTimerPage() {
   async function saveCurrentTimer() {
     if (savingRef.current || !report || !activeGroup || !activeTransaction) return;
     if (startRef.current === null && elapsed === 0) return;
+    if (noteDebounceRef.current !== null) {
+      window.clearTimeout(noteDebounceRef.current);
+      noteDebounceRef.current = null;
+    }
+    confirmStopDeadlineRef.current = null;
     savingRef.current = true;
     const total = startRef.current !== null ? Date.now() - startRef.current : elapsed;
     startRef.current = null;
@@ -396,6 +428,8 @@ export default function CustomerTimerPage() {
       savingRef.current = false;
     }
   }
+
+  saveCurrentTimerRef.current = saveCurrentTimer;
 
   if (!report) {
     return <main className="audience-shell timer-shell"><section className="audience-card timer-empty"><p>{message}</p></section></main>;

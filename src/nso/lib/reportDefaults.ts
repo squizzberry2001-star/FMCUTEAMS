@@ -172,6 +172,7 @@ export function makeTransaction(index: number, seed?: Partial<TransactionSet>, m
     lockedByDeviceId: seed?.lockedByDeviceId,
     lockedAt: seed?.lockedAt,
     noteUpdatedAt: seed?.noteUpdatedAt,
+    actualTimeClearedAt: seed?.actualTimeClearedAt,
     customerName: seed?.customerName ?? '',
     cashierCrewId: seed?.cashierCrewId ?? '',
     cashierCrewName: seed?.cashierCrewName ?? ''
@@ -366,6 +367,49 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
     deletedCrewIds: Array.isArray(source.deletedCrewIds) ? source.deletedCrewIds : []
   };
 
+  const syncedSpeedGroups = normalizedReport.timers.length > 0
+    ? normalizedReport.speedGroups.map((group) => ({
+        ...group,
+        transactions: group.transactions.map((trx) => {
+          if (String(trx.actualTime ?? '').trim()) return trx;
+          const matchedTimer = normalizedReport.timers.find((timer) => {
+            if (!timer || !String(timer.elapsedText ?? '').trim()) return false;
+            if (timer.transactionId && timer.transactionId === trx.id) return true;
+            return (
+              Boolean(timer.groupId) &&
+              timer.groupId === group.id &&
+              Boolean(String(timer.transactionLabel ?? '').trim()) &&
+              String(timer.transactionLabel ?? '').trim() === String(trx.label ?? '').trim()
+            );
+          });
+          if (!matchedTimer) return trx;
+          if (
+            trx.actualTimeClearedAt &&
+            (!matchedTimer.createdAt || trx.actualTimeClearedAt >= matchedTimer.createdAt)
+          ) {
+            return trx;
+          }
+          const hasNote = Boolean(trx.keterangan && trx.keterangan.trim() && trx.keterangan.trim() !== '-');
+          const matchedNote =
+            matchedTimer.keterangan && matchedTimer.keterangan.trim() && matchedTimer.keterangan.trim() !== '-'
+              ? matchedTimer.keterangan
+              : '';
+          return {
+            ...trx,
+            actualTime: String(matchedTimer.elapsedText).trim(),
+            capturedAt: trx.capturedAt || matchedTimer.createdAt,
+            capturedByDeviceId: trx.capturedByDeviceId || matchedTimer.deviceId,
+            lockedByDeviceId: trx.lockedByDeviceId || matchedTimer.deviceId,
+            customerName: trx.customerName || matchedTimer.customerName || '',
+            cashierCrewId: trx.cashierCrewId || matchedTimer.cashierCrewId || '',
+            cashierCrewName: trx.cashierCrewName || matchedTimer.cashierCrewName || '',
+            keterangan: !hasNote && matchedNote ? matchedNote : trx.keterangan,
+            actualTimeClearedAt: undefined,
+          };
+        }),
+      }))
+    : normalizedReport.speedGroups;
+
   const crewIds = new Set(normalizedReport.crews.map((c) => c.id));
   const existingBehavior = new Map(normalizedReport.behaviorRows.map((r) => [r.crewId, r]));
   const existingSpeed = new Map(normalizedReport.speedRows.map((r) => [r.crewId, r]));
@@ -374,6 +418,7 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
 
   return {
     ...normalizedReport,
+    speedGroups: syncedSpeedGroups,
     behaviorRows: behaviorRows.filter((row) => crewIds.has(row.crewId)),
     speedRows: speedRows.filter((row) => crewIds.has(row.crewId))
   };

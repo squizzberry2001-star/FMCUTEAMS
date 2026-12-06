@@ -165,6 +165,7 @@ export interface TransactionSet {
   lockedByDeviceId?: string;
   lockedAt?: string;
   noteUpdatedAt?: string;
+  actualTimeClearedAt?: string;
   customerName?: string;
   cashierCrewId?: string;
   cashierCrewName?: string;

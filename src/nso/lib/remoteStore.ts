@@ -8,6 +8,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   setDoc,
   where,
   type DocumentData,
@@ -16,7 +17,7 @@ import {
 } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes } from 'firebase/storage';
 import { firebaseDb, firebaseStorage, firebaseDiagnostics } from './firebaseClient';
-import { saveReport, upsertHistory } from './localStore';
+import { findReportByToken, saveReport, upsertHistory } from './localStore';
 import { CrewMember, DEFAULT_STORE_PIN, ReportData, TimerRecord } from './types';
 import { normalizeStoreName, uid } from './normalize';
 import { makeCrew, syncCrewDependentRows } from './reportDefaults';
@@ -119,7 +120,21 @@ function sameCrew(a: CrewMember, b: CrewMember) {
   return a.id === b.id;
 }
 
-function mergeRemoteAudienceData(localReport: ReportData, remoteReport: ReportData | null): ReportData {
+function cleanKeterangan(value?: string) {
+  const s = String(value ?? '').trim();
+  return s && s !== '-' ? s : '';
+}
+
+function maxIsoTimestamp(a?: string, b?: string) {
+  const ta = a ? Date.parse(a) : NaN;
+  const tb = b ? Date.parse(b) : NaN;
+  if (!Number.isNaN(ta) && !Number.isNaN(tb)) return ta >= tb ? a! : b!;
+  if (!Number.isNaN(ta)) return a!;
+  if (!Number.isNaN(tb)) return b!;
+  return a || b || nowIso();
+}
+
+export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: ReportData | null): ReportData {
   if (!remoteReport) return localReport;
   const local = syncCrewDependentRows(localReport);
   const remote = syncCrewDependentRows(remoteReport);
@@ -130,30 +145,59 @@ function mergeRemoteAudienceData(localReport: ReportData, remoteReport: ReportDa
     (remoteCrew) => remoteCrew.createdSource === 'audience' && !crews.some((crew) => sameCrew(crew, remoteCrew)) && !deletedSet.has(remoteCrew.id)
   );
 
-  const remoteTimers = remote.timers ?? [];
-  const timerIds = new Set((local.timers ?? []).map((timer) => timer.id));
-  const timers = [
-    ...(local.timers ?? []),
-    ...remoteTimers.filter((timer) => !timerIds.has(timer.id))
-  ].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-
   const speedGroups = local.speedGroups.map((group) => {
     const remoteGroup = remote.speedGroups.find((item) => item.id === group.id);
     if (!remoteGroup) return group;
     const mergedTrx = group.transactions.map((trx) => {
       const remoteTrx = remoteGroup.transactions.find((item) => item.id === trx.id);
       if (!remoteTrx) return trx;
+
+      const localActual = String(trx.actualTime ?? '').trim();
+      const remoteActual = String(remoteTrx.actualTime ?? '').trim();
+      let resolvedActual = '';
+      if (localActual) {
+        resolvedActual = localActual;
+      } else if (remoteActual) {
+        if (trx.actualTimeClearedAt && (!remoteTrx.capturedAt || trx.actualTimeClearedAt > remoteTrx.capturedAt)) {
+          resolvedActual = '';
+        } else {
+          resolvedActual = remoteActual;
+        }
+      }
+
+      const localKetClean = cleanKeterangan(trx.keterangan);
+      const remoteKetClean = cleanKeterangan(remoteTrx.keterangan);
+      let resolvedKet = trx.keterangan ?? '';
+      if (!localKetClean && remoteKetClean) {
+        resolvedKet = remoteTrx.keterangan;
+      } else if (
+        localKetClean &&
+        remoteKetClean &&
+        remoteTrx.noteUpdatedAt &&
+        (!trx.noteUpdatedAt || remoteTrx.noteUpdatedAt > trx.noteUpdatedAt)
+      ) {
+        resolvedKet = remoteTrx.keterangan;
+      }
+
+      const localGap = String(trx.gapFinding ?? '').trim();
+      const localCorr = String(trx.correction ?? '').trim();
+      const latestNoteAt = [trx.noteUpdatedAt, remoteTrx.noteUpdatedAt].filter(Boolean).sort().pop();
+
       return {
         ...trx,
-        actualTime: typeof trx.actualTime === 'string' ? trx.actualTime : (remoteTrx.actualTime || ''),
-        keterangan: typeof trx.keterangan === 'string' ? trx.keterangan : (remoteTrx.keterangan || ''),
-        gapFinding: typeof trx.gapFinding === 'string' ? trx.gapFinding : (remoteTrx.gapFinding || ''),
-        correction: typeof trx.correction === 'string' ? trx.correction : (remoteTrx.correction || ''),
-        capturedAt: trx.capturedAt || remoteTrx.capturedAt,
+        actualTime: resolvedActual,
+        keterangan: resolvedKet,
+        gapFinding: localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? ''),
+        correction: localCorr ? trx.correction : (remoteTrx.correction ?? ''),
+        capturedAt: resolvedActual ? (trx.capturedAt || remoteTrx.capturedAt) : undefined,
         capturedByDeviceId: trx.capturedByDeviceId || remoteTrx.capturedByDeviceId,
         lockedByDeviceId: trx.lockedByDeviceId || remoteTrx.lockedByDeviceId,
         lockedAt: trx.lockedAt || remoteTrx.lockedAt,
-        noteUpdatedAt: trx.noteUpdatedAt || remoteTrx.noteUpdatedAt
+        noteUpdatedAt: latestNoteAt,
+        customerName: trx.customerName || remoteTrx.customerName || '',
+        cashierCrewId: trx.cashierCrewId || remoteTrx.cashierCrewId || '',
+        cashierCrewName: trx.cashierCrewName || remoteTrx.cashierCrewName || '',
+        actualTimeClearedAt: resolvedActual ? undefined : (trx.actualTimeClearedAt || remoteTrx.actualTimeClearedAt),
       };
     });
 
@@ -170,15 +214,41 @@ function mergeRemoteAudienceData(localReport: ReportData, remoteReport: ReportDa
   const missingRemoteGroups = remote.speedGroups.filter((g) => !localGroupIds.has(g.id));
   const mergedSpeedGroups = [...speedGroups, ...missingRemoteGroups].sort((a, b) => a.title.localeCompare(b.title));
 
+  // Track transactions explicitly cleared by facilitator so deleted timers are not resurrected
+  const clearedTrxMap = new Map<string, string>();
+  for (const g of mergedSpeedGroups) {
+    for (const t of g.transactions) {
+      if (!String(t.actualTime ?? '').trim() && t.actualTimeClearedAt) {
+        clearedTrxMap.set(t.id, t.actualTimeClearedAt);
+      }
+    }
+  }
+
+  const remoteTimers = remote.timers ?? [];
+  const timerIds = new Set((local.timers ?? []).map((timer) => timer.id));
+  const timers = [
+    ...(local.timers ?? []),
+    ...remoteTimers.filter((timer) => !timerIds.has(timer.id))
+  ]
+    .filter((timer) => {
+      if (!timer.transactionId) return true;
+      const clearedAt = clearedTrxMap.get(timer.transactionId);
+      if (!clearedAt) return true;
+      return Boolean(timer.createdAt && timer.createdAt > clearedAt);
+    })
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+
   return syncCrewDependentRows({
     ...local,
     crews: [...crews, ...remoteAudienceCrews],
     timers,
     speedGroups: mergedSpeedGroups,
     timerSessionActive: local.timerSessionActive ?? remote.timerSessionActive,
-    updatedAt: nowIso()
+    updatedAt: maxIsoTimestamp(local.updatedAt, remote.updatedAt)
   });
 }
+
+const tokenToStoreIdCache = new Map<string, string>();
 
 async function getRemoteReportById(id: string): Promise<ReportData | null> {
   if (!firebaseDb) return null;
@@ -194,7 +264,31 @@ async function getRemoteReportByToken(token: string): Promise<{ id: string; repo
   if (!first) return null;
   const row = docToRow(first.id, first.data());
   const report = row ? rowToReport(row) : null;
-  return row && report ? { id: row.id, report } : null;
+  if (row && report) {
+    tokenToStoreIdCache.set(token, row.id);
+    return { id: row.id, report };
+  }
+  return null;
+}
+
+async function resolveStoreIdByToken(token: string): Promise<string | null> {
+  const cached = tokenToStoreIdCache.get(token);
+  if (cached) return cached;
+  const row = await getRemoteReportByToken(token);
+  return row?.id ?? null;
+}
+
+function buildStoreEnvelope(cleanedForFirestore: ReportData) {
+  return {
+    storeId: cleanedForFirestore.id,
+    id: cleanedForFirestore.id,
+    storeName: cleanedForFirestore.storeName,
+    storeKey: cleanedForFirestore.storeKey || normalizeStoreName(cleanedForFirestore.storeName),
+    audienceToken: cleanedForFirestore.audienceToken,
+    accessCode: normalizedPin(cleanedForFirestore.accessCode),
+    updatedAt: cleanedForFirestore.updatedAt,
+    reportData: cleanedForFirestore
+  };
 }
 
 /** Membersihkan foto Base64 lama agar tidak menyebabkan error 1MB di Firestore */
@@ -223,21 +317,57 @@ async function writeRemoteReport(id: string, report: ReportData) {
   if (!firebaseDb) return;
   const synced = normalizeReport({ ...report, id, accessCode: normalizedPin(report.accessCode), updatedAt: nowIso() });
   const cleanedForFirestore = stripBase64Photos(synced);
-  
-  await setDoc(storeDocRef(id), {
-    storeId: cleanedForFirestore.id,
-    id: cleanedForFirestore.id,
-    storeName: cleanedForFirestore.storeName,
-    storeKey: cleanedForFirestore.storeKey || normalizeStoreName(cleanedForFirestore.storeName),
-    audienceToken: cleanedForFirestore.audienceToken,
-    accessCode: normalizedPin(cleanedForFirestore.accessCode),
-    updatedAt: cleanedForFirestore.updatedAt,
-    reportData: cleanedForFirestore
-  }, { merge: true });
+
+  await setDoc(storeDocRef(id), buildStoreEnvelope(cleanedForFirestore), { merge: true });
 }
 
-async function updateRemoteReport(id: string, report: ReportData) {
-  await writeRemoteReport(id, report);
+async function mutateStoreReportTransactionally(
+  storeId: string,
+  mutator: (current: ReportData) => ReportData
+): Promise<ReportData> {
+  if (!firebaseDb) throw new Error('Firebase Firestore belum dikonfigurasi.');
+  const refDoc = storeDocRef(storeId);
+  return await runTransaction(firebaseDb, async (tx) => {
+    const snap = await tx.get(refDoc);
+    if (!snap.exists()) {
+      throw new Error('Store tidak ditemukan.');
+    }
+    const row = docToRow(snap.id, snap.data());
+    const current = row ? rowToReport(row) : null;
+    if (!current) {
+      throw new Error('Data store tidak valid.');
+    }
+    const mutated = mutator(current);
+    const synced = normalizeReport({
+      ...mutated,
+      id: storeId,
+      accessCode: normalizedPin(mutated.accessCode),
+      updatedAt: nowIso(),
+    });
+    const cleaned = stripBase64Photos(synced);
+    tx.set(refDoc, buildStoreEnvelope(cleaned), { merge: true });
+    return synced;
+  });
+}
+
+async function mutateByTokenTransactionally(
+  token: string,
+  notFoundMessage: string,
+  mutator: (current: ReportData) => ReportData
+): Promise<ReportData> {
+  const storeId = await resolveStoreIdByToken(token);
+  if (!storeId) throw new Error(notFoundMessage);
+  try {
+    return await mutateStoreReportTransactionally(storeId, mutator);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Store tidak ditemukan.') {
+      tokenToStoreIdCache.delete(token);
+      const fresh = await getRemoteReportByToken(token);
+      if (!fresh) throw new Error(notFoundMessage);
+      return await mutateStoreReportTransactionally(fresh.id, mutator);
+    }
+    throw err;
+  }
 }
 
 export async function testFirebaseConnection() {
@@ -302,7 +432,30 @@ export async function upsertRemoteReport(report: ReportData) {
   saveReport(localSynced);
   upsertHistory(localSynced);
   if (!firebaseDb) return;
-  await writeRemoteReport(report.id, localSynced);
+
+  const refDoc = storeDocRef(report.id);
+  const savedReport = await runTransaction(firebaseDb, async (tx) => {
+    const snap = await tx.get(refDoc);
+    const existingRow = snap.exists() ? docToRow(snap.id, snap.data()) : null;
+    const remoteCurrent = existingRow ? rowToReport(existingRow) : null;
+    const merged = remoteCurrent ? mergeRemoteAudienceData(localSynced, remoteCurrent) : localSynced;
+    const finalReport = normalizeReport({
+      ...merged,
+      id: report.id,
+      accessCode: normalizedPin(merged.accessCode),
+      updatedAt: now,
+    });
+    const cleaned = stripBase64Photos(finalReport);
+    tx.set(refDoc, buildStoreEnvelope(cleaned), { merge: true });
+    return finalReport;
+  });
+
+  // Sync merged result (e.g. newly captured customer actualTime) back into localStorage
+  try {
+    saveReport(savedReport);
+  } catch {
+    // ignore storage quota warning
+  }
 }
 
 function fileToDataUrl(file: File): Promise<string> {
@@ -377,37 +530,45 @@ export async function getPublicStoreByToken(token: string): Promise<ReportData |
 }
 
 export async function submitAudienceProfile(token: string, payload: Record<string, unknown>) {
-  if (!firebaseDb) return;
-  const row = await getRemoteReportByToken(token);
-  if (!row) throw new Error('Store tidak ditemukan.');
-  const report = normalizeReport(row.report);
-  const nik = String(payload.nik ?? '').trim();
-  const name = String(payload.name ?? '').trim().toUpperCase();
-  const groomingPhotoUrl = String(payload.groomingPhotoUrl ?? '');
-  const existingIndex = report.crews.findIndex((crew) => (nik && crew.nik === nik) || crew.name === name);
-  const nextCrew = existingIndex >= 0
-    ? {
-        ...report.crews[existingIndex],
-        name,
-        nik,
-        level: String(payload.level ?? report.crews[existingIndex].level) as any,
-        photoUrl: report.crews[existingIndex].photoUrl || groomingPhotoUrl,
-        groomingPhotoUrl: groomingPhotoUrl || report.crews[existingIndex].groomingPhotoUrl,
-        createdSource: 'audience' as const
-      }
-    : makeCrew({
-        id: `crew_${safeId(nik || name)}`,
-        name,
-        nik,
-        level: String(payload.level ?? 'MG1') as any,
-        photoUrl: groomingPhotoUrl,
-        groomingPhotoUrl,
-        createdSource: 'audience'
-      });
-  const crews = existingIndex >= 0
-    ? report.crews.map((crew, index) => index === existingIndex ? nextCrew : crew)
-    : [...report.crews, nextCrew];
-  await updateRemoteReport(row.id, syncCrewDependentRows({ ...report, crews, updatedAt: nowIso() }));
+  const applyProfile = (report: ReportData): ReportData => {
+    const normalized = normalizeReport(report);
+    const nik = String(payload.nik ?? '').trim();
+    const name = String(payload.name ?? '').trim().toUpperCase();
+    const groomingPhotoUrl = String(payload.groomingPhotoUrl ?? '');
+    const existingIndex = normalized.crews.findIndex((crew) => (nik && crew.nik === nik) || crew.name === name);
+    const nextCrew = existingIndex >= 0
+      ? {
+          ...normalized.crews[existingIndex],
+          name,
+          nik,
+          level: String(payload.level ?? normalized.crews[existingIndex].level) as any,
+          photoUrl: normalized.crews[existingIndex].photoUrl || groomingPhotoUrl,
+          groomingPhotoUrl: groomingPhotoUrl || normalized.crews[existingIndex].groomingPhotoUrl,
+          createdSource: 'audience' as const
+        }
+      : makeCrew({
+          id: `crew_${safeId(nik || name)}`,
+          name,
+          nik,
+          level: String(payload.level ?? 'MG1') as any,
+          photoUrl: groomingPhotoUrl,
+          groomingPhotoUrl,
+          createdSource: 'audience'
+        });
+    const crews = existingIndex >= 0
+      ? normalized.crews.map((crew, index) => index === existingIndex ? nextCrew : crew)
+      : [...normalized.crews, nextCrew];
+    return syncCrewDependentRows({ ...normalized, crews, updatedAt: nowIso() });
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Store tidak ditemukan.');
+    saveReport(applyProfile(local));
+    return;
+  }
+
+  await mutateByTokenTransactionally(token, 'Store tidak ditemukan.', applyProfile);
 }
 
 function getGroups(reportData: ReportData) {
@@ -437,78 +598,115 @@ function updateGroupTransaction(reportData: ReportData, groupId: string, transac
 }
 
 export async function claimAudienceTransaction(token: string, payload: { groupId: string; transactionId: string; deviceId: string }) {
-  if (!firebaseDb) return;
-  const row = await getRemoteReportByToken(token);
-  if (!row) throw new Error('Link timer tidak valid.');
-  const reportData = row.report;
   const groupId = text(payload.groupId);
   const transactionId = text(payload.transactionId);
   const deviceId = text(payload.deviceId);
   if (!groupId || !transactionId || !deviceId) throw new Error('Payload transaksi tidak lengkap.');
-  const group = groupById(reportData, groupId);
-  if (!group?.timerEnabled) throw new Error('Simulasi belum dimulai oleh fasilitator.');
-  const trx = transactionById(group, transactionId);
-  if (!trx) throw new Error('Transaksi tidak ditemukan.');
-  if (trx.actualTime) throw new Error('Transaksi ini sudah terekam.');
-  if (trx.lockedByDeviceId && trx.lockedByDeviceId !== deviceId) throw new Error('Transaksi sudah dipilih customer lain.');
-  const nextData = updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
-    ...current,
-    lockedByDeviceId: deviceId,
-    lockedAt: current.lockedAt || nowIso()
-  }));
-  await updateRemoteReport(row.id, nextData);
+
+  const applyClaim = (reportData: ReportData): ReportData => {
+    const group = groupById(reportData, groupId);
+    if (!group?.timerEnabled) throw new Error('Simulasi belum dimulai oleh fasilitator.');
+    const trx = transactionById(group, transactionId);
+    if (!trx) throw new Error('Transaksi tidak ditemukan.');
+    if (trx.actualTime) throw new Error('Transaksi ini sudah terekam.');
+    if (trx.lockedByDeviceId && trx.lockedByDeviceId !== deviceId) throw new Error('Transaksi sudah dipilih customer lain.');
+    return updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
+      ...current,
+      lockedByDeviceId: deviceId,
+      lockedAt: current.lockedAt || nowIso()
+    }));
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Link timer tidak valid.');
+    saveReport(applyClaim(local));
+    return;
+  }
+
+  await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyClaim);
 }
 
 export async function submitAudienceTransactionNote(token: string, payload: { groupId: string; transactionId: string; deviceId: string; keterangan: string }) {
-  if (!firebaseDb) return;
-  const row = await getRemoteReportByToken(token);
-  if (!row) throw new Error('Link timer tidak valid.');
-  const reportData = row.report;
   const groupId = text(payload.groupId);
   const transactionId = text(payload.transactionId);
   const deviceId = text(payload.deviceId);
   const note = text(payload.keterangan) || '-';
-  const group = groupById(reportData, groupId);
-  if (!group?.timerEnabled) throw new Error('Simulasi belum dimulai oleh fasilitator.');
-  const trx = transactionById(group, transactionId);
-  if (!trx) throw new Error('Transaksi tidak ditemukan.');
-  if (trx.lockedByDeviceId && trx.lockedByDeviceId !== deviceId) throw new Error('Transaksi sedang dipakai customer lain.');
-  const nextData = updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
-    ...current,
-    keterangan: note,
-    noteUpdatedAt: nowIso()
-  }));
-  await updateRemoteReport(row.id, nextData);
+
+  const applyNote = (reportData: ReportData): ReportData => {
+    const group = groupById(reportData, groupId);
+    const trx = transactionById(group, transactionId);
+    if (!group) throw new Error('Simulasi belum dimulai oleh fasilitator.');
+    if (!trx) throw new Error('Transaksi tidak ditemukan.');
+    if (!group.timerEnabled && !(deviceId && trx.lockedByDeviceId === deviceId)) {
+      throw new Error('Simulasi belum dimulai oleh fasilitator.');
+    }
+    if (trx.lockedByDeviceId && trx.lockedByDeviceId !== deviceId) throw new Error('Transaksi sedang dipakai customer lain.');
+    return updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
+      ...current,
+      keterangan: note,
+      noteUpdatedAt: nowIso()
+    }));
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Link timer tidak valid.');
+    saveReport(applyNote(local));
+    return;
+  }
+
+  await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyNote);
 }
 
 export async function submitAudienceTimer(token: string, payload: TimerRecord) {
-  if (!firebaseDb) return;
-  const row = await getRemoteReportByToken(token);
-  if (!row) throw new Error('Link timer tidak valid.');
-  const reportData = row.report;
   const groupId = text(payload.groupId);
   const transactionId = text(payload.transactionId);
   const deviceId = text(payload.deviceId);
   const elapsedText = text(payload.elapsedText);
   if (!groupId || !transactionId || !elapsedText) throw new Error('Payload timer tidak lengkap.');
-  const group = groupById(reportData, groupId);
-  if (!group?.timerEnabled) throw new Error('Kelompok timer belum diaktifkan fasilitator.');
-  const trx = transactionById(group, transactionId);
-  if (!trx) throw new Error('Transaksi tidak ditemukan.');
-  if (trx.actualTime) return;
-  if (trx.lockedByDeviceId && deviceId && trx.lockedByDeviceId !== deviceId) throw new Error('Transaksi sudah dipilih customer lain.');
-  let nextData = updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
-    ...current,
-    actualTime: elapsedText,
-    keterangan: text(payload.keterangan) || current.keterangan || '-',
-    capturedAt: text(payload.createdAt) || nowIso(),
-    capturedByDeviceId: deviceId,
-    lockedByDeviceId: current.lockedByDeviceId || deviceId,
-    lockedAt: current.lockedAt || text(payload.createdAt) || nowIso()
-  }));
-  const timers = Array.isArray(reportData.timers) ? reportData.timers : [];
-  nextData = syncCrewDependentRows({ ...nextData, timers: [payload, ...timers.filter((timer: any) => timer?.id !== payload.id)] });
-  await updateRemoteReport(row.id, nextData);
+
+  const applyTimer = (reportData: ReportData): ReportData => {
+    const group = groupById(reportData, groupId);
+    const trx = transactionById(group, transactionId);
+    if (!group) throw new Error('Kelompok timer belum diaktifkan fasilitator.');
+    if (!trx) throw new Error('Transaksi tidak ditemukan.');
+    if (!group.timerEnabled && !(deviceId && trx.lockedByDeviceId === deviceId)) {
+      throw new Error('Kelompok timer belum diaktifkan fasilitator.');
+    }
+    if (String(trx.actualTime ?? '').trim()) return reportData;
+    if (trx.lockedByDeviceId && deviceId && trx.lockedByDeviceId !== deviceId) {
+      throw new Error('Transaksi sudah dipilih customer lain.');
+    }
+    let nextData = updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
+      ...current,
+      actualTime: elapsedText,
+      keterangan: text(payload.keterangan) || current.keterangan || '-',
+      capturedAt: text(payload.createdAt) || nowIso(),
+      capturedByDeviceId: deviceId,
+      lockedByDeviceId: current.lockedByDeviceId || deviceId,
+      lockedAt: current.lockedAt || text(payload.createdAt) || nowIso(),
+      customerName: text(payload.customerName) || current.customerName || '',
+      cashierCrewId: text(payload.cashierCrewId) || current.cashierCrewId || '',
+      cashierCrewName: text(payload.cashierCrewName) || current.cashierCrewName || '',
+      actualTimeClearedAt: undefined,
+    }));
+    const timers = Array.isArray(reportData.timers) ? reportData.timers : [];
+    nextData = syncCrewDependentRows({
+      ...nextData,
+      timers: [payload, ...timers.filter((timer: any) => timer?.id !== payload.id)],
+    });
+    return nextData;
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Link timer tidak valid.');
+    saveReport(applyTimer(local));
+    return;
+  }
+
+  await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyTimer);
 }
 
 function snapshotHasDocs(snapshot: QuerySnapshot<DocumentData>) {

@@ -26,7 +26,7 @@ import {
   SpeedMetric
 } from '@nso/lib/types';
 import { deleteReport, getReport, saveReport, upsertHistory } from '@nso/lib/localStore';
-import { deleteRemoteReport, loadRemoteReport, subscribeReport, convex, upsertRemoteReport } from '@nso/lib/remoteStore';
+import { deleteRemoteReport, loadRemoteReport, mergeRemoteAudienceData, subscribeReport, convex, upsertRemoteReport } from '@nso/lib/remoteStore';
 import { buildRoleComposition, makeCrew, makeSpeedGroup, makeTransaction, roleSlotsForMode, syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { msToTimer, normalizeStoreName, uid } from '@nso/lib/normalize';
 import { calculateSuggestPosition, formatStandard, ICE_TEA_STANDARD_MS, isBaristaOk, isCashierOk, KSK_STANDARD_MS, timerClassName, timerTextToMs } from '@nso/lib/evaluation';
@@ -801,6 +801,10 @@ function resolveDriveUrl(url?: string): string | undefined {
   return url;
 }
 
+function reportContentSignature(r: ReportData): string {
+  return JSON.stringify({ ...r, updatedAt: '' });
+}
+
 export default function FacilitatorEditor() {
   const { navigate } = useNsoRouter();
   const params = useParams<{ id: string }>();
@@ -837,8 +841,9 @@ export default function FacilitatorEditor() {
     const local = getReport(id);
     let loaded: ReportData | null = null;
     if (remote && local) {
-      // Prefer whichever is newer — local wins if Firebase quota was exceeded
-      loaded = new Date(local.updatedAt).getTime() > new Date(remote.updatedAt).getTime() ? local : remote;
+      // Merge local & remote so customer-submitted actualTime/timers never get lost due to clock skew
+      const localNewer = new Date(local.updatedAt).getTime() > new Date(remote.updatedAt).getTime();
+      loaded = localNewer ? mergeRemoteAudienceData(local, remote) : mergeRemoteAudienceData(remote, local);
     } else {
       loaded = remote ?? local;
     }
@@ -930,24 +935,35 @@ export default function FacilitatorEditor() {
 
   useEffect(() => {
     const unsub = subscribeReport(id, (newData) => {
-      if (Date.now() < dirtyUntilRef.current) return; // Prevent overwriting while typing
-      const isInputActive = typeof document !== 'undefined' &&
-        document.activeElement &&
-        (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
-      if (isInputActive) return;
-
       const synced = syncCrewDependentRows(newData);
-      const newSnapshot = JSON.stringify(synced);
-      if (newSnapshot === lastSnapshotRef.current) return;
+      const isEditingField =
+        Date.now() < dirtyUntilRef.current ||
+        Boolean(
+          typeof document !== 'undefined' &&
+            document.activeElement &&
+            ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
+        );
 
       setReport((current) => {
-        if (current && new Date(current.updatedAt).getTime() > new Date(synced.updatedAt).getTime()) {
+        if (!current) return current;
+        const currentIsNewer =
+          new Date(current.updatedAt).getTime() > new Date(synced.updatedAt).getTime();
+        const merged =
+          isEditingField || currentIsNewer
+            ? mergeRemoteAudienceData(current, synced)
+            : mergeRemoteAudienceData(synced, current);
+        if (reportContentSignature(merged) === reportContentSignature(current)) {
           return current;
         }
         skipAutosaveRef.current = true;
-        lastSnapshotRef.current = newSnapshot;
+        lastSnapshotRef.current = JSON.stringify(merged);
+        try {
+          saveReport(merged);
+        } catch {
+          /* ignore */
+        }
         setStatus('Data realtime terupdate.');
-        return synced;
+        return merged;
       });
     });
     return unsub;
@@ -1087,15 +1103,39 @@ export default function FacilitatorEditor() {
 
   function updateTransaction(groupOrId: SpeedAccuracyGroup | string, trxId: string, nextTransaction: Partial<SpeedAccuracyGroup['transactions'][number]>) {
     const groupId = typeof groupOrId === 'string' ? groupOrId : groupOrId.id;
+    const hasActualTimeUpdate = Object.prototype.hasOwnProperty.call(nextTransaction, 'actualTime');
+    const cleanedActual = hasActualTimeUpdate ? String(nextTransaction.actualTime ?? '').trim() : '';
+    const clearedNow = hasActualTimeUpdate && !cleanedActual ? new Date().toISOString() : undefined;
+
     patch((r) => ({
       ...r,
+      timers: clearedNow
+        ? (r.timers ?? []).filter((timer) => timer.transactionId !== trxId)
+        : r.timers,
       speedGroups: r.speedGroups.map((g) => {
         if (g.id !== groupId) return g;
         return {
           ...g,
-          transactions: g.transactions.map((trx) => trx.id === trxId ? { ...trx, ...nextTransaction } : trx)
+          transactions: g.transactions.map((trx) => {
+            if (trx.id !== trxId) return trx;
+            if (!hasActualTimeUpdate) return { ...trx, ...nextTransaction };
+            if (!cleanedActual) {
+              return {
+                ...trx,
+                ...nextTransaction,
+                actualTime: '',
+                capturedAt: undefined,
+                actualTimeClearedAt: clearedNow,
+              };
+            }
+            return {
+              ...trx,
+              ...nextTransaction,
+              actualTimeClearedAt: undefined,
+            };
+          }),
         };
-      })
+      }),
     }));
   }
 
