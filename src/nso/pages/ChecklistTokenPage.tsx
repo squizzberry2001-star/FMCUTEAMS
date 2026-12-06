@@ -3,40 +3,19 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from '@nso/routerShim';
 import { findReportByToken, saveReport } from '@nso/lib/localStore';
-import { getPublicStoreByToken, subscribeReportByToken, remoteDb, upsertRemoteReport } from '@nso/lib/remoteStore';
+import {
+  applyReadinessToSummary,
+  getPublicStoreByToken,
+  remoteDb,
+  submitAudienceReadinessChecklist,
+  subscribeReportByToken,
+} from '@nso/lib/remoteStore';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { READINESS_ACTIONS, MACHINE_STATUSES } from '@nso/lib/preparationChecklist';
 import { ReadinessItem, ReportData } from '@nso/lib/types';
 
 function isReady(item: ReadinessItem) {
   return item.checked || item.status === 'OK';
-}
-
-function issueLabel(item: ReadinessItem) {
-  const status = item.checked ? 'OK' : (item.status || 'Pending');
-  return `${item.name} | Qty: ${item.qty || '-'} | Status: ${status}`;
-}
-
-function numbered(lines: string[]) {
-  return lines.length ? lines.map((line, index) => `${index + 1}. ${line}`).join('\n') : '-';
-}
-
-function applyReadinessToSummary(report: ReportData): ReportData {
-  const items = report.readinessChecklist ?? [];
-  const issues = items.filter((item) => !isReady(item));
-  const equipment = issues.filter((item) => item.area === 'Equipment').map(issueLabel);
-  const tools = issues.filter((item) => item.section === 'Tools').map(issueLabel);
-  const rawmat = issues.filter((item) => item.section === 'Rawmat' || item.section === 'Supplies').map(issueLabel);
-  const correction = issues.length ? 'Rekomendasi STO/Order/Reservasi Order/Pembelian Pettycash' : '-';
-  return {
-    ...report,
-    summaryItems: report.summaryItems.map((item) => {
-      if (item.jenis === 'Equipments') return { ...item, keterangan: numbered(equipment), koreksi: equipment.length ? correction : '-' };
-      if (item.jenis === 'Tools') return { ...item, keterangan: numbered(tools), koreksi: tools.length ? correction : '-' };
-      if (item.jenis === 'Raw Material') return { ...item, keterangan: numbered(rawmat), koreksi: rawmat.length ? correction : '-' };
-      return item;
-    })
-  };
 }
 
 function groupItems(items: ReadinessItem[]) {
@@ -99,6 +78,7 @@ export default function StoreReadinessChecklistPage() {
   const latestReportRef = useRef<ReportData | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const ignoreRealtimeUntilRef = useRef(0);
+  const dirtyItemIdsRef = useRef<Set<string>>(new Set());
 
   const persistLatest = useCallback(async () => {
     const current = latestReportRef.current;
@@ -108,12 +88,28 @@ export default function StoreReadinessChecklistPage() {
     const snapshot = JSON.stringify(synced);
     if (snapshot === lastSnapshotRef.current) return;
 
+    const dirtyIds = Array.from(dirtyItemIdsRef.current);
+    const changedItems = (synced.readinessChecklist ?? []).filter((item) => dirtyIds.includes(item.id));
+
     ignoreRealtimeUntilRef.current = Date.now() + 2500;
     try {
-      if (remoteDb) await upsertRemoteReport(synced);
-      else saveReport(synced);
-      latestReportRef.current = synced;
-      lastSnapshotRef.current = snapshot;
+      if (remoteDb) {
+        if (changedItems.length > 0) {
+          const saved = await submitAudienceReadinessChecklist(token, changedItems);
+          dirtyIds.forEach((id) => dirtyItemIdsRef.current.delete(id));
+          latestReportRef.current = saved;
+          lastSnapshotRef.current = JSON.stringify(saved);
+        } else {
+          saveReport(synced);
+          latestReportRef.current = synced;
+          lastSnapshotRef.current = snapshot;
+        }
+      } else {
+        saveReport(synced);
+        dirtyIds.forEach((id) => dirtyItemIdsRef.current.delete(id));
+        latestReportRef.current = synced;
+        lastSnapshotRef.current = snapshot;
+      }
       setStatus('Tersimpan ke dashboard fasilitator.');
     } catch {
       saveReport(synced);
@@ -121,7 +117,7 @@ export default function StoreReadinessChecklistPage() {
       lastSnapshotRef.current = snapshot;
       setStatus('Tersimpan lokal. Firebase belum aktif / tidak bisa diakses.');
     }
-  }, []);
+  }, [token]);
 
   const scheduleSave = useCallback((nextReport: ReportData) => {
     latestReportRef.current = nextReport;
@@ -179,9 +175,11 @@ export default function StoreReadinessChecklistPage() {
   }, [scheduleSave]);
 
   const updateItem = useCallback((itemId: string, patchItem: Partial<ReadinessItem>) => {
+    dirtyItemIdsRef.current.add(itemId);
+    const stampedAt = new Date().toISOString();
     patch((current) => ({
       ...current,
-      readinessChecklist: (current.readinessChecklist ?? []).map((item) => item.id === itemId ? { ...item, ...patchItem } : item)
+      readinessChecklist: (current.readinessChecklist ?? []).map((item) => item.id === itemId ? { ...item, ...patchItem, updatedAt: stampedAt } : item)
     }));
   }, [patch]);
 

@@ -213,10 +213,15 @@ function doPost(e) {
         payload.filename || 'VISIT_' + Date.now() + '.jpg'
       );
       const file = targetSubFolder.createFile(blob);
+      try {
+        file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      } catch (shareErr) {}
+      const fileId = file.getId();
       return jsonResponse({
         ok: true,
-        driveFileId: file.getId(),
-        driveUrl: 'https://drive.google.com/file/d/' + file.getId() + '/view',
+        driveFileId: fileId,
+        driveUrl: 'https://drive.google.com/file/d/' + fileId + '/view',
+        imageUrl: 'https://lh3.googleusercontent.com/d/' + fileId,
       });
     }
 

@@ -364,7 +364,8 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
     layoutCounterPhotos: Array.isArray(source.layoutCounterPhotos) ? source.layoutCounterPhotos : [],
     planogramPhotos: Array.isArray(source.planogramPhotos) ? source.planogramPhotos : [],
     timers: Array.isArray(source.timers) ? source.timers : [],
-    deletedCrewIds: Array.isArray(source.deletedCrewIds) ? source.deletedCrewIds : []
+    deletedCrewIds: Array.isArray(source.deletedCrewIds) ? source.deletedCrewIds : [],
+    deletedLeftoverIds: Array.isArray(source.deletedLeftoverIds) ? source.deletedLeftoverIds : []
   };
 
   const syncedSpeedGroups = normalizedReport.timers.length > 0

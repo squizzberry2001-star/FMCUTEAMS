@@ -99,6 +99,7 @@ import {
   getDeletedCrewIds,
   markCrewDeletedLocally,
   filterReportWithTombstones,
+  uploadVisitPhotoToGDrive,
 } from '../../services/crossDeviceVisitSyncService';
 
 interface VisitReportFormProps {
@@ -790,42 +791,12 @@ const uploadPhotoToGasGDrive = async (params: {
   visitDate: string;
   section: string;
 }): Promise<{ driveFileId: string; driveUrl: string; synced: boolean }> => {
-  const gasUrl = DEFAULT_GAS_GDRIVE_URL;
-  const driveFileId = `GDRIVE_${params.storeCode}_${Date.now()}`;
-  const driveUrl = FMCU_GDRIVE_FOLDER_URL;
-
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    return { driveFileId, driveUrl, synced: false };
-  }
-
-  try {
-    await fetch(gasUrl, {
-      method: 'POST',
-      mode: 'no-cors',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
-      },
-      body: JSON.stringify({
-        action: 'uploadPhotoToGDrive',
-        folderId: FMCU_GDRIVE_FOLDER_ID,
-        folderUrl: FMCU_GDRIVE_FOLDER_URL,
-        folderName: `FMCU_VISIT_${params.storeCode}_${params.storeName}`,
-        filename: params.filename,
-        mimeType: 'image/jpeg',
-        storeCode: params.storeCode,
-        storeName: params.storeName,
-        visitorName: params.visitorName,
-        visitDate: params.visitDate,
-        section: params.section,
-        base64: params.base64Data.replace(/^data:image\/\w+;base64,/, ''),
-        timestamp: new Date().toISOString(),
-      }),
-    });
-    return { driveFileId, driveUrl, synced: true };
-  } catch (err) {
-    console.warn('GAS GDrive background sync queued:', err);
-    return { driveFileId, driveUrl, synced: false };
-  }
+  const res = await uploadVisitPhotoToGDrive(params);
+  return {
+    driveFileId: res.driveFileId || `GDRIVE_${params.storeCode}_${Date.now()}`,
+    driveUrl: res.driveUrl || FMCU_GDRIVE_FOLDER_URL,
+    synced: res.synced,
+  };
 };
 
 // 5 Preset Temuan Resmi FMCU
@@ -905,7 +876,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   const [formData, setFormData] = useState<VisitReportData>(() => {
     const rawTitleStore = agenda.title
       .replace(/^Audit & Store Visit - Cabang /i, '')
-      .replace(/^(?:Visit\s*Store|Refreshment\s*QSC)\s*[-:–]?\s*/i, '')
+      .replace(/^(?:Visit\s*Store|Refreshment\s*QSC)\s*[:\-–]?\s*/i, '')
       .replace(/\s*\(Toko Belum Ditentukan\)\s*$/i, '')
       .replace(/ - SENSE OF URGENCY$/i, '')
       .trim();

@@ -139,6 +139,7 @@ export interface ReadinessItem {
   status: ReadinessStatus;
   action: ReadinessAction | string;
   note: string;
+  updatedAt?: string;
 }
 
 export interface LeftoverProductLine {
@@ -253,6 +254,7 @@ export interface ReportData {
   planogramPhotos: string[];
   timers: TimerRecord[];
   deletedCrewIds?: string[];
+  deletedLeftoverIds?: string[];
 }
 
 export interface StoreHistoryItem {

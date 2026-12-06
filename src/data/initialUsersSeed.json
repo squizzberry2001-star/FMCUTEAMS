@@ -1,0 +1,354 @@
+[
+  {
+    "id": "usr-1",
+    "name": "Septiana Indasari",
+    "email": "septiana.indasari@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=SeptianaIndasari",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-2",
+    "name": "Putri Mentari Ayu",
+    "email": "putri.mentari.ayu@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=PutriMentariAyu",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-3",
+    "name": "Muhammad Fauzan",
+    "email": "muhammad.fauzan@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=MuhammadFauzan",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-4",
+    "name": "Farid Albani Musya",
+    "email": "farid.albani.musya@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=FaridAlbaniMusya",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-5",
+    "name": "Al Azis Rachman Rizal",
+    "email": "al.azis.rachman.rizal@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=AlAzisRachmanRizal",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-6",
+    "name": "Rani Adrianti",
+    "email": "rani.adrianti@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=RaniAdrianti",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-7",
+    "name": "Azkalia Faiza Hanum",
+    "email": "azkalia.faiza.hanum@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=AzkaliaFaizaHanum",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-8",
+    "name": "Nurfujiati",
+    "email": "nurfujiati@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=Nurfujiati",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-9",
+    "name": "Clara Damaris Putri",
+    "email": "clara.damaris.putri@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=ClaraDamarisPutri",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-10",
+    "name": "Cindy Silvia Sahyu",
+    "email": "cindy.silvia.sahyu@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210923054",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=CindySilviaSahyu",
+    "isAdmin": false,
+    "nik": "210923054"
+  },
+  {
+    "id": "usr-11",
+    "name": "Maharani Dina Putri",
+    "email": "maharani.dina.putri@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=MaharaniDinaPutri",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-12",
+    "name": "Yuyun Yuliyanti",
+    "email": "yuyun.yuliyanti@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "230823803",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=YuyunYuliyanti",
+    "isAdmin": false,
+    "nik": "230823803"
+  },
+  {
+    "id": "usr-13",
+    "name": "Muhammad Fikri",
+    "email": "muhammad.fikri@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "230723758",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=MuhammadFikri",
+    "isAdmin": false,
+    "nik": "230723758"
+  },
+  {
+    "id": "usr-14",
+    "name": "Novilya Dwi Rahman",
+    "email": "novilya.dwi.rahman@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "201222610",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=NovilyaDwiRahman",
+    "isAdmin": false,
+    "nik": "201222610"
+  },
+  {
+    "id": "usr-15",
+    "name": "Aulia Puspita Dewi",
+    "email": "aulia.puspita.dewi@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210923045",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=AuliaPuspitaDewi",
+    "isAdmin": false,
+    "nik": "210923045"
+  },
+  {
+    "id": "usr-16",
+    "name": "Rido Yuhanda",
+    "email": "rido.yuhanda@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=RidoYuhanda",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-17",
+    "name": "Anggi Novita",
+    "email": "anggi.novita@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "230723742",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=AnggiNovita",
+    "isAdmin": false,
+    "nik": "230723742"
+  },
+  {
+    "id": "usr-18",
+    "name": "Tia Fitri",
+    "email": "tia.fitri@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "230523599",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=TiaFitri",
+    "isAdmin": false,
+    "nik": "230523599"
+  },
+  {
+    "id": "usr-19",
+    "name": "Fadliani Rizky Fidiaz",
+    "email": "fadliani.rizky.fidiaz@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=FadlianiRizkyFidiaz",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-20",
+    "name": "Riki Prasetyawan",
+    "email": "riki.prasetyawan@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=RikiPrasetyawan",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-21",
+    "name": "Fiqri Amatul Firdaus",
+    "email": "fiqri.amatul.firdaus@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210923070",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=FiqriAmatulFirdaus",
+    "isAdmin": false,
+    "nik": "210923070"
+  },
+  {
+    "id": "usr-22",
+    "name": "Edi Sukarno",
+    "email": "edi.sukarno@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210822948",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=EdiSukarno",
+    "isAdmin": false,
+    "nik": "210822948"
+  },
+  {
+    "id": "usr-23",
+    "name": "M. Ghifary Hakim Syarif",
+    "email": "m.ghifary.hakim.syarif@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=M.GhifaryHakimSyarif",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-24",
+    "name": "Seftiana Putri Rahmawati",
+    "email": "seftiana.putri.rahmawati@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "220623417",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=SeftianaPutriRahmawati",
+    "isAdmin": false,
+    "nik": "220623417"
+  },
+  {
+    "id": "usr-25",
+    "name": "Nazillah Khaidar",
+    "email": "nazillah.khaidar@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=NazillahKhaidar",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-26",
+    "name": "Widia Astuti",
+    "email": "widia.astuti@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=WidiaAstuti",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-27",
+    "name": "Marisa Giselina",
+    "email": "marisa.giselina@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=MarisaGiselina",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-28",
+    "name": "Aan Bagus Permana",
+    "email": "aan.bagus.permana@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210822947",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=AanBagusPermana",
+    "isAdmin": false,
+    "nik": "210822947"
+  },
+  {
+    "id": "usr-29",
+    "name": "Rani Ismawati",
+    "email": "rani.ismawati@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210722912",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=RaniIsmawati",
+    "isAdmin": false,
+    "nik": "210722912"
+  },
+  {
+    "id": "usr-30",
+    "name": "Karlina Endah Puji Astuti",
+    "email": "karlina.endah.puji.astuti@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "211123186",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=KarlinaEndahPujiAstuti",
+    "isAdmin": false,
+    "nik": "211123186"
+  },
+  {
+    "id": "usr-31",
+    "name": "Rully Alfandi",
+    "email": "rully.alfandi@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210822981",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=RullyAlfandi",
+    "isAdmin": false,
+    "nik": "210822981"
+  },
+  {
+    "id": "usr-32",
+    "name": "Bagus Pradika",
+    "email": "bagus.pradika@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210823002",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=BagusPradika",
+    "isAdmin": false,
+    "nik": "210823002"
+  },
+  {
+    "id": "usr-33",
+    "name": "Fajar Saputra",
+    "email": "fajar.saputra@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "230623709",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=FajarSaputra",
+    "isAdmin": false,
+    "nik": "230623709"
+  },
+  {
+    "id": "usr-34",
+    "name": "Fendi Setiawan",
+    "email": "fendi.setiawan@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "230523581",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=FendiSetiawan",
+    "isAdmin": false,
+    "nik": "230523581"
+  },
+  {
+    "id": "usr-35",
+    "name": "Malik Ibrahim",
+    "email": "malik.ibrahim@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "200622511",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=MalikIbrahim",
+    "isAdmin": false,
+    "nik": "200622511"
+  },
+  {
+    "id": "usr-36",
+    "name": "Puteri Untari",
+    "email": "puteri.untari@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "0000",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=PuteriUntari",
+    "isAdmin": false
+  },
+  {
+    "id": "usr-auliafauziah",
+    "name": "Aulia Fauziah",
+    "email": "aulia.fauziah@fmcuteams.com",
+    "role": "FMCU Field Operations",
+    "password": "210923045",
+    "nik": "210923045",
+    "avatar": "https://api.dicebear.com/7.x/avataaars/svg?seed=AuliaFauziah",
+    "isAdmin": false
+  }
+]

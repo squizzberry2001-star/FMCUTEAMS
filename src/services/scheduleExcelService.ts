@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import type * as XLSXType from 'xlsx';
 import { ScheduleAgenda, ScheduleCategory, User } from '../types';
 import {
   MasterStore,
@@ -701,11 +701,27 @@ function detectScheduleColumnMap(rows: any[][]): ScheduleSheetColumnMap {
   return fallback7;
 }
 
+type XlsxModule = typeof import('xlsx');
+
+async function loadXlsx(): Promise<XlsxModule> {
+  return await import('xlsx');
+}
+
 // ============================================================================
 // PARSE SINGLE EXCEL WORKSHEET FOLLOWING STRICT FMCU CORPORATE RULES
 // ============================================================================
-export function parseScheduleExcelSheet(
-  worksheet: XLSX.WorkSheet,
+export async function parseScheduleExcelSheet(
+  worksheet: XLSXType.WorkSheet,
+  sheetName: string,
+  existingUsers: User[]
+): Promise<ParsedExcelScheduleSummary> {
+  const XLSX = await loadXlsx();
+  return parseScheduleExcelSheetSync(XLSX, worksheet, sheetName, existingUsers);
+}
+
+function parseScheduleExcelSheetSync(
+  XLSX: XlsxModule,
+  worksheet: XLSXType.WorkSheet,
   sheetName: string,
   existingUsers: User[]
 ): ParsedExcelScheduleSummary {
@@ -1025,7 +1041,7 @@ export function parseScheduleExcelSheet(
         } else {
           // Fallback if Location column is empty: check if Description contains a store name after 'Visit Store'
           const strippedAfterVisit = cleanPointTitle
-            .replace(/^(?:visit\s*store|visit|refershment\s*qsc|refreshment\s*qsc)\s*[-:–]?\s*/i, '')
+            .replace(/^(?:visit\s*store|visit|refershment\s*qsc|refreshment\s*qsc)\s*[:\-–]?\s*/i, '')
             .trim();
           const hasExplicitStoreInTitle = strippedAfterVisit.length >= 2;
           const { store: matchedStore, cleanName } = hasExplicitStoreInTitle
@@ -1196,7 +1212,8 @@ export function parseScheduleExcelSheet(
 }
 
 function inspectScheduleSheetMeta(
-  workbook: XLSX.WorkBook,
+  XLSX: XlsxModule,
+  workbook: XLSXType.WorkBook,
   sheetName: string
 ): ExcelScheduleSheetMeta {
   const ws = workbook.Sheets[sheetName];
@@ -1240,7 +1257,7 @@ function inspectScheduleSheetMeta(
 // PARSE COMPLETE EXCEL WORKBOOK FILE (SUPPORTS MULTI-SHEET OR SINGLE SHEET)
 // ============================================================================
 export interface ExcelWorkbookParseResult {
-  workbook: XLSX.WorkBook;
+  workbook: XLSXType.WorkBook;
   availableSheets: string[];
   sheetMeta: ExcelScheduleSheetMeta[];
   resolvedSheetMode: string;
@@ -1252,11 +1269,12 @@ export async function parseScheduleExcelFile(
   existingUsers: User[],
   sheetNameOption: 'AUTO' | 'VISIBLE' | 'ALL' | string = 'ALL'
 ): Promise<ExcelWorkbookParseResult> {
+  const XLSX = await loadXlsx();
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array' });
   const availableSheets: string[] = workbook.SheetNames || [];
   const sheetMeta: ExcelScheduleSheetMeta[] = availableSheets.map((sName) =>
-    inspectScheduleSheetMeta(workbook, sName)
+    inspectScheduleSheetMeta(XLSX, workbook, sName)
   );
 
   const visibleDataSheets = sheetMeta
@@ -1304,7 +1322,7 @@ export async function parseScheduleExcelFile(
     const ws = workbook.Sheets[sName];
     if (!ws) return;
     const prevRoles = new Map(workingUsers.map((u) => [u.name.toLowerCase(), u.role || '']));
-    const res = parseScheduleExcelSheet(ws, sName, workingUsers);
+    const res = parseScheduleExcelSheetSync(XLSX, ws, sName, workingUsers);
     for (const ag of res.agendas) {
       let uniqueId = ag.id;
       if (seenAgendaIds.has(uniqueId)) {
@@ -1526,13 +1544,14 @@ export function generateTemplateJadwalSheetData(
   return rows;
 }
 
-export function exportScheduleToTemplateExcel(
+export async function exportScheduleToTemplateExcel(
   agendas: ScheduleAgenda[],
   users: User[],
   targetUserName = 'ALL',
   sheetLabel = 'Jadwal FMCU',
   includeJobTitle = true
-): void {
+): Promise<void> {
+  const XLSX = await loadXlsx();
   const sheetData = generateTemplateJadwalSheetData(agendas, users, targetUserName, includeJobTitle);
   const ws = XLSX.utils.aoa_to_sheet(sheetData);
 
@@ -1744,7 +1763,7 @@ function matchHeaderField(headerText: string): MasterStoreFieldKey | null {
   return null;
 }
 
-function getWorksheetCellDisplayString(ws: XLSX.WorkSheet, r: number, c: number): string {
+function getWorksheetCellDisplayString(XLSX: XlsxModule, ws: XLSXType.WorkSheet, r: number, c: number): string {
   const addr = XLSX.utils.encode_cell({ r, c });
   const cell = ws[addr];
   if (!cell) return '';
@@ -1757,7 +1776,7 @@ function getWorksheetCellDisplayString(ws: XLSX.WorkSheet, r: number, c: number)
   return '';
 }
 
-function getWorksheetCellRawValue(ws: XLSX.WorkSheet, r: number, c: number): any {
+function getWorksheetCellRawValue(XLSX: XlsxModule, ws: XLSXType.WorkSheet, r: number, c: number): any {
   const addr = XLSX.utils.encode_cell({ r, c });
   const cell = ws[addr];
   return cell ? cell.v : '';
@@ -1982,6 +2001,7 @@ export async function parseMasterStoreExcelFile(
   mode: 'merge' | 'replace' = 'merge',
   sheetNameOption?: string
 ): Promise<ParsedMasterStoreExcelResult> {
+  const XLSX = await loadXlsx();
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array' });
   const availableSheets: string[] = workbook.SheetNames || [];
@@ -1989,14 +2009,14 @@ export async function parseMasterStoreExcelFile(
     throw new Error('Berkas Excel tidak memiliki worksheet yang dapat dibaca.');
   }
 
-  const detectMasterStoreHeaders = (sheet: XLSX.WorkSheet) => {
+  const detectMasterStoreHeaders = (sheet: XLSXType.WorkSheet) => {
     if (!sheet || !sheet['!ref']) return null;
     const sheetRange = XLSX.utils.decode_range(sheet['!ref']);
     for (let r = sheetRange.s.r; r <= Math.min(sheetRange.e.r, sheetRange.s.r + 15); r++) {
       const candidateMap = new Map<number, MasterStoreFieldKey>();
       const candidateLabels: Record<string, string> = {};
       for (let c = sheetRange.s.c; c <= sheetRange.e.c; c++) {
-        const headerStr = getWorksheetCellDisplayString(sheet, r, c);
+        const headerStr = getWorksheetCellDisplayString(XLSX, sheet, r, c);
         const matchedField = matchHeaderField(headerStr);
         if (matchedField && !Array.from(candidateMap.values()).includes(matchedField)) {
           candidateMap.set(c, matchedField);
@@ -2092,8 +2112,8 @@ export async function parseMasterStoreExcelFile(
     let hasAnyValue = false;
 
     colMap.forEach((field, c) => {
-      const strVal = getWorksheetCellDisplayString(ws, r, c);
-      const rawVal = getWorksheetCellRawValue(ws, r, c);
+      const strVal = getWorksheetCellDisplayString(XLSX, ws, r, c);
+      const rawVal = getWorksheetCellRawValue(XLSX, ws, r, c);
       if (strVal !== '' || (rawVal !== '' && rawVal !== undefined && rawVal !== null)) {
         hasAnyValue = true;
       }
@@ -2225,7 +2245,8 @@ export async function parseMasterStoreExcelFile(
   };
 }
 
-export function downloadMasterStoreTemplateExcel(): void {
+export async function downloadMasterStoreTemplateExcel(): Promise<void> {
+  const XLSX = await loadXlsx();
   const header = [
     'Kode Toko',
     'Nama Toko',
@@ -2304,7 +2325,8 @@ export function downloadMasterStoreTemplateExcel(): void {
 // ============================================================================
 // EXPORT MASTER DATA TOKO & TOKO KEPEMILIKAN BESTIE TO EXCEL
 // ============================================================================
-export function exportMasterStoresToExcel(storesOverride?: MasterStore[] | unknown): void {
+export async function exportMasterStoresToExcel(storesOverride?: MasterStore[] | unknown): Promise<void> {
+  const XLSX = await loadXlsx();
   const masterStores =
     Array.isArray(storesOverride) && storesOverride.length > 0 ? storesOverride : getMasterStores();
   const ownerships = getBestieInChargeAssignments();

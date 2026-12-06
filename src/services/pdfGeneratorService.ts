@@ -1,9 +1,5 @@
-import { jsPDF } from 'jspdf';
+import type { jsPDF as JsPDFInstance } from 'jspdf';
 import { VisitReportData, ObservationFinding, EvidencePhoto } from '../types/visitReport';
-import {
-  generateCaAssignmentBase64,
-  getCaAssignmentFileName
-} from './caAssignmentExcelService';
 
 export interface HtmlSlide {
   id: string;
@@ -16,6 +12,23 @@ export interface HtmlSlide {
 // Cache for loaded base64 assets
 const assetCache: Record<string, string> = {};
 
+async function fetchUrlViaProxyAsBase64(targetUrl: string): Promise<string> {
+  try {
+    const res = await fetch(`/api/proxy?url=${encodeURIComponent(targetUrl)}`);
+    if (!res.ok) return '';
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return '';
+    return await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Convert any image URL (local asset, relative path, or data URI) to Base64
  */
@@ -25,6 +38,21 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   if (assetCache[url]) return assetCache[url];
 
   return new Promise((resolve) => {
+    const fallbackWithProxy = () => {
+      if (url.startsWith('http://') || url.startsWith('https://')) {
+        fetchUrlViaProxyAsBase64(url).then((proxied) => {
+          if (proxied && proxied.startsWith('data:image')) {
+            assetCache[url] = proxied;
+            resolve(proxied);
+            return;
+          }
+          resolve(url);
+        });
+        return;
+      }
+      resolve(url);
+    };
+
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -43,11 +71,11 @@ export async function loadImageAsBase64(url: string): Promise<string> {
       } catch (err) {
         console.warn('Canvas toDataURL error for', url, err);
       }
-      resolve(url);
+      fallbackWithProxy();
     };
     img.onerror = () => {
       console.warn('Image load error for', url);
-      resolve(url);
+      fallbackWithProxy();
     };
     img.src = url;
   });
@@ -96,7 +124,7 @@ export function getPdfFileName(report: VisitReportData): string {
  * Draw an image proportionally inside a bounding box
  */
 function drawImageProportional(
-  doc: jsPDF,
+  doc: JsPDFInstance,
   imgData: string,
   boxX: number,
   boxY: number,
@@ -179,7 +207,7 @@ async function convertImageToWhiteTransparent(dataUrl: string, opacity: number =
 /**
  * Helper to draw watermark in bottom-right corner of PDF page (White Transparent)
  */
-function drawPageFooter(doc: jsPDF, watermarkBase64?: string) {
+function drawPageFooter(doc: JsPDFInstance, watermarkBase64?: string) {
   if (!doc || !watermarkBase64) return;
   try {
     const pageWidth = 320;
@@ -210,7 +238,7 @@ function drawPageFooter(doc: jsPDF, watermarkBase64?: string) {
 /**
  * Draw a corporate divider slide
  */
-function drawCorporateDividerSlide(doc: jsPDF, bgImage: string, watermarkBase64?: string) {
+function drawCorporateDividerSlide(doc: JsPDFInstance, bgImage: string, watermarkBase64?: string) {
   if (!doc) return;
   doc.addPage([320, 180], 'landscape');
   doc.setFillColor(255, 255, 255);
@@ -230,9 +258,14 @@ function drawCorporateDividerSlide(doc: jsPDF, bgImage: string, watermarkBase64?
 /**
  * Split a single full QSC sheet image into Top and Bottom halves (50% / 50%)
  */
-export function splitImageIntoTopAndBottom(
-  base64Url: string
+export async function splitImageIntoTopAndBottom(
+  imageUrl: string
 ): Promise<{ top: string; bottom: string }> {
+  if (!imageUrl) return { top: '', bottom: '' };
+  const base64Url = imageUrl.startsWith('data:image')
+    ? imageUrl
+    : await loadImageAsBase64(imageUrl);
+
   return new Promise((resolve) => {
     if (!base64Url || !base64Url.startsWith('data:image')) {
       resolve({ top: '', bottom: '' });
@@ -423,7 +456,7 @@ export function resolveDirectCaSpreadsheetUrl(report: Partial<VisitReportData>):
 /**
  * Generate standard corporate 16:9 Widescreen Landscape jsPDF doc
  */
-export async function generatePdfDoc(report: VisitReportData): Promise<jsPDF> {
+export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInstance> {
   // Pre-load essential graphic assets as Base64
   const [
     coverB64,
@@ -451,6 +484,7 @@ export async function generatePdfDoc(report: VisitReportData): Promise<jsPDF> {
     : 'HASIL VISIT AUDIT:';
 
   // 16:9 landscape format [320mm, 180mm]
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({
     orientation: 'landscape',
     unit: 'mm',
@@ -1784,7 +1818,7 @@ export async function stitchTwoImagesVertically(topSrc: string, bottomSrc: strin
 /**
  * Generate Vertical QSC Collage PDF (A4 Portrait, Mendukung Lembar Split Atas & Bawah Full Resolusi)
  */
-export async function generateVerticalQscCollagePdf(report: VisitReportData): Promise<jsPDF | null> {
+export async function generateVerticalQscCollagePdf(report: VisitReportData): Promise<JsPDFInstance | null> {
   let topSrc = report.qscSheetTop;
   let bottomSrc = report.qscSheetBottom;
 
@@ -1827,6 +1861,7 @@ export async function generateVerticalQscCollagePdf(report: VisitReportData): Pr
   }
 
   // A4 Portrait [210mm x 297mm]
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -1922,6 +1957,7 @@ export async function syncReportToGoogleDrive(
   }
 
   onProgress?.(25, 'Merender dokumen PDF HD 16:9, Lembar QSC & CA Assignment Excel...');
+  const { generateCaAssignmentBase64, getCaAssignmentFileName } = await import('./caAssignmentExcelService');
   const [doc, qscDoc, caExcelBase64] = await Promise.all([
     generatePdfDoc(report),
     generateVerticalQscCollagePdf(report),

@@ -4,11 +4,8 @@ import { ScheduleAgenda, User } from './types';
 import { initialAgendas, initialUsers } from './data/mockData';
 import { HomeScreen } from './components/HomeScreen';
 import { CalendarScheduleView } from './components/CalendarScheduleView';
-import { HistoryView } from './components/HistoryView';
 import { ProfileView } from './components/ProfileView';
 import { NewAgendaModal } from './components/NewAgendaModal';
-import { ExcelScheduleUploadModal } from './components/ExcelScheduleUploadModal';
-import { LiveStoreMapsModal } from './components/LiveStoreMapsModal';
 import { AgendaDetailView } from './components/AgendaDetailView';
 import { LoginPage } from './components/LoginPage';
 import { SplashScreen } from './components/SplashScreen';
@@ -84,6 +81,17 @@ const VisitReportForm = lazy(() =>
 );
 const NsoModuleHost = lazy(() =>
   import('./nso/NsoModuleHost').then((m) => ({ default: m.NsoModuleHost }))
+);
+const HistoryView = lazy(() =>
+  import('./components/HistoryView').then((m) => ({ default: m.HistoryView }))
+);
+const ExcelScheduleUploadModal = lazy(() =>
+  import('./components/ExcelScheduleUploadModal').then((m) => ({
+    default: m.ExcelScheduleUploadModal,
+  }))
+);
+const LiveStoreMapsModal = lazy(() =>
+  import('./components/LiveStoreMapsModal').then((m) => ({ default: m.LiveStoreMapsModal }))
 );
 
 function isPublicNsoPathname(pathname: string): boolean {
@@ -1024,7 +1032,7 @@ export const App: React.FC = () => {
     const prefillStore = directNsoPath
       ? undefined
       : selectedAgenda?.storeName ||
-        (selectedAgenda?.title || '').replace(/^nso\s*[-:–]?\s*/i, '').trim();
+        (selectedAgenda?.title || '').replace(/^nso\s*[:\-–]?\s*/i, '').trim();
 
     return (
       <Suspense fallback={<PageTransitionLoader visible={true} />}>
@@ -1069,15 +1077,19 @@ export const App: React.FC = () => {
             onOpenLiveMaps={() => setShowLiveMapsModal(true)}
           />
         </Suspense>
-        <LiveStoreMapsModal
-          isOpen={showLiveMapsModal}
-          onClose={() => setShowLiveMapsModal(false)}
-          currentUser={user}
-          users={users}
-          agendas={agendas}
-          selectedDate={selectedDate}
-          onSelectAgenda={handleSelectAgenda}
-        />
+        {showLiveMapsModal && (
+          <Suspense fallback={null}>
+            <LiveStoreMapsModal
+              isOpen={showLiveMapsModal}
+              onClose={() => setShowLiveMapsModal(false)}
+              currentUser={user}
+              users={users}
+              agendas={agendas}
+              selectedDate={selectedDate}
+              onSelectAgenda={handleSelectAgenda}
+            />
+          </Suspense>
+        )}
       </GpsEnforcerGuard>
     );
   }
@@ -1112,15 +1124,19 @@ export const App: React.FC = () => {
             onOpenLiveMaps={() => setShowLiveMapsModal(true)}
           />
         </Suspense>
-        <LiveStoreMapsModal
-          isOpen={showLiveMapsModal}
-          onClose={() => setShowLiveMapsModal(false)}
-          currentUser={user}
-          users={users}
-          agendas={agendas}
-          selectedDate={selectedDate}
-          onSelectAgenda={handleSelectAgenda}
-        />
+        {showLiveMapsModal && (
+          <Suspense fallback={null}>
+            <LiveStoreMapsModal
+              isOpen={showLiveMapsModal}
+              onClose={() => setShowLiveMapsModal(false)}
+              currentUser={user}
+              users={users}
+              agendas={agendas}
+              selectedDate={selectedDate}
+              onSelectAgenda={handleSelectAgenda}
+            />
+          </Suspense>
+        )}
       </GpsEnforcerGuard>
     );
   }
@@ -1244,13 +1260,15 @@ export const App: React.FC = () => {
 
               {/* Section 3: Coverage Store & History Aktivitas */}
               {mobileTab === 'history' && (
-                <HistoryView
-                  user={user}
-                  agendas={agendas}
-                  users={users}
-                  onBack={() => setMobileTab('home')}
-                  onSelectAgenda={handleSelectAgenda}
-                />
+                <Suspense fallback={<PageTransitionLoader visible={true} />}>
+                  <HistoryView
+                    user={user}
+                    agendas={agendas}
+                    users={users}
+                    onBack={() => setMobileTab('home')}
+                    onSelectAgenda={handleSelectAgenda}
+                  />
+                </Suspense>
               )}
 
               {/* Section 4: Akun & Profil (Full halaman tanpa navbar) */}
@@ -1317,26 +1335,32 @@ export const App: React.FC = () => {
 
       {/* Upload Schedule by Excel Modal (Desktop & Mobile - Admin Only) */}
       {showExcelUploadModal && user?.isAdmin && (
-        <ExcelScheduleUploadModal
-          existingUsers={users}
-          currentAgendasCount={agendas.length}
-          onClose={() => setShowExcelUploadModal(false)}
-          onImportSuccess={async (updatedUsers, newAgendas, mode) => {
-            return await handleImportExcel(updatedUsers, newAgendas, mode);
-          }}
-        />
+        <Suspense fallback={null}>
+          <ExcelScheduleUploadModal
+            existingUsers={users}
+            currentAgendasCount={agendas.length}
+            onClose={() => setShowExcelUploadModal(false)}
+            onImportSuccess={async (updatedUsers, newAgendas, mode) => {
+              return await handleImportExcel(updatedUsers, newAgendas, mode);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Live Store Maps Modal (User & Admin Mode) */}
-      <LiveStoreMapsModal
-        isOpen={showLiveMapsModal}
-        onClose={() => setShowLiveMapsModal(false)}
-        currentUser={user}
-        users={users}
-        agendas={agendas}
-        selectedDate={selectedDate}
-        onSelectAgenda={handleSelectAgenda}
-      />
+      {showLiveMapsModal && (
+        <Suspense fallback={null}>
+          <LiveStoreMapsModal
+            isOpen={showLiveMapsModal}
+            onClose={() => setShowLiveMapsModal(false)}
+            currentUser={user}
+            users={users}
+            agendas={agendas}
+            selectedDate={selectedDate}
+            onSelectAgenda={handleSelectAgenda}
+          />
+        </Suspense>
+      )}
     </div>
     </GpsEnforcerGuard>
   );

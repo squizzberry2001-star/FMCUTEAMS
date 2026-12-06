@@ -1,11 +1,6 @@
 import { User } from '../types';
 import { isSamePersonName } from '../data/masterStoresData';
-import {
-  CLOUDFLARE_D1_API_URL,
-  GAS_VAULT_API_URL,
-  isD1QuotaExhausted,
-  inspectD1ErrorPayload,
-} from './cloudScheduleSyncService';
+import { GAS_VAULT_API_URL } from './cloudScheduleSyncService';
 
 // ============================================================================
 // REALTIME USER WEB ACCESS & LIVE GPS PRESENCE SERVICE
@@ -133,29 +128,6 @@ export function saveLocalActivePresence(presence: UserLivePresence): void {
 }
 
 async function postCloudPresence(payload: Record<string, any>): Promise<any> {
-  if (!isD1QuotaExhausted()) {
-    try {
-      const sep = CLOUDFLARE_D1_API_URL.includes('?') ? '&' : '?';
-      const res = await fetch(`${CLOUDFLARE_D1_API_URL}${sep}t=${Date.now()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
-        const json = await res.json().catch(() => null);
-        if (json && json.status === 'SUCCESS') return json;
-        if (json && json.status === 'ERROR') {
-          inspectD1ErrorPayload(500, String(json.message || ''));
-        }
-      } else {
-        const errText = await res.text().catch(() => '');
-        inspectD1ErrorPayload(res.status, errText);
-      }
-    } catch {
-      // fallback to GAS
-    }
-  }
-
   try {
     const sep = GAS_VAULT_API_URL.includes('?') ? '&' : '?';
     const res = await fetch(`${GAS_VAULT_API_URL}${sep}t=${Date.now()}`, {
@@ -183,9 +155,9 @@ export async function pushUserPresenceToCloud(presence: UserLivePresence): Promi
   };
 
   await postCloudPresence({
-    action: 'db_save_collection',
+    action: 'db_save_item',
     collection: 'user_live_presence',
-    data: [payloadItem],
+    item: payloadItem,
   });
 }
 
@@ -233,19 +205,19 @@ export async function clearUserPresence(userName: string): Promise<void> {
       const blob = new Blob(
         [
           JSON.stringify({
-            action: 'db_save_collection',
+            action: 'db_save_item',
             collection: 'user_live_presence',
-            data: [inactivePayload],
+            item: inactivePayload,
           }),
         ],
         { type: 'text/plain;charset=utf-8' }
       );
-      navigator.sendBeacon(CLOUDFLARE_D1_API_URL, blob);
+      navigator.sendBeacon(GAS_VAULT_API_URL, blob);
     } else {
       postCloudPresence({
-        action: 'db_save_collection',
+        action: 'db_save_item',
         collection: 'user_live_presence',
-        data: [inactivePayload],
+        item: inactivePayload,
       });
     }
   } catch {
@@ -329,6 +301,7 @@ export async function fetchLiveUserPresencesFromCloud(): Promise<UserLivePresenc
 // Background Heartbeat Interval Tracker
 let heartbeatTimer: any = null;
 let currentTrackingUser: User | null = null;
+let activeUnloadHandler: (() => void) | null = null;
 
 /**
  * Memulai pengiriman heartbeat berkala ketika user membuka web.
@@ -437,14 +410,18 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
   // Interval setiap 60 detik selama user aktif membuka web (hemat baterai)
   heartbeatTimer = setInterval(performCheck, 60000);
 
-  // Pasang listener saat tab/window ditutup
-  const handleUnload = () => {
+  // Pasang listener saat tab/window ditutup (hindari duplikat listener)
+  if (activeUnloadHandler) {
+    window.removeEventListener('beforeunload', activeUnloadHandler);
+    window.removeEventListener('pagehide', activeUnloadHandler);
+  }
+  activeUnloadHandler = () => {
     if (currentTrackingUser?.name) {
       clearUserPresence(currentTrackingUser.name);
     }
   };
-  window.addEventListener('beforeunload', handleUnload);
-  window.addEventListener('pagehide', handleUnload);
+  window.addEventListener('beforeunload', activeUnloadHandler);
+  window.addEventListener('pagehide', activeUnloadHandler);
 }
 
 /**
@@ -454,6 +431,11 @@ export function stopLivePresenceHeartbeat(): void {
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
+  }
+  if (typeof window !== 'undefined' && activeUnloadHandler) {
+    window.removeEventListener('beforeunload', activeUnloadHandler);
+    window.removeEventListener('pagehide', activeUnloadHandler);
+    activeUnloadHandler = null;
   }
   if (currentTrackingUser?.name) {
     clearUserPresence(currentTrackingUser.name);

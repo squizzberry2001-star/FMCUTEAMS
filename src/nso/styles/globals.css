@@ -436,7 +436,7 @@ input:disabled, textarea:disabled, select:disabled { background: #f1f5f9; color:
 .summary-card-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
 .summary-edit-card { border: 1px solid rgba(148,163,184,.45); border-radius: 18px; background: #fff; padding: 14px; display: grid; gap: 10px; }
 .summary-edit-card h3 { margin: 0; }
-.global-loading, 
+ 
 .image-input-modern { display: grid; gap: 8px; }
 .image-choice-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .image-input-label { font-size: 12px; font-weight: 900; color: var(--muted); }
@@ -2212,7 +2212,7 @@ table.app-table th {
   overflow: auto;
 }
 
-.global-loading,
+
 
 
 @media (max-width: 920px) {

@@ -185,6 +185,281 @@ let inFlightReportsFetch: Promise<(VisitReportData & { updatedAtMs?: number })[]
 const CACHE_TTL_MS = 60_000; // 60 seconds TTL (protects D1 quota & prevents GAS 22 MB storms)
 const KEEP_ALIVE_MAX_BYTES = 48_000;
 
+const FMCU_VISIT_GDRIVE_FOLDER_ID = '1IjruNS9pl5llP4k1VAlRNUhAvIEGql1a';
+const FMCU_VISIT_GDRIVE_FOLDER_URL =
+  'https://drive.google.com/drive/u/3/folders/1IjruNS9pl5llP4k1VAlRNUhAvIEGql1a';
+const DEFAULT_GAS_GDRIVE_URL =
+  'https://script.google.com/macros/s/AKfycbxSL7hmNr0oGgAR19o3KYR3AMSHD2b9tY3uZ196AS_XTzTA9Wv3OGxE_NZ6ZGUnDe_EeQ/exec';
+const PUBLIC_GDRIVE_FALLBACK_URL =
+  'https://script.google.com/macros/s/AKfycbw34WJkdZvFbz09TYdcp5Exz5prQHkCoTEjOUYk98IyACXSoF_F4LwtcPVMhZk2Nr85_g/exec';
+
+type UploadedPhotoResult = {
+  imageUrl: string;
+  driveFileId: string;
+  driveUrl: string;
+  synced: boolean;
+};
+
+const uploadedPhotoCache = new Map<string, Omit<UploadedPhotoResult, 'synced'>>();
+const inFlightPhotoUploads = new Map<string, Promise<UploadedPhotoResult>>();
+let primaryGdrivePublicVerified: boolean | null = null;
+
+function photoFingerprint(dataUrl: string): string {
+  return `${dataUrl.length}:${dataUrl.slice(0, 64)}:${dataUrl.slice(-64)}`;
+}
+
+async function canLoadPublicImage(url: string): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return true;
+  return new Promise((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), 4000);
+    img.onload = () => {
+      clearTimeout(timer);
+      done(true);
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      done(false);
+    };
+    img.src = url;
+  });
+}
+
+export async function uploadVisitPhotoToGDrive(params: {
+  base64Data: string;
+  filename: string;
+  storeCode?: string;
+  storeName?: string;
+  visitorName?: string;
+  visitDate?: string;
+  section?: string;
+}): Promise<UploadedPhotoResult> {
+  const raw = String(params.base64Data || '').trim();
+  if (!raw) {
+    return { synced: false, imageUrl: '', driveFileId: '', driveUrl: FMCU_VISIT_GDRIVE_FOLDER_URL };
+  }
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return { synced: true, imageUrl: raw, driveFileId: '', driveUrl: raw };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { synced: false, imageUrl: '', driveFileId: '', driveUrl: FMCU_VISIT_GDRIVE_FOLDER_URL };
+  }
+
+  const key = photoFingerprint(raw);
+  const cached = uploadedPhotoCache.get(key);
+  if (cached) {
+    return { ...cached, synced: true };
+  }
+  const existingFlight = inFlightPhotoUploads.get(key);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const uploadTask = (async (): Promise<UploadedPhotoResult> => {
+    const cleanBase64 = raw.replace(/^data:image\/\w+;base64,/, '');
+
+    // 1. Primary GAS Drive uploader
+    if (primaryGdrivePublicVerified !== false) {
+      try {
+        const res = await fetchWithTimeout(
+          DEFAULT_GAS_GDRIVE_URL,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'uploadPhotoToGDrive',
+              folderId: FMCU_VISIT_GDRIVE_FOLDER_ID,
+              folderUrl: FMCU_VISIT_GDRIVE_FOLDER_URL,
+              folderName:
+                params.storeCode || params.storeName
+                  ? `FMCU_VISIT_${params.storeCode || 'STORE'}_${params.storeName || ''}`.trim()
+                  : 'FMCU_VISIT_PHOTOS',
+              filename: params.filename,
+              mimeType: 'image/jpeg',
+              storeCode: params.storeCode || '',
+              storeName: params.storeName || '',
+              visitorName: params.visitorName || '',
+              visitDate: params.visitDate || '',
+              section: params.section || 'VISIT_PHOTO',
+              base64: cleanBase64,
+              timestamp: new Date().toISOString(),
+            }),
+          },
+          25_000
+        );
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && data.ok && data.driveFileId) {
+            const candidateUrl =
+              data.imageUrl || `https://lh3.googleusercontent.com/d/${data.driveFileId}`;
+            if (primaryGdrivePublicVerified === null) {
+              primaryGdrivePublicVerified = await canLoadPublicImage(candidateUrl);
+            }
+            if (primaryGdrivePublicVerified) {
+              const hit = {
+                imageUrl: candidateUrl,
+                driveFileId: String(data.driveFileId),
+                driveUrl: String(data.driveUrl || candidateUrl),
+              };
+              uploadedPhotoCache.set(key, hit);
+              return { ...hit, synced: true };
+            }
+          }
+        }
+      } catch {
+        // fall through to verified public Drive uploader
+      }
+    }
+
+    // 2. Proven public Google Drive uploader fallback
+    try {
+      const res = await fetchWithTimeout(
+        PUBLIC_GDRIVE_FALLBACK_URL,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            filename: params.filename,
+            mimeType: 'image/jpeg',
+            base64: raw,
+          }),
+        },
+        25_000
+      );
+      if (res.ok) {
+        const result = await res.json().catch(() => null);
+        const photoUrl =
+          result?.url ||
+          result?.directUrl ||
+          result?.fileUrl ||
+          (result?.fileId ? `https://lh3.googleusercontent.com/d/${result.fileId}` : '');
+        if (
+          photoUrl &&
+          typeof photoUrl === 'string' &&
+          photoUrl.startsWith('http') &&
+          (result?.success || result?.status === 'success' || result?.status === 'ONLINE' || result?.fileId)
+        ) {
+          const hit = {
+            imageUrl: photoUrl,
+            driveFileId: String(result?.fileId || ''),
+            driveUrl: String(result?.fileUrl || photoUrl),
+          };
+          uploadedPhotoCache.set(key, hit);
+          return { ...hit, synced: true };
+        }
+      }
+    } catch {
+      // keep inline base64 intact as safe fallback
+    }
+
+    return {
+      synced: false,
+      imageUrl: '',
+      driveFileId: '',
+      driveUrl: FMCU_VISIT_GDRIVE_FOLDER_URL,
+    };
+  })().finally(() => {
+    inFlightPhotoUploads.delete(key);
+  });
+
+  inFlightPhotoUploads.set(key, uploadTask);
+  return uploadTask;
+}
+
+async function offloadVisitReportPhotosToGDrive<
+  T extends VisitReportData & { id: string; updatedAtMs: number }
+>(report: T): Promise<T> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return report;
+
+  const jobs: Array<() => Promise<void>> = [];
+  const next: T = {
+    ...report,
+    evidencePhotos: Array.isArray(report.evidencePhotos)
+      ? report.evidencePhotos.map((p) => ({ ...p }))
+      : report.evidencePhotos,
+    caPhotos: Array.isArray(report.caPhotos)
+      ? report.caPhotos.map((p) => ({ ...p }))
+      : report.caPhotos,
+  };
+
+  const baseMeta = {
+    storeCode: report.storeCode || 'STORE',
+    storeName: report.storeName || '',
+    visitorName: report.visitorName || '',
+    visitDate: report.visitDate || new Date().toISOString().slice(0, 10),
+  };
+
+  const queueScalarField = (
+    field: 'storeFrontPhoto' | 'qscSheetPhoto' | 'qscSheetTop' | 'qscSheetBottom',
+    section: string
+  ) => {
+    const val = next[field];
+    if (!isHeavyInlinePhoto(val)) return;
+    jobs.push(async () => {
+      const res = await uploadVisitPhotoToGDrive({
+        ...baseMeta,
+        base64Data: val!,
+        filename: `${section}_${baseMeta.storeCode}_${baseMeta.visitDate}.jpg`,
+        section,
+      });
+      if (res.synced && res.imageUrl) {
+        (next as any)[field] = res.imageUrl;
+      }
+    });
+  };
+
+  queueScalarField('storeFrontPhoto', 'STORE_FRONT');
+  queueScalarField('qscSheetPhoto', 'QSC_SHEET');
+  queueScalarField('qscSheetTop', 'QSC_TOP');
+  queueScalarField('qscSheetBottom', 'QSC_BOTTOM');
+
+  const queuePhotoList = (list: EvidencePhoto[] | undefined, section: string) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((item, idx) => {
+      if (!isHeavyInlinePhoto(item.photoUrl)) return;
+      jobs.push(async () => {
+        const res = await uploadVisitPhotoToGDrive({
+          ...baseMeta,
+          base64Data: item.photoUrl,
+          filename: `${section}_${baseMeta.storeCode}_${baseMeta.visitDate}_${idx + 1}.jpg`,
+          section,
+        });
+        if (res.synced && res.imageUrl) {
+          item.photoUrl = res.imageUrl;
+          item.rawPhotoUrl = undefined;
+          if (res.driveFileId) item.driveFileId = res.driveFileId;
+          if (res.driveUrl) item.driveUrl = res.driveUrl;
+        }
+      });
+    });
+  };
+
+  queuePhotoList(next.evidencePhotos, 'EVIDENCE_FINDING');
+  queuePhotoList(next.caPhotos, 'CORRECTIVE_ACTION');
+
+  if (jobs.length === 0) return report;
+
+  // Run up to 3 uploads concurrently so saving remains fast and bounded
+  let cursor = 0;
+  const workerCount = Math.min(3, jobs.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < jobs.length) {
+        const idx = cursor++;
+        await jobs[idx]();
+      }
+    })
+  );
+
+  return next;
+}
+
 // Open IndexedDB safely
 const openPhotoDb = (): Promise<IDBDatabase> => {
   return new Promise((resolve, reject) => {
@@ -597,14 +872,26 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
     return false;
   }
 
-  // 3. Push to Cloudflare D1 Edge SQLite (~200ms) - Primary Engine (auto-bypassed if quota exhausted)
+  // 3. Offload heavy inline base64 photos to Google Drive so cloud JSON drops from ~10 MB to ~10 KB
+  const cloudReport = await offloadVisitReportPhotosToGDrive(enrichedReport);
+  if (cloudReport !== enrichedReport) {
+    cacheVisitReportSafelyToLocal(cloudReport);
+    if (cachedReportsList) {
+      const filtered = cachedReportsList.filter(
+        (r) => String(r.agendaId) !== String(report.agendaId) && String(r.id) !== String(cloudReport.id)
+      );
+      cachedReportsList = [cloudReport, ...filtered];
+    }
+  }
+
+  // 4. Push to Cloudflare D1 Edge SQLite (~200ms) - Primary Engine (auto-bypassed if quota exhausted)
   let d1Success = false;
   if (!isD1QuotaExhausted()) {
     try {
       const d1Body = JSON.stringify({
         action: 'db_save_item',
         collection: D1_REPORTS_COLLECTION,
-        item: enrichedReport,
+        item: cloudReport,
       });
       const res = await fetchWithTimeout(
         `${CLOUDFLARE_D1_API_URL}?t=${Date.now()}`,
@@ -633,7 +920,7 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
     }
   }
 
-  // 4. Redundancy to Google Apps Script Hidden Vault (awaited if D1 failed/bypassed, else background)
+  // 5. Redundancy to Google Apps Script Hidden Vault (awaited if D1 failed/bypassed, else background)
   const gasPushPromise = (async (): Promise<boolean> => {
     try {
       const gasRes = await fetchWithTimeout(
@@ -644,7 +931,7 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
           body: JSON.stringify({
             action: 'db_save_item',
             collection: GAS_VISIT_REPORTS_COLLECTION,
-            item: enrichedReport,
+            item: cloudReport,
           }),
         },
         40_000

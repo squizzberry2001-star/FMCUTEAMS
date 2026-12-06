@@ -1716,7 +1716,11 @@ export default function FacilitatorEditor() {
                     />
                     <IconButton icon="delete" label="Hapus" className="danger small-icon" onClick={() => {
                       if (!confirm('Hapus sisa produk ini?')) return;
-                      patch((r) => ({ ...r, leftoverProducts: (r.leftoverProducts ?? []).filter((line) => line.id !== item.id) }));
+                      patch((r) => ({
+                        ...r,
+                        leftoverProducts: (r.leftoverProducts ?? []).filter((line) => line.id !== item.id),
+                        deletedLeftoverIds: Array.from(new Set([...(r.deletedLeftoverIds ?? []), item.id])),
+                      }));
                     }} />
                   </div>
                 ))}

@@ -18,7 +18,8 @@ import {
 import { deleteObject, getDownloadURL, listAll, ref, uploadBytes } from 'firebase/storage';
 import { firebaseDb, firebaseStorage, firebaseDiagnostics } from './firebaseClient';
 import { findReportByToken, saveReport, upsertHistory } from './localStore';
-import { CrewMember, DEFAULT_STORE_PIN, ReportData, TimerRecord } from './types';
+import { CrewMember, DEFAULT_STORE_PIN, LeftoverProductLine, ReadinessItem, ReportData, TimerRecord } from './types';
+import { DEFAULT_PRODUCT_MASTER } from './productMaster';
 import { normalizeStoreName, uid } from './normalize';
 import { makeCrew, syncCrewDependentRows } from './reportDefaults';
 
@@ -134,6 +135,91 @@ function maxIsoTimestamp(a?: string, b?: string) {
   return a || b || nowIso();
 }
 
+function isReadinessReady(item: ReadinessItem) {
+  return item.checked || item.status === 'OK';
+}
+
+function readinessIssueLabel(item: ReadinessItem) {
+  const status = item.checked ? 'OK' : (item.status || 'Pending');
+  return `${item.name} | Qty: ${item.qty || '-'} | Status: ${status}`;
+}
+
+function numberedReadinessLines(lines: string[]) {
+  return lines.length ? lines.map((line, index) => `${index + 1}. ${line}`).join('\n') : '-';
+}
+
+export function applyReadinessToSummary(report: ReportData): ReportData {
+  const items = report.readinessChecklist ?? [];
+  const issues = items.filter((item) => !isReadinessReady(item));
+  const equipment = issues.filter((item) => item.area === 'Equipment').map(readinessIssueLabel);
+  const tools = issues.filter((item) => item.section === 'Tools').map(readinessIssueLabel);
+  const rawmat = issues.filter((item) => item.section === 'Rawmat' || item.section === 'Supplies').map(readinessIssueLabel);
+  const correction = issues.length ? 'Rekomendasi STO/Order/Reservasi Order/Pembelian Pettycash' : '-';
+  return {
+    ...report,
+    summaryItems: (report.summaryItems ?? []).map((item) => {
+      if (item.jenis === 'Equipments') return { ...item, keterangan: numberedReadinessLines(equipment), koreksi: equipment.length ? correction : '-' };
+      if (item.jenis === 'Tools') return { ...item, keterangan: numberedReadinessLines(tools), koreksi: tools.length ? correction : '-' };
+      if (item.jenis === 'Raw Material') return { ...item, keterangan: numberedReadinessLines(rawmat), koreksi: rawmat.length ? correction : '-' };
+      return item;
+    }),
+  };
+}
+
+function mergeReadinessChecklist(
+  localItems: ReadinessItem[] = [],
+  remoteItems: ReadinessItem[] = []
+): { items: ReadinessItem[]; remoteChanged: boolean } {
+  const localMap = new Map(localItems.map((item) => [item.id, item]));
+  const remoteMap = new Map(remoteItems.map((item) => [item.id, item]));
+  let remoteChanged = false;
+
+  const merged = localItems.map((localItem) => {
+    const remoteItem = remoteMap.get(localItem.id);
+    if (!remoteItem) return localItem;
+    if (remoteItem.updatedAt && (!localItem.updatedAt || remoteItem.updatedAt > localItem.updatedAt)) {
+      remoteChanged = true;
+      return remoteItem;
+    }
+    return localItem;
+  });
+
+  for (const remoteItem of remoteItems) {
+    if (!localMap.has(remoteItem.id)) {
+      remoteChanged = true;
+      merged.push(remoteItem);
+    }
+  }
+
+  return { items: merged, remoteChanged };
+}
+
+function mergeLeftoverProducts(
+  localItems: LeftoverProductLine[] = [],
+  remoteItems: LeftoverProductLine[] = [],
+  deletedSet: Set<string>
+): LeftoverProductLine[] {
+  const mergedMap = new Map<string, LeftoverProductLine>();
+  for (const item of localItems) {
+    if (!item?.id || deletedSet.has(item.id)) continue;
+    mergedMap.set(item.id, item);
+  }
+  for (const remoteItem of remoteItems) {
+    if (!remoteItem?.id || deletedSet.has(remoteItem.id)) continue;
+    const existing = mergedMap.get(remoteItem.id);
+    if (!existing) {
+      mergedMap.set(remoteItem.id, remoteItem);
+      continue;
+    }
+    const existingAt = existing.updatedAt ?? '';
+    const remoteAt = remoteItem.updatedAt ?? '';
+    if (remoteAt && (!existingAt || remoteAt > existingAt)) {
+      mergedMap.set(remoteItem.id, remoteItem);
+    }
+  }
+  return Array.from(mergedMap.values());
+}
+
 export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: ReportData | null): ReportData {
   if (!remoteReport) return localReport;
   const local = syncCrewDependentRows(localReport);
@@ -238,14 +324,32 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     })
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 
-  return syncCrewDependentRows({
+  const deletedLeftoverSet = new Set([
+    ...(local.deletedLeftoverIds ?? []),
+    ...(remote.deletedLeftoverIds ?? []),
+  ]);
+  const readinessMerged = mergeReadinessChecklist(local.readinessChecklist ?? [], remote.readinessChecklist ?? []);
+  const leftoverMerged = mergeLeftoverProducts(
+    local.leftoverProducts ?? [],
+    remote.leftoverProducts ?? [],
+    deletedLeftoverSet
+  );
+
+  const mergedReport = syncCrewDependentRows({
     ...local,
     crews: [...crews, ...remoteAudienceCrews],
     timers,
     speedGroups: mergedSpeedGroups,
+    readinessChecklist: readinessMerged.items,
+    readinessChecklistEnabled: local.readinessChecklistEnabled ?? remote.readinessChecklistEnabled,
+    leftoverProducts: leftoverMerged,
+    leftoverInputEnabled: local.leftoverInputEnabled ?? remote.leftoverInputEnabled,
+    deletedLeftoverIds: Array.from(deletedLeftoverSet),
     timerSessionActive: local.timerSessionActive ?? remote.timerSessionActive,
     updatedAt: maxIsoTimestamp(local.updatedAt, remote.updatedAt)
   });
+
+  return readinessMerged.remoteChanged ? applyReadinessToSummary(mergedReport) : mergedReport;
 }
 
 const tokenToStoreIdCache = new Map<string, string>();
@@ -291,13 +395,20 @@ function buildStoreEnvelope(cleanedForFirestore: ReportData) {
   };
 }
 
-/** Membersihkan foto Base64 lama agar tidak menyebabkan error 1MB di Firestore */
+const defaultProductMasterMap = new Map(DEFAULT_PRODUCT_MASTER.map((item) => [item.id, item]));
+
+/** Membersihkan foto Base64 lama & duplikasi katalog produk default agar tidak menyebabkan error 1MB di Firestore */
 function stripBase64Photos(report: ReportData): ReportData {
   function clean(arr: string[] | undefined): string[] {
     return (arr ?? []).filter((url) => typeof url === 'string' && url.startsWith('http'));
   }
+  const customProductMaster = (report.productMaster ?? []).filter((item) => {
+    const def = defaultProductMasterMap.get(item.id);
+    return !def || def.name !== item.name || def.article !== item.article || def.category !== item.category;
+  });
   return {
     ...report,
+    productMaster: customProductMaster,
     general: {
       ...report.general,
       coverPhotoUrl: typeof report.general.coverPhotoUrl === 'string' && report.general.coverPhotoUrl.startsWith('http') ? report.general.coverPhotoUrl : '',
@@ -707,6 +818,106 @@ export async function submitAudienceTimer(token: string, payload: TimerRecord) {
   }
 
   await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyTimer);
+}
+
+export async function submitAudienceReadinessChecklist(
+  token: string,
+  changedItems: ReadinessItem[]
+): Promise<ReportData> {
+  const applyChecklist = (current: ReportData): ReportData => {
+    const incomingMap = new Map(changedItems.map((item) => [item.id, item]));
+    const existingList = Array.isArray(current.readinessChecklist) ? current.readinessChecklist : [];
+    const seen = new Set<string>();
+    const mergedList = existingList.map((existing) => {
+      seen.add(existing.id);
+      const incoming = incomingMap.get(existing.id);
+      if (!incoming) return existing;
+      if (!existing.updatedAt || !incoming.updatedAt || incoming.updatedAt >= existing.updatedAt) {
+        return { ...existing, ...incoming };
+      }
+      return existing;
+    });
+    for (const incoming of changedItems) {
+      if (!seen.has(incoming.id)) {
+        mergedList.push(incoming);
+      }
+    }
+    return syncCrewDependentRows(
+      applyReadinessToSummary({
+        ...current,
+        readinessChecklist: mergedList,
+        updatedAt: nowIso(),
+      })
+    );
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Link checklist tidak valid.');
+    const updated = applyChecklist(local);
+    saveReport(updated);
+    return updated;
+  }
+
+  const saved = await mutateByTokenTransactionally(token, 'Link checklist tidak valid.', applyChecklist);
+  try {
+    saveReport(saved);
+  } catch {
+    // ignore storage quota warning
+  }
+  return saved;
+}
+
+export async function submitAudienceLeftoverProducts(
+  token: string,
+  payload: { items: LeftoverProductLine[]; deletedIds?: string[] }
+): Promise<ReportData> {
+  const applyLeftover = (current: ReportData): ReportData => {
+    const deletedSet = new Set([
+      ...(current.deletedLeftoverIds ?? []),
+      ...(payload.deletedIds ?? []),
+    ]);
+    const mergedMap = new Map<string, LeftoverProductLine>();
+    for (const existing of current.leftoverProducts ?? []) {
+      if (!existing?.id || deletedSet.has(existing.id)) continue;
+      mergedMap.set(existing.id, existing);
+    }
+    for (const incoming of payload.items ?? []) {
+      if (!incoming?.id || deletedSet.has(incoming.id)) continue;
+      const existing = mergedMap.get(incoming.id);
+      if (!existing) {
+        mergedMap.set(incoming.id, incoming);
+        continue;
+      }
+      const existingAt = existing.updatedAt ?? '';
+      const incomingAt = incoming.updatedAt ?? '';
+      if (!existingAt || !incomingAt || incomingAt >= existingAt) {
+        mergedMap.set(incoming.id, incoming);
+      }
+    }
+    return syncCrewDependentRows({
+      ...current,
+      leftoverProducts: Array.from(mergedMap.values()),
+      deletedLeftoverIds: Array.from(deletedSet),
+      updatedAt: nowIso(),
+    });
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Link sisa produk tidak valid.');
+    const updated = applyLeftover(local);
+    saveReport(updated);
+    return updated;
+  }
+
+  const saved = await mutateByTokenTransactionally(token, 'Link sisa produk tidak valid.', applyLeftover);
+  try {
+    saveReport(saved);
+  } catch {
+    // ignore storage quota warning
+  }
+  return saved;
 }
 
 function snapshotHasDocs(snapshot: QuerySnapshot<DocumentData>) {

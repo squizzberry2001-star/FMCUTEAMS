@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import { ScheduleAgenda, VisitReportData } from '../../types';
 import { GDriveVerifiedReportItem } from '../../data/gdriveVerifiedReportsData';
 import { formatIndonesianDate } from '../../services/pdfGeneratorService';
@@ -603,11 +602,12 @@ export function buildUnifiedWebReports(
 }
 
 /** Generic helper to export clean formatted Excel worksheets */
-export function exportRowsToExcel(
+export async function exportRowsToExcel(
   rows: Record<string, any>[],
   sheetName: string,
   fileName: string
-): void {
+): Promise<void> {
+  const XLSX = await import('xlsx');
   const ws = XLSX.utils.json_to_sheet(rows);
   // Auto column widths for clean spreadsheet opening in Excel
   if (rows.length > 0) {

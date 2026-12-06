@@ -1,4 +1,4 @@
-import excelSeed from './excelScheduleSeed.json';
+import initialUsersSeed from './initialUsersSeed.json';
 import { Medicine, ScheduleAgenda, User } from '../types';
 
 export const ADMIN_PASSWORD = '01012026';
@@ -32,11 +32,11 @@ export const EXECUTIVE_VIEWER_USER: User = {
 export const initialUsers: User[] = [
   ADMIN_USER,
   EXECUTIVE_VIEWER_USER,
-  ...(excelSeed.users as User[]),
+  ...(initialUsersSeed as User[]),
 ];
 
-// 582 Agenda Asli dari 3 Sheet Excel
-export const initialAgendas: ScheduleAgenda[] = excelSeed.agendas as ScheduleAgenda[];
+// Jadwal aktif selalu disinkronkan dari IndexedDB / Cloudflare D1 / GAS Vault
+export const initialAgendas: ScheduleAgenda[] = [];
 
 export const initialMedicines: Medicine[] = [
   {
