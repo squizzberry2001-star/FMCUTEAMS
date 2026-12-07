@@ -330,7 +330,14 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
   const existingMaster = source.productMaster?.length ? source.productMaster : DEFAULT_PRODUCT_MASTER;
   const missingMaster = DEFAULT_PRODUCT_MASTER.filter(p => !existingMaster.find(e => e.id === p.id));
   const master = [...existingMaster, ...missingMaster];
-  const rawSpeedGroups = Array.isArray(source.speedGroups) && source.speedGroups.length ? source.speedGroups : fallback.speedGroups;
+  const hasExplicitEmptyGroups =
+    Array.isArray(source.speedGroups) &&
+    source.speedGroups.length === 0 &&
+    (Boolean(source.id) || (Array.isArray(source.deletedSpeedGroupIds) && source.deletedSpeedGroupIds.length > 0));
+  const rawSpeedGroups =
+    Array.isArray(source.speedGroups) && (source.speedGroups.length > 0 || hasExplicitEmptyGroups)
+      ? source.speedGroups
+      : fallback.speedGroups;
   const rawBehaviorRows = Array.isArray(source.behaviorRows) ? source.behaviorRows : [];
   const rawSpeedRows = Array.isArray(source.speedRows) ? source.speedRows : [];
 
@@ -365,7 +372,9 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
     planogramPhotos: Array.isArray(source.planogramPhotos) ? source.planogramPhotos : [],
     timers: Array.isArray(source.timers) ? source.timers : [],
     deletedCrewIds: Array.isArray(source.deletedCrewIds) ? source.deletedCrewIds : [],
-    deletedLeftoverIds: Array.isArray(source.deletedLeftoverIds) ? source.deletedLeftoverIds : []
+    deletedLeftoverIds: Array.isArray(source.deletedLeftoverIds) ? source.deletedLeftoverIds : [],
+    deletedSpeedGroupIds: Array.isArray(source.deletedSpeedGroupIds) ? source.deletedSpeedGroupIds : [],
+    deletedTransactionIds: Array.isArray(source.deletedTransactionIds) ? source.deletedTransactionIds : []
   };
 
   const syncedSpeedGroups = normalizedReport.timers.length > 0

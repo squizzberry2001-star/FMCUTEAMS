@@ -231,74 +231,99 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     (remoteCrew) => remoteCrew.createdSource === 'audience' && !crews.some((crew) => sameCrew(crew, remoteCrew)) && !deletedSet.has(remoteCrew.id)
   );
 
-  const speedGroups = local.speedGroups.map((group) => {
-    const remoteGroup = remote.speedGroups.find((item) => item.id === group.id);
-    if (!remoteGroup) return group;
-    const mergedTrx = group.transactions.map((trx) => {
-      const remoteTrx = remoteGroup.transactions.find((item) => item.id === trx.id);
-      if (!remoteTrx) return trx;
+  const deletedGroupSet = new Set([
+    ...(local.deletedSpeedGroupIds ?? []),
+    ...(remote.deletedSpeedGroupIds ?? []),
+  ]);
+  const deletedTrxSet = new Set([
+    ...(local.deletedTransactionIds ?? []),
+    ...(remote.deletedTransactionIds ?? []),
+  ]);
 
-      const localActual = String(trx.actualTime ?? '').trim();
-      const remoteActual = String(remoteTrx.actualTime ?? '').trim();
-      let resolvedActual = '';
-      if (localActual) {
-        resolvedActual = localActual;
-      } else if (remoteActual) {
-        if (trx.actualTimeClearedAt && (!remoteTrx.capturedAt || trx.actualTimeClearedAt > remoteTrx.capturedAt)) {
-          resolvedActual = '';
-        } else {
-          resolvedActual = remoteActual;
-        }
+  const speedGroups = local.speedGroups
+    .filter((group) => !deletedGroupSet.has(group.id))
+    .map((group) => {
+      const remoteGroup = remote.speedGroups.find((item) => item.id === group.id);
+      if (!remoteGroup) {
+        return {
+          ...group,
+          transactions: group.transactions.filter((trx) => !deletedTrxSet.has(trx.id)),
+        };
       }
+      const mergedTrx = group.transactions
+        .filter((trx) => !deletedTrxSet.has(trx.id))
+        .map((trx) => {
+          const remoteTrx = remoteGroup.transactions.find((item) => item.id === trx.id);
+          if (!remoteTrx) return trx;
 
-      const localKetClean = cleanKeterangan(trx.keterangan);
-      const remoteKetClean = cleanKeterangan(remoteTrx.keterangan);
-      let resolvedKet = trx.keterangan ?? '';
-      if (!localKetClean && remoteKetClean) {
-        resolvedKet = remoteTrx.keterangan;
-      } else if (
-        localKetClean &&
-        remoteKetClean &&
-        remoteTrx.noteUpdatedAt &&
-        (!trx.noteUpdatedAt || remoteTrx.noteUpdatedAt > trx.noteUpdatedAt)
-      ) {
-        resolvedKet = remoteTrx.keterangan;
-      }
+          const localActual = String(trx.actualTime ?? '').trim();
+          const remoteActual = String(remoteTrx.actualTime ?? '').trim();
+          let resolvedActual = '';
+          if (localActual) {
+            resolvedActual = localActual;
+          } else if (remoteActual) {
+            if (trx.actualTimeClearedAt && (!remoteTrx.capturedAt || trx.actualTimeClearedAt > remoteTrx.capturedAt)) {
+              resolvedActual = '';
+            } else {
+              resolvedActual = remoteActual;
+            }
+          }
 
-      const localGap = String(trx.gapFinding ?? '').trim();
-      const localCorr = String(trx.correction ?? '').trim();
-      const latestNoteAt = [trx.noteUpdatedAt, remoteTrx.noteUpdatedAt].filter(Boolean).sort().pop();
+          const localKetClean = cleanKeterangan(trx.keterangan);
+          const remoteKetClean = cleanKeterangan(remoteTrx.keterangan);
+          let resolvedKet = trx.keterangan ?? '';
+          if (!localKetClean && remoteKetClean) {
+            resolvedKet = remoteTrx.keterangan;
+          } else if (
+            localKetClean &&
+            remoteKetClean &&
+            remoteTrx.noteUpdatedAt &&
+            (!trx.noteUpdatedAt || remoteTrx.noteUpdatedAt > trx.noteUpdatedAt)
+          ) {
+            resolvedKet = remoteTrx.keterangan;
+          }
+
+          const localGap = String(trx.gapFinding ?? '').trim();
+          const localCorr = String(trx.correction ?? '').trim();
+          const latestNoteAt = [trx.noteUpdatedAt, remoteTrx.noteUpdatedAt].filter(Boolean).sort().pop();
+
+          return {
+            ...trx,
+            actualTime: resolvedActual,
+            keterangan: resolvedKet,
+            gapFinding: localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? ''),
+            correction: localCorr ? trx.correction : (remoteTrx.correction ?? ''),
+            capturedAt: resolvedActual ? (trx.capturedAt || remoteTrx.capturedAt) : undefined,
+            capturedByDeviceId: trx.capturedByDeviceId || remoteTrx.capturedByDeviceId,
+            lockedByDeviceId: trx.lockedByDeviceId || remoteTrx.lockedByDeviceId,
+            lockedAt: trx.lockedAt || remoteTrx.lockedAt,
+            noteUpdatedAt: latestNoteAt,
+            customerName: trx.customerName || remoteTrx.customerName || '',
+            cashierCrewId: trx.cashierCrewId || remoteTrx.cashierCrewId || '',
+            cashierCrewName: trx.cashierCrewName || remoteTrx.cashierCrewName || '',
+            actualTimeClearedAt: resolvedActual ? undefined : (trx.actualTimeClearedAt || remoteTrx.actualTimeClearedAt),
+          };
+        });
+
+      const localTrxIds = new Set(group.transactions.map((t) => t.id));
+      const missingRemoteTrx = remoteGroup.transactions.filter(
+        (t) => !localTrxIds.has(t.id) && !deletedTrxSet.has(t.id)
+      );
 
       return {
-        ...trx,
-        actualTime: resolvedActual,
-        keterangan: resolvedKet,
-        gapFinding: localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? ''),
-        correction: localCorr ? trx.correction : (remoteTrx.correction ?? ''),
-        capturedAt: resolvedActual ? (trx.capturedAt || remoteTrx.capturedAt) : undefined,
-        capturedByDeviceId: trx.capturedByDeviceId || remoteTrx.capturedByDeviceId,
-        lockedByDeviceId: trx.lockedByDeviceId || remoteTrx.lockedByDeviceId,
-        lockedAt: trx.lockedAt || remoteTrx.lockedAt,
-        noteUpdatedAt: latestNoteAt,
-        customerName: trx.customerName || remoteTrx.customerName || '',
-        cashierCrewId: trx.cashierCrewId || remoteTrx.cashierCrewId || '',
-        cashierCrewName: trx.cashierCrewName || remoteTrx.cashierCrewName || '',
-        actualTimeClearedAt: resolvedActual ? undefined : (trx.actualTimeClearedAt || remoteTrx.actualTimeClearedAt),
+        ...group,
+        transactions: [...mergedTrx, ...missingRemoteTrx]
       };
     });
 
-    const localTrxIds = new Set(group.transactions.map((t) => t.id));
-    const missingRemoteTrx = remoteGroup.transactions.filter((t) => !localTrxIds.has(t.id));
-
-    return {
-      ...group,
-      transactions: [...mergedTrx, ...missingRemoteTrx]
-    };
-  });
-
   const localGroupIds = new Set(speedGroups.map((g) => g.id));
-  const missingRemoteGroups = remote.speedGroups.filter((g) => !localGroupIds.has(g.id));
-  const mergedSpeedGroups = [...speedGroups, ...missingRemoteGroups].sort((a, b) => a.title.localeCompare(b.title));
+  const missingRemoteGroups = remote.speedGroups
+    .filter((g) => !localGroupIds.has(g.id) && !deletedGroupSet.has(g.id))
+    .map((g) => ({
+      ...g,
+      transactions: g.transactions.filter((trx) => !deletedTrxSet.has(trx.id)),
+    }));
+  const mergedSpeedGroups = [...speedGroups, ...missingRemoteGroups];
 
   // Track transactions explicitly cleared by facilitator so deleted timers are not resurrected
   const clearedTrxMap = new Map<string, string>();
@@ -317,6 +342,8 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     ...remoteTimers.filter((timer) => !timerIds.has(timer.id))
   ]
     .filter((timer) => {
+      if (timer.groupId && deletedGroupSet.has(timer.groupId)) return false;
+      if (timer.transactionId && deletedTrxSet.has(timer.transactionId)) return false;
       if (!timer.transactionId) return true;
       const clearedAt = clearedTrxMap.get(timer.transactionId);
       if (!clearedAt) return true;
@@ -345,6 +372,8 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     leftoverProducts: leftoverMerged,
     leftoverInputEnabled: local.leftoverInputEnabled ?? remote.leftoverInputEnabled,
     deletedLeftoverIds: Array.from(deletedLeftoverSet),
+    deletedSpeedGroupIds: Array.from(deletedGroupSet),
+    deletedTransactionIds: Array.from(deletedTrxSet),
     timerSessionActive: local.timerSessionActive ?? remote.timerSessionActive,
     updatedAt: maxIsoTimestamp(local.updatedAt, remote.updatedAt)
   });

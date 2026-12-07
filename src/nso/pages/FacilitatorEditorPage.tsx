@@ -1068,6 +1068,8 @@ export default function FacilitatorEditor() {
         ...r,
         activeSpeedGroupId: hasActiveGroup ? r.activeSpeedGroupId : '',
         timerSessionActive: speedGroups.some((item) => item.timerEnabled),
+        timers: (r.timers ?? []).filter((t) => t.groupId !== group.id),
+        deletedSpeedGroupIds: Array.from(new Set([...(r.deletedSpeedGroupIds ?? []), group.id])),
         speedGroups
       };
     });
@@ -1522,7 +1524,10 @@ export default function FacilitatorEditor() {
                       className="group-tab-delete"
                       title={`Hapus ${group.title}`}
                       aria-label={`Hapus ${group.title}`}
-                      onClick={() => deleteSpeedGroup(group)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteSpeedGroup(group);
+                      }}
                     >
                       <IconGlyph icon="delete" />
                     </button>

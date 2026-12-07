@@ -190,7 +190,13 @@ export default function ProductAdminPage() {
     }
     if (!confirm('Hapus transaksi ini?')) return;
     const nextTransactions = group.transactions.filter((trx) => trx.id !== trxId);
-    updateGroup(group.id, { transactions: nextTransactions });
+    patch((r) => ({
+      ...r,
+      deletedTransactionIds: Array.from(new Set([...(r.deletedTransactionIds ?? []), trxId])),
+      speedGroups: r.speedGroups.map((g) =>
+        g.id === group.id ? { ...g, transactions: g.transactions.filter((trx) => trx.id !== trxId) } : g
+      ),
+    }));
     setSelectedTransactionId(nextTransactions[0]?.id ?? '');
   }
 
