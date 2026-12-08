@@ -286,6 +286,11 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
           const localGap = String(trx.gapFinding ?? '').trim();
           const localCorr = String(trx.correction ?? '').trim();
           const latestNoteAt = [trx.noteUpdatedAt, remoteTrx.noteUpdatedAt].filter(Boolean).sort().pop();
+          const clearedByFacilitator = Boolean(
+            !resolvedActual &&
+              trx.actualTimeClearedAt &&
+              (!remoteTrx.lockedAt || trx.actualTimeClearedAt > remoteTrx.lockedAt)
+          );
 
           return {
             ...trx,
@@ -294,9 +299,9 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
             gapFinding: localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? ''),
             correction: localCorr ? trx.correction : (remoteTrx.correction ?? ''),
             capturedAt: resolvedActual ? (trx.capturedAt || remoteTrx.capturedAt) : undefined,
-            capturedByDeviceId: trx.capturedByDeviceId || remoteTrx.capturedByDeviceId,
-            lockedByDeviceId: trx.lockedByDeviceId || remoteTrx.lockedByDeviceId,
-            lockedAt: trx.lockedAt || remoteTrx.lockedAt,
+            capturedByDeviceId: clearedByFacilitator ? undefined : (trx.capturedByDeviceId || remoteTrx.capturedByDeviceId),
+            lockedByDeviceId: clearedByFacilitator ? undefined : (trx.lockedByDeviceId || remoteTrx.lockedByDeviceId),
+            lockedAt: clearedByFacilitator ? undefined : (trx.lockedAt || remoteTrx.lockedAt),
             noteUpdatedAt: latestNoteAt,
             customerName: trx.customerName || remoteTrx.customerName || '',
             cashierCrewId: trx.cashierCrewId || remoteTrx.cashierCrewId || '',
@@ -461,33 +466,65 @@ async function writeRemoteReport(id: string, report: ReportData) {
   await setDoc(storeDocRef(id), buildStoreEnvelope(cleanedForFirestore), { merge: true });
 }
 
+function isTransientFirestoreError(err: unknown): boolean {
+  const code = String((err as any)?.code ?? '').toLowerCase();
+  const msg = String((err as any)?.message ?? err ?? '').toLowerCase();
+  return (
+    code.includes('aborted') ||
+    code.includes('failed-precondition') ||
+    code.includes('unavailable') ||
+    code.includes('deadline-exceeded') ||
+    code.includes('resource-exhausted') ||
+    msg.includes('aborted') ||
+    msg.includes('failed-precondition') ||
+    msg.includes('unavailable') ||
+    msg.includes('network') ||
+    msg.includes('fetch') ||
+    msg.includes('timeout')
+  );
+}
+
 async function mutateStoreReportTransactionally(
   storeId: string,
   mutator: (current: ReportData) => ReportData
 ): Promise<ReportData> {
   if (!firebaseDb) throw new Error('Firebase Firestore belum dikonfigurasi.');
   const refDoc = storeDocRef(storeId);
-  return await runTransaction(firebaseDb, async (tx) => {
-    const snap = await tx.get(refDoc);
-    if (!snap.exists()) {
-      throw new Error('Store tidak ditemukan.');
+  const backoffMs = [250, 600, 1200];
+
+  for (let attempt = 0; attempt <= backoffMs.length; attempt++) {
+    try {
+      return await runTransaction(firebaseDb, async (tx) => {
+        const snap = await tx.get(refDoc);
+        if (!snap.exists()) {
+          throw new Error('Store tidak ditemukan.');
+        }
+        const row = docToRow(snap.id, snap.data());
+        const current = row ? rowToReport(row) : null;
+        if (!current) {
+          throw new Error('Data store tidak valid.');
+        }
+        const mutated = mutator(current);
+        const synced = normalizeReport({
+          ...mutated,
+          id: storeId,
+          accessCode: normalizedPin(mutated.accessCode),
+          updatedAt: nowIso(),
+        });
+        const cleaned = stripBase64Photos(synced);
+        tx.set(refDoc, buildStoreEnvelope(cleaned), { merge: true });
+        return synced;
+      });
+    } catch (err) {
+      if (attempt < backoffMs.length && isTransientFirestoreError(err)) {
+        const delay = backoffMs[attempt] + Math.floor(Math.random() * 150);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      throw err;
     }
-    const row = docToRow(snap.id, snap.data());
-    const current = row ? rowToReport(row) : null;
-    if (!current) {
-      throw new Error('Data store tidak valid.');
-    }
-    const mutated = mutator(current);
-    const synced = normalizeReport({
-      ...mutated,
-      id: storeId,
-      accessCode: normalizedPin(mutated.accessCode),
-      updatedAt: nowIso(),
-    });
-    const cleaned = stripBase64Photos(synced);
-    tx.set(refDoc, buildStoreEnvelope(cleaned), { merge: true });
-    return synced;
-  });
+  }
+  throw new Error('Gagal memperbarui transaksi Firestore.');
 }
 
 async function mutateByTokenTransactionally(
@@ -977,11 +1014,25 @@ export function subscribeReport(id: string, callback: (data: ReportData) => void
   );
 }
 
-export function subscribeReportByToken(token: string, callback: () => void): Unsubscribe {
+export function subscribeReportByToken(
+  token: string,
+  callback: (report?: ReportData) => void
+): Unsubscribe {
   if (!firebaseDb || !token) return () => undefined;
   return onSnapshot(
     query(storesCollectionRef(), where('audienceToken', '==', token), limit(1)),
-    (snapshot) => { if (snapshotHasDocs(snapshot)) callback(); },
+    (snapshot) => {
+      if (!snapshotHasDocs(snapshot)) return;
+      const first = snapshot.docs[0];
+      const row = docToRow(first.id, first.data());
+      const report = row ? rowToReport(row) : null;
+      if (row && report) {
+        tokenToStoreIdCache.set(token, row.id);
+        callback(report);
+      } else {
+        callback();
+      }
+    },
     () => { /* keep UI on local fallback when cloud listener fails */ }
   );
 }

@@ -49,13 +49,87 @@ function serializeRatings(ratings: ServiceRatings, extraOption: string) {
   return rows.join('\n');
 }
 
-function getDeviceId() {
+let memoryDeviceId = '';
+
+function safeStorageGet(key: string): string {
   if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+
+function safeStorageRemove(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+interface PersistedTimerState {
+  transactionId: string;
+  startedAtMs: number | null;
+  pausedElapsedMs: number;
+  running: boolean;
+}
+
+function timerStateStorageKey(token: string, groupId: string) {
+  return `regional-bestie-timer-state:${token}:${groupId}`;
+}
+
+function readPersistedTimerState(token: string, groupId: string): PersistedTimerState | null {
+  const raw = safeStorageGet(timerStateStorageKey(token, groupId));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.transactionId) return null;
+    return {
+      transactionId: String(parsed.transactionId),
+      startedAtMs: typeof parsed.startedAtMs === 'number' ? parsed.startedAtMs : null,
+      pausedElapsedMs: typeof parsed.pausedElapsedMs === 'number' ? Math.max(0, parsed.pausedElapsedMs) : 0,
+      running: Boolean(parsed.running),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedTimerState(token: string, groupId: string, state: PersistedTimerState | null): void {
+  const key = timerStateStorageKey(token, groupId);
+  if (!state) {
+    safeStorageRemove(key);
+    return;
+  }
+  safeStorageSet(key, JSON.stringify(state));
+}
+
+function getDeviceId() {
+  if (memoryDeviceId) return memoryDeviceId;
+  if (typeof window === 'undefined') {
+    memoryDeviceId = uid('device');
+    return memoryDeviceId;
+  }
   const key = 'regional-bestie-timer-device-id';
-  const existing = localStorage.getItem(key);
-  if (existing) return existing;
+  const existing = safeStorageGet(key);
+  if (existing) {
+    memoryDeviceId = existing;
+    return existing;
+  }
   const next = uid('device');
-  localStorage.setItem(key, next);
+  memoryDeviceId = next;
+  safeStorageSet(key, next);
   return next;
 }
 
@@ -99,32 +173,56 @@ export default function CustomerTimerPage() {
   const confirmStopDeadlineRef = useRef<number | null>(null);
   const saveCurrentTimerRef = useRef<() => Promise<void>>(async () => {});
 
-  async function load(fromRealtime = false) {
-    let loaded: ReportData | null = null;
-    try { loaded = await getPublicStoreByToken(token); } catch { /* fallback */ }
-    loaded = loaded ?? findReportByToken(token);
+  function ensureDeviceId() {
+    if (!deviceIdRef.current) {
+      deviceIdRef.current = getDeviceId();
+    }
+    return deviceIdRef.current;
+  }
+
+  function applyLoadedReport(loaded: ReportData | null, fromRealtime = false) {
     const synced = loaded ? syncCrewDependentRows(loaded) : null;
     setReport(synced);
     const enabledGroups = synced?.speedGroups.filter((group) => group.timerEnabled) ?? [];
     const active = (queryGroupId ? enabledGroups.find((group) => group.id === queryGroupId) : null) ?? enabledGroups[0] ?? null;
     if (!synced) setMessage('Link timer tidak valid atau database Firebase belum aktif.');
     else if (!active) setMessage('Simulasi belum dimulai oleh Fasilitator.');
-    else setMessage(fromRealtime ? 'Data timer terupdate realtime.' : 'Timer customer siap.');
+    else if (!fromRealtime || (!running && !confirmStop)) {
+      setMessage(fromRealtime ? 'Data timer terupdate realtime.' : 'Timer customer siap.');
+    }
+  }
+
+  async function load(fromRealtime = false) {
+    let loaded: ReportData | null = null;
+    try { loaded = await getPublicStoreByToken(token); } catch { /* fallback */ }
+    loaded = loaded ?? findReportByToken(token);
+    applyLoadedReport(loaded, fromRealtime);
   }
 
   useEffect(() => {
     deviceIdRef.current = getDeviceId();
     load();
-    const unsubscribe = subscribeReportByToken(token, () => load(true));
+    const unsubscribe = subscribeReportByToken(token, (liveReport) => {
+      if (liveReport) applyLoadedReport(liveReport, true);
+      else void load(true);
+    });
     return unsubscribe;
   }, [token, queryGroupId]);
 
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => {
-      if (startRef.current != null) setElapsed(Date.now() - startRef.current);
-    }, 90);
-    return () => window.clearInterval(timer);
+    const syncElapsed = () => {
+      if (startRef.current != null) setElapsed(Math.max(0, Date.now() - startRef.current));
+    };
+    syncElapsed();
+    const timer = window.setInterval(syncElapsed, 90);
+    document.addEventListener('visibilitychange', syncElapsed);
+    window.addEventListener('focus', syncElapsed);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncElapsed);
+      window.removeEventListener('focus', syncElapsed);
+    };
   }, [running]);
 
   const activeGroup = useMemo(() => {
@@ -161,11 +259,23 @@ export default function CustomerTimerPage() {
       startRef.current = null;
       return;
     }
+    const devId = ensureDeviceId();
     const lockKey = `regional-bestie-timer-lock:${token}:${activeGroup.id}`;
-    const locked = localStorage.getItem(lockKey) ?? '';
-    const transaction = activeGroup.transactions.find((trx) => trx.id === locked);
-    const usable = transaction && (!transaction.lockedByDeviceId || transaction.lockedByDeviceId === deviceIdRef.current) && !transaction.actualTime;
-    const nextLocked = usable ? locked : '';
+    const storedLock = safeStorageGet(lockKey);
+    const storedTrx = storedLock ? activeGroup.transactions.find((trx) => trx.id === storedLock) : undefined;
+    const storedUsable = Boolean(
+      storedTrx &&
+        (!storedTrx.lockedByDeviceId || storedTrx.lockedByDeviceId === devId) &&
+        !storedTrx.actualTime
+    );
+    const ownedInCloud = !storedUsable
+      ? activeGroup.transactions.find((trx) => trx.lockedByDeviceId === devId && !trx.actualTime)
+      : undefined;
+    const nextLocked = storedUsable ? storedLock : (ownedInCloud?.id ?? '');
+    if (nextLocked && nextLocked !== storedLock) {
+      safeStorageSet(lockKey, nextLocked);
+    }
+
     setLockedTransactionId(nextLocked);
     setSelectedTransactionId(nextLocked);
     lastSelectedRef.current = nextLocked;
@@ -173,10 +283,27 @@ export default function CustomerTimerPage() {
     setKeterangan(nextTransaction?.keterangan && nextTransaction.keterangan !== '-' ? nextTransaction.keterangan : '');
     setServiceRatings(makeEmptyRatings());
     setExtraOption('');
-    setElapsed(0);
-    startRef.current = null;
-    setRunning(false);
-    setConfirmStop(false);
+
+    const savedState = nextLocked ? readPersistedTimerState(token, activeGroup.id) : null;
+    if (savedState && savedState.transactionId === nextLocked && !nextTransaction?.actualTime) {
+      if (savedState.running && savedState.startedAtMs != null) {
+        startRef.current = savedState.startedAtMs;
+        setElapsed(Math.max(0, Date.now() - savedState.startedAtMs));
+        setRunning(true);
+        setConfirmStop(false);
+      } else {
+        startRef.current = null;
+        setElapsed(savedState.pausedElapsedMs);
+        setRunning(false);
+        setConfirmStop(false);
+      }
+    } else {
+      setElapsed(0);
+      startRef.current = null;
+      setRunning(false);
+      setConfirmStop(false);
+    }
+
     setCustomerReady(true);
     setCustomerName((current) => current || 'CUSTOMER');
   }, [activeGroup?.id, token]);
@@ -226,16 +353,17 @@ export default function CustomerTimerPage() {
     }
   }, [activeGroup?.id, running]);
 
+  const currentDevId = ensureDeviceId();
   const groupEnabled = Boolean(activeGroup?.timerEnabled || (lockedTransactionId && (running || confirmStop)));
   const transactionRecorded = Boolean(activeTransaction?.actualTime);
-  const ownedByOther = Boolean(activeTransaction?.lockedByDeviceId && activeTransaction.lockedByDeviceId !== deviceIdRef.current);
+  const ownedByOther = Boolean(activeTransaction?.lockedByDeviceId && activeTransaction.lockedByDeviceId !== currentDevId);
   const canStart = Boolean(customerReady && groupEnabled && activeTransaction && !transactionRecorded && !ownedByOther && !running && !confirmStop && lockedTransactionId);
   const canSendNote = Boolean(customerReady && groupEnabled && activeTransaction && !ownedByOther && lockedTransactionId);
 
   useEffect(() => {
     if (!confirmStop) return;
-    const deadline = confirmStopDeadlineRef.current ?? (Date.now() + 30_000);
-    confirmStopDeadlineRef.current = deadline;
+    const deadline = confirmStopDeadlineRef.current;
+    if (deadline === null) return;
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       setCountdown(remaining);
@@ -257,25 +385,26 @@ export default function CustomerTimerPage() {
   useEffect(() => {
     const note = serializeRatings(serviceRatings, extraOption);
     setKeterangan(note);
-    if (!canSendNote || !note.trim()) return;
+    if (!canSendNote || !note.trim() || busy || savingRef.current) return;
     if (noteDebounceRef.current !== null) {
       window.clearTimeout(noteDebounceRef.current);
     }
     const timer = window.setTimeout(() => {
       noteDebounceRef.current = null;
       void sendNote(note, true);
-    }, 550);
+    }, 1200);
     noteDebounceRef.current = timer;
     return () => {
       window.clearTimeout(timer);
       if (noteDebounceRef.current === timer) noteDebounceRef.current = null;
     };
-  }, [serviceRatings, extraOption, canSendNote]);
+  }, [serviceRatings, extraOption, canSendNote, busy]);
 
   // Customer profile step is intentionally skipped; timer starts directly from transaction selection.
 
   async function chooseTransaction(transactionId: string) {
     if (!activeGroup || running || busy) return false;
+    const devId = ensureDeviceId();
     if (lockedTransactionId && lockedTransactionId !== transactionId) {
       setMessage('Transaksi lain sudah terkunci di device ini.');
       return false;
@@ -283,17 +412,16 @@ export default function CustomerTimerPage() {
     const transaction = activeGroup.transactions.find((trx) => trx.id === transactionId);
     if (!transaction) return false;
     if (transaction.actualTime) { setMessage('Transaksi ini sudah terekam.'); return false; }
-    if (transaction.lockedByDeviceId && transaction.lockedByDeviceId !== deviceIdRef.current) { setMessage('Transaksi sudah dipilih customer lain.'); return false; }
+    if (transaction.lockedByDeviceId && transaction.lockedByDeviceId !== devId) { setMessage('Transaksi sudah dipilih customer lain.'); return false; }
     setBusy(true);
     try {
-      await claimAudienceTransaction(token, { groupId: activeGroup.id, transactionId, deviceId: deviceIdRef.current });
+      await claimAudienceTransaction(token, { groupId: activeGroup.id, transactionId, deviceId: devId });
       const lockKey = `regional-bestie-timer-lock:${token}:${activeGroup.id}`;
-      localStorage.setItem(lockKey, transactionId);
+      safeStorageSet(lockKey, transactionId);
       setLockedTransactionId(transactionId);
       setSelectedTransactionId(transactionId);
       setKeterangan(transaction.keterangan && transaction.keterangan !== '-' ? transaction.keterangan : '');
-      setMessage('Transaksi sudah dipilih di device ini. Opsi transaksi lain otomatis freeze.');
-      await load(true);
+      setMessage('Transaksi dipilih. Tekan PLAY di atas untuk mulai timer.');
       return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Gagal memilih transaksi.');
@@ -313,24 +441,41 @@ export default function CustomerTimerPage() {
     if (!canStart) {
       if (!customerReady) setMessage('Pilih nomor transaksi terlebih dahulu.');
       else if (!groupEnabled) setMessage('Timer belum diaktifkan fasilitator untuk kelompok ini.');
-      else if (!activeTransaction) setMessage('Pilih satu transaksi terlebih dahulu.');
+      else if (!lockedTransactionId || !activeTransaction) setMessage('Pilih nomor transaksi (1-4) terlebih dahulu sebelum tekan PLAY.');
       else if (ownedByOther) setMessage('Transaksi sudah dipilih customer lain.');
       else if (transactionRecorded) setMessage('Waktu transaksi ini sudah terekam dan tidak bisa diubah.');
       return;
     }
-    startRef.current = Date.now() - elapsed;
+    const startedAtMs = Date.now() - elapsed;
+    startRef.current = startedAtMs;
     setRunning(true);
+    if (activeGroup) {
+      savePersistedTimerState(token, activeGroup.id, {
+        transactionId: lockedTransactionId,
+        startedAtMs,
+        pausedElapsedMs: elapsed,
+        running: true,
+      });
+    }
     setMessage(elapsed ? 'Timer dilanjutkan.' : 'Timer berjalan. Tekan Stop setelah transaksi selesai.');
   }
 
   function pauseTimer() {
     if (!running || startRef.current === null) return;
-    const total = Date.now() - startRef.current;
+    const total = Math.max(0, Date.now() - startRef.current);
     startRef.current = null;
     setElapsed(total);
     setRunning(false);
     setConfirmStop(false);
     confirmStopDeadlineRef.current = null;
+    if (activeGroup && lockedTransactionId) {
+      savePersistedTimerState(token, activeGroup.id, {
+        transactionId: lockedTransactionId,
+        startedAtMs: null,
+        pausedElapsedMs: total,
+        running: false,
+      });
+    }
     setMessage('Timer dipause. Tekan tombol Play untuk lanjut.');
   }
 
@@ -338,41 +483,68 @@ export default function CustomerTimerPage() {
     if (!customerReady) return;
     const ok = confirm('Konfirmasi Fasilitator: mulai ulang timer dari 00:00?');
     if (!ok) return;
-    startRef.current = running ? Date.now() : null;
+    const nextStart = running ? Date.now() : null;
+    startRef.current = nextStart;
     setElapsed(0);
     setConfirmStop(false);
     confirmStopDeadlineRef.current = null;
+    if (activeGroup && lockedTransactionId) {
+      savePersistedTimerState(token, activeGroup.id, {
+        transactionId: lockedTransactionId,
+        startedAtMs: nextStart,
+        pausedElapsedMs: 0,
+        running,
+      });
+    }
     setMessage(running ? 'Timer dimulai ulang dari 00:00.' : 'Timer sudah di-reset ke 00:00.');
   }
 
   function requestStop() {
     if (!running || confirmStop) return;
-    const total = Date.now() - (startRef.current ?? 0);
+    const total = Math.max(0, Date.now() - (startRef.current ?? Date.now()));
     startRef.current = null;
     setElapsed(total);
     setRunning(false);
     confirmStopDeadlineRef.current = Date.now() + 30_000;
+    setCountdown(30);
     setConfirmStop(true);
+    if (activeGroup && lockedTransactionId) {
+      savePersistedTimerState(token, activeGroup.id, {
+        transactionId: lockedTransactionId,
+        startedAtMs: null,
+        pausedElapsedMs: total,
+        running: false,
+      });
+    }
     setMessage('Konfirmasi stop. Timer dijeda. Jika tidak dibatalkan, waktu tersimpan otomatis dalam 30 detik.');
   }
 
   function cancelStop() {
-    startRef.current = Date.now() - elapsed;
+    const startedAtMs = Date.now() - elapsed;
+    startRef.current = startedAtMs;
     setRunning(true);
     setConfirmStop(false);
     confirmStopDeadlineRef.current = null;
     setCountdown(30);
+    if (activeGroup && lockedTransactionId) {
+      savePersistedTimerState(token, activeGroup.id, {
+        transactionId: lockedTransactionId,
+        startedAtMs,
+        pausedElapsedMs: elapsed,
+        running: true,
+      });
+    }
     setMessage('Timer dilanjutkan.');
   }
 
   async function sendNote(note = keterangan, silent = false) {
-    if (savingRef.current) return;
+    if (savingRef.current || busy) return;
     if (!report || !activeGroup || !activeTransaction || !canSendNote) return;
+    const devId = ensureDeviceId();
     setNoteSaving(true);
     try {
-      await submitAudienceTransactionNote(token, { groupId: activeGroup.id, transactionId: activeTransaction.id, deviceId: deviceIdRef.current, keterangan: note });
+      await submitAudienceTransactionNote(token, { groupId: activeGroup.id, transactionId: activeTransaction.id, deviceId: devId, keterangan: note });
       if (!silent) setMessage('Penilaian pelayanan tersimpan.');
-      await load(true);
     } catch (error) {
       if (!silent) setMessage(error instanceof Error ? error.message : 'Gagal menyimpan penilaian.');
     } finally {
@@ -382,18 +554,20 @@ export default function CustomerTimerPage() {
 
   async function saveCurrentTimer() {
     if (savingRef.current || !report || !activeGroup || !activeTransaction) return;
-    if (startRef.current === null && elapsed === 0) return;
+    if (startRef.current === null && elapsed === 0 && !confirmStop) return;
+    const devId = ensureDeviceId();
     if (noteDebounceRef.current !== null) {
       window.clearTimeout(noteDebounceRef.current);
       noteDebounceRef.current = null;
     }
     confirmStopDeadlineRef.current = null;
     savingRef.current = true;
-    const total = startRef.current !== null ? Date.now() - startRef.current : elapsed;
+    const total = startRef.current !== null ? Math.max(0, Date.now() - startRef.current) : elapsed;
     startRef.current = null;
     setRunning(false);
     setConfirmStop(false);
     setElapsed(total);
+    setMessage('Menyimpan waktu ke fasilitator...');
     const currentCustomerName = customerName.trim().toUpperCase() || `CUSTOMER ${activeGroup.transactions.findIndex((trx) => trx.id === activeTransaction.id) + 1}`;
     const note = serializeRatings(serviceRatings, extraOption).trim() || keterangan.trim();
     const record: TimerRecord = {
@@ -411,19 +585,23 @@ export default function CustomerTimerPage() {
       transactionLabel: activeTransaction.label,
       customerName: currentCustomerName,
       keterangan: note,
-      deviceId: deviceIdRef.current,
+      deviceId: devId,
       cashierCrewId: selectedCashierCrewId,
       cashierCrewName: selectedCashierCrew?.name ?? ''
     };
 
     try {
       await submitAudienceTimer(token, record);
+      savePersistedTimerState(token, activeGroup.id, null);
       setMessage(`Waktu tersimpan: ${record.elapsedText}. Transaksi ini terkunci dan tidak bisa direkam ulang.`);
       await load(true);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Gagal menyimpan timer.');
-      startRef.current = Date.now() - total;
-      setRunning(true);
+      setMessage(
+        `${error instanceof Error ? error.message : 'Gagal menyimpan timer.'} Tap "Ya, Simpan" untuk coba kirim ulang.`
+      );
+      confirmStopDeadlineRef.current = null;
+      setConfirmStop(true);
+      setCountdown(0);
     } finally {
       savingRef.current = false;
     }
@@ -478,7 +656,7 @@ export default function CustomerTimerPage() {
           <div className="transaction-toggle locked-toggle compact-trx-toggle timer-trx-toggle customer-trx-grid">
             {activeGroup.transactions.map((transaction, index) => {
               const isSelected = transaction.id === selectedTransactionId;
-              const lockedByOther = Boolean(transaction.lockedByDeviceId && transaction.lockedByDeviceId !== deviceIdRef.current);
+              const lockedByOther = Boolean(transaction.lockedByDeviceId && transaction.lockedByDeviceId !== currentDevId);
               const isRecorded = Boolean(transaction.actualTime);
               const isFrozen = Boolean(lockedTransactionId && transaction.id !== lockedTransactionId);
               return (

@@ -1086,9 +1086,17 @@ export default function FacilitatorEditor() {
       ...r,
       speedGroups: r.speedGroups.map((group) => {
         if (group.id !== groupId) return group;
+        const nextNum =
+          Math.max(
+            0,
+            ...group.transactions.map((t, i) => {
+              const n = Number(t.label);
+              return Number.isFinite(n) && n > 0 ? n : i + 1;
+            })
+          ) + 1;
         return {
           ...group,
-          transactions: [...group.transactions, makeTransaction(group.transactions.length + 1, undefined, r.productMaster)]
+          transactions: [...group.transactions, makeTransaction(nextNum, undefined, r.productMaster)]
         };
       })
     }));
@@ -1127,6 +1135,9 @@ export default function FacilitatorEditor() {
                 ...nextTransaction,
                 actualTime: '',
                 capturedAt: undefined,
+                capturedByDeviceId: undefined,
+                lockedByDeviceId: undefined,
+                lockedAt: undefined,
                 actualTimeClearedAt: clearedNow,
               };
             }

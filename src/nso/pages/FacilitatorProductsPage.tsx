@@ -201,7 +201,15 @@ export default function ProductAdminPage() {
   }
 
   function addTransaction(group: SpeedAccuracyGroup) {
-    const nextTransactions = [...group.transactions, makeTransaction(group.transactions.length + 1, undefined, report?.productMaster)];
+    const nextNum =
+      Math.max(
+        0,
+        ...group.transactions.map((t, i) => {
+          const n = Number(t.label);
+          return Number.isFinite(n) && n > 0 ? n : i + 1;
+        })
+      ) + 1;
+    const nextTransactions = [...group.transactions, makeTransaction(nextNum, undefined, report?.productMaster)];
     updateGroup(group.id, { transactions: nextTransactions });
     setSelectedTransactionId(nextTransactions[nextTransactions.length - 1].id);
   }

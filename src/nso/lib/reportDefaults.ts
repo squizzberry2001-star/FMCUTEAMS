@@ -384,7 +384,9 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
           if (String(trx.actualTime ?? '').trim()) return trx;
           const matchedTimer = normalizedReport.timers.find((timer) => {
             if (!timer || !String(timer.elapsedText ?? '').trim()) return false;
-            if (timer.transactionId && timer.transactionId === trx.id) return true;
+            if (timer.transactionId) {
+              return timer.transactionId === trx.id;
+            }
             return (
               Boolean(timer.groupId) &&
               timer.groupId === group.id &&
