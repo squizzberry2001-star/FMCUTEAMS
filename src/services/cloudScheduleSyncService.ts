@@ -250,6 +250,148 @@ export interface PendingSchedulesQueueEntry {
 export interface PushSchedulesOptions {
   clearDeletedTombstones?: boolean;
   replaceAll?: boolean;
+  alreadyMergedWithCloud?: boolean;
+}
+
+/**
+ * Normalize any schedule date string into strict YYYY-MM-DD (tanggal, bulan, tahun)
+ */
+export function normalizeScheduleDateYmd(dateStr?: string | null): string {
+  const raw = String(dateStr || '').trim();
+  if (!raw) return '';
+  const isoMatch = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+  const dmyMatch = raw.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmyMatch) {
+    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+  }
+  return raw.slice(0, 10);
+}
+
+function normalizePicMergeKey(pic?: string | null): string {
+  return String(pic || '')
+    .toLowerCase()
+    .replace(/\([^)]+\)\s*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function agendaItemIdentityKey(agenda: ScheduleAgenda): string {
+  const code = String(agenda.storeCode || '').trim().toUpperCase();
+  if (code && !['STORE', 'NSO', 'OFF', 'CUTI', 'AGENDA'].includes(code)) {
+    return `code:${code}`;
+  }
+  const store = String(agenda.storeName || '').trim().toLowerCase();
+  if (store) return `store:${store}`;
+  return `title:${String(agenda.title || '').trim().toLowerCase()}`;
+}
+
+/**
+ * Safe Auto-Merge by exact Tanggal, Bulan & Tahun (YYYY-MM-DD) + PIC:
+ * - Preserves 100% of existing agendas on all other dates, months, and years.
+ * - On dates included in `incomingAgendas`, only updates the PICs present in `incomingAgendas`
+ *   (other PICs on the same date stay untouched, preventing partial/batch uploads from wiping teammates).
+ * - Preserves live check-in / completion / kendala fields on matching (date, pic, store/title) entries.
+ */
+export function mergeSchedulesByDateAndPic(
+  existingAgendas: ScheduleAgenda[],
+  incomingAgendas: ScheduleAgenda[]
+): ScheduleAgenda[] {
+  const normalizedIncoming = (incomingAgendas || [])
+    .filter((a) => a && a.id)
+    .map((a) => {
+      const ymd = normalizeScheduleDateYmd(a.date);
+      const endYmd = normalizeScheduleDateYmd(a.endDate || a.date) || ymd;
+      return {
+        ...a,
+        date: ymd || a.date,
+        endDate: endYmd || a.endDate || a.date,
+      };
+    });
+
+  const normalizedExisting = (existingAgendas || [])
+    .filter((a) => a && a.id)
+    .map((a) => {
+      const ymd = normalizeScheduleDateYmd(a.date);
+      const endYmd = normalizeScheduleDateYmd(a.endDate || a.date) || ymd;
+      return {
+        ...a,
+        date: ymd || a.date,
+        endDate: endYmd || a.endDate || a.date,
+      };
+    });
+
+  // Track exact (YYYY-MM-DD | pic) pairs covered by incoming upload
+  const incomingDatePicKeys = new Set<string>();
+  for (const a of normalizedIncoming) {
+    const ymd = normalizeScheduleDateYmd(a.date);
+    const picKey = normalizePicMergeKey(a.pic);
+    if (ymd && picKey) {
+      incomingDatePicKeys.add(`${ymd}|${picKey}`);
+    }
+  }
+
+  // Index existing records by (date|pic|identity) and by id so live attendance/completion is never lost on re-upload
+  const existingById = new Map<string, ScheduleAgenda>();
+  const existingBySlot = new Map<string, ScheduleAgenda>();
+  for (const a of normalizedExisting) {
+    existingById.set(String(a.id), a);
+    const slotKey = `${normalizeScheduleDateYmd(a.date)}|${normalizePicMergeKey(a.pic)}|${agendaItemIdentityKey(a)}`;
+    if (!existingBySlot.has(slotKey)) {
+      existingBySlot.set(slotKey, a);
+    }
+  }
+
+  const carryLiveFields = (incoming: ScheduleAgenda): ScheduleAgenda => {
+    const prev =
+      existingById.get(String(incoming.id)) ||
+      existingBySlot.get(
+        `${normalizeScheduleDateYmd(incoming.date)}|${normalizePicMergeKey(incoming.pic)}|${agendaItemIdentityKey(incoming)}`
+      );
+    if (!prev) return incoming;
+
+    return {
+      ...incoming,
+      completed: Boolean(incoming.completed || prev.completed),
+      actualIn: incoming.actualIn || prev.actualIn,
+      actualOut: incoming.actualOut || prev.actualOut,
+      actualInIso: incoming.actualInIso || prev.actualInIso,
+      actualOutIso: incoming.actualOutIso || prev.actualOutIso,
+      silentAudit: incoming.silentAudit || prev.silentAudit,
+      kendala: incoming.kendala || prev.kendala,
+      kendalaCategory: incoming.kendalaCategory || prev.kendalaCategory,
+      kendalaReportedAt: incoming.kendalaReportedAt || prev.kendalaReportedAt,
+      kendalaReportedBy: incoming.kendalaReportedBy || prev.kendalaReportedBy,
+    };
+  };
+
+  // Keep ALL existing records whose (YYYY-MM-DD, PIC) is NOT being updated by incoming
+  const keptExisting = normalizedExisting.filter((a) => {
+    const ymd = normalizeScheduleDateYmd(a.date);
+    const picKey = normalizePicMergeKey(a.pic);
+    if (!ymd || !picKey) return true;
+    return !incomingDatePicKeys.has(`${ymd}|${picKey}`);
+  });
+
+  // Combine with incoming (deduplicated by id, incoming wins)
+  const mergedById = new Map<string, ScheduleAgenda>();
+  for (const a of keptExisting) {
+    mergedById.set(String(a.id), a);
+  }
+  for (const a of normalizedIncoming) {
+    const enrichedIncoming = carryLiveFields(a);
+    mergedById.set(String(enrichedIncoming.id), enrichedIncoming);
+  }
+
+  return Array.from(mergedById.values()).sort((a, b) => {
+    const dCmp = normalizeScheduleDateYmd(a.date).localeCompare(normalizeScheduleDateYmd(b.date));
+    if (dCmp !== 0) return dCmp;
+    const tCmp = String(a.time || '').localeCompare(String(b.time || ''));
+    if (tCmp !== 0) return tCmp;
+    return String(a.pic || '').localeCompare(String(b.pic || ''));
+  });
 }
 
 // ============================================================================
@@ -1152,11 +1294,28 @@ export async function pushAllSchedulesToCloud(
   isBulkWriteInFlight = true;
   markScheduleWriteProtection(60_000);
 
+  // Anti-wipe guard: unless caller explicitly pre-merged with cloud (or replaceAll),
+  // fetch existing cloud schedules first so a stale/empty tab can NEVER overwrite historical dates.
+  let finalAgendas = agendas;
+  if (!options.replaceAll && !options.alreadyMergedWithCloud) {
+    try {
+      const existingCloud = await Promise.race([
+        fetchSchedulesFromCloud(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8_000)),
+      ]);
+      if (Array.isArray(existingCloud) && existingCloud.length > 0) {
+        finalAgendas = mergeSchedulesByDateAndPic(existingCloud, agendas);
+      }
+    } catch {
+      // keep caller agendas if cloud fetch unavailable
+    }
+  }
+
   // Persist locally to durable IndexedDB + offline queue immediately in case tab closes or network fails mid-upload
-  saveAgendasToIdb(agendas, 'import');
+  saveAgendasToIdb(finalAgendas, 'import');
   if (users && users.length > 0) saveUsersToIdb(users);
   savePendingSchedulesQueue({
-    agendas,
+    agendas: finalAgendas,
     users,
     savedAtMs: Date.now(),
     d1Pending: true,
@@ -1165,7 +1324,7 @@ export async function pushAllSchedulesToCloud(
 
   try {
     const clearTombstones = options.clearDeletedTombstones !== false;
-    const importedIds = new Set(agendas.map((a) => String(a.id)));
+    const importedIds = new Set(finalAgendas.map((a) => String(a.id)));
 
     if (clearTombstones) {
       if (options.replaceAll) {
@@ -1175,7 +1334,7 @@ export async function pushAllSchedulesToCloud(
       }
     }
 
-    const enriched = agendas.map(enrichAgendaForCloud);
+    const enriched = finalAgendas.map(enrichAgendaForCloud);
 
     const cleanUsers =
       users && users.length > 0
@@ -1313,7 +1472,7 @@ export async function pushAllSchedulesToCloud(
     } else if (ok) {
       // D1 or GAS succeeded; keep queue only for whichever target is still pending
       savePendingSchedulesQueue({
-        agendas,
+        agendas: finalAgendas,
         users,
         savedAtMs: Date.now(),
         d1Pending: !d1SchedulesOk,
@@ -1328,7 +1487,7 @@ export async function pushAllSchedulesToCloud(
     } else {
       // Both failed: keep pending queue so 5s poll doesn't wipe local agendas & retries automatically
       savePendingSchedulesQueue({
-        agendas,
+        agendas: finalAgendas,
         users,
         savedAtMs: Date.now(),
         d1Pending: true,
@@ -1338,7 +1497,7 @@ export async function pushAllSchedulesToCloud(
 
     broadcastLocalSync({
       type: 'SCHEDULES_UPDATED',
-      count: agendas.length,
+      count: finalAgendas.length,
       d1Synced: d1SchedulesOk,
       gasSynced: gasSchedulesOk,
     });
@@ -1347,13 +1506,13 @@ export async function pushAllSchedulesToCloud(
       ok,
       d1Synced: d1SchedulesOk,
       gasSynced: gasSchedulesOk,
-      syncedCount: ok ? agendas.length : 0,
+      syncedCount: ok ? finalAgendas.length : 0,
       queuedOffline: !d1SchedulesOk && !gasSchedulesOk,
       error: ok ? undefined : 'Gagal terhubung ke Cloudflare D1 dan GAS Vault. Jadwal disimpan lokal untuk sinkronisasi otomatis.',
     };
   } catch (err: any) {
     savePendingSchedulesQueue({
-      agendas,
+      agendas: finalAgendas,
       users,
       savedAtMs: Date.now(),
       d1Pending: true,

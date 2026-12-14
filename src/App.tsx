@@ -30,6 +30,7 @@ import {
   loadAgendasFromIdb,
   saveUsersToIdb,
   loadUsersFromIdb,
+  mergeSchedulesByDateAndPic,
   type CloudSyncResult,
 } from './services/cloudScheduleSyncService';
 import {
@@ -904,7 +905,7 @@ export const App: React.FC = () => {
   const handleImportExcel = async (
     importedUsers: User[],
     importedAgendas: ScheduleAgenda[],
-    mode: 'merge' | 'replace' = 'merge'
+    _mode: 'merge' | 'replace' = 'merge'
   ): Promise<CloudSyncResult> => {
     if (user?.isExecutiveViewer) {
       return {
@@ -940,15 +941,33 @@ export const App: React.FC = () => {
 
     const nextUsers = Array.from(existingMap.values());
 
-    let nextAgendas: ScheduleAgenda[];
-    if (mode === 'replace') {
-      nextAgendas = importedAgendas;
-    } else {
-      // Replace agendas in the imported date range so re-importing a week updates cleanly without duplicates
-      const importedDates = new Set(importedAgendas.map((a) => a.date));
-      const keptOtherDates = agendas.filter((a) => !importedDates.has(a.date));
-      nextAgendas = [...importedAgendas, ...keptOtherDates];
+    // CRITICAL ANTI-WIPE: Always pull latest Cloud (D1/GAS) + durable IndexedDB schedules
+    // BEFORE auto-merging by exact Tanggal, Bulan & Tahun (YYYY-MM-DD) + PIC so previous dates NEVER vanish!
+    const [cloudExisting, idbExisting] = await Promise.all([
+      fetchSchedulesFromCloud().catch(() => null),
+      loadAgendasFromIdb().catch(() => null),
+    ]);
+
+    const baseById = new Map<string, ScheduleAgenda>();
+    if (Array.isArray(cloudExisting)) {
+      cloudExisting.forEach((a) => {
+        if (a && a.id) baseById.set(String(a.id), a);
+      });
     }
+    if (Array.isArray(idbExisting)) {
+      idbExisting.forEach((a) => {
+        if (a && a.id && !baseById.has(String(a.id))) baseById.set(String(a.id), a);
+      });
+    }
+    agendas.forEach((a) => {
+      if (a && a.id) baseById.set(String(a.id), a);
+    });
+
+    // Always auto-merge by exact Tanggal, Bulan & Tahun (YYYY-MM-DD) + PIC so older dates/months/years stay intact
+    const nextAgendas: ScheduleAgenda[] = mergeSchedulesByDateAndPic(
+      Array.from(baseById.values()),
+      importedAgendas
+    );
 
     // Immediate local persistence (IndexedDB + localStorage) BEFORE cloud push so Admin & User views update immediately
     saveAgendasToIdb(nextAgendas, 'import');
@@ -969,7 +988,8 @@ export const App: React.FC = () => {
 
     return await pushAllSchedulesToCloud(nextAgendas, nextUsers, {
       clearDeletedTombstones: true,
-      replaceAll: mode === 'replace',
+      replaceAll: false,
+      alreadyMergedWithCloud: true,
     });
   };
 

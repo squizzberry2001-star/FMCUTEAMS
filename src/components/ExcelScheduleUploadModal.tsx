@@ -48,7 +48,6 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [parseResult, setParseResult] = useState<ExcelWorkbookParseResult | null>(null);
   const [selectedSheetMode, setSelectedSheetMode] = useState<string>('AUTO');
-  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [previewFilter, setPreviewFilter] = useState<'all' | 'visit' | 'nso' | 'non-store' | 'off'>('all');
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -122,7 +121,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
     setSaveFeedback(null);
 
     try {
-      const res = await onImportSuccess(summary.updatedUsers, summary.agendas, importMode, msg);
+      const res = await onImportSuccess(summary.updatedUsers, summary.agendas, 'merge', msg);
 
       if (res && typeof res === 'object' && 'ok' in res) {
         const d1Label = res.d1Synced ? 'Cloudflare D1: OK' : 'Cloudflare D1: Gagal/Tertunda';
@@ -624,40 +623,38 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                 )}
               </div>
 
-              {/* F. Opsi Penggabungan (Merge vs Replace) */}
-              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                <div>
-                  <span className="font-extrabold text-slate-800 block">Metode Penerapan ke Web:</span>
-                  <span className="text-[11px] text-slate-400">
-                    Pilih apakah ingin menggabungkan dengan jadwal lama atau mengganti seluruhnya
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setImportMode('merge')}
-                    className={`px-3 py-1.5 rounded-xl font-bold transition active:scale-95 cursor-pointer ${
-                      importMode === 'merge'
-                        ? 'bg-teal-600 text-white shadow-xs'
-                        : 'bg-white text-slate-600 border border-slate-200'
-                    }`}
-                  >
-                    Gabungkan (Merge)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImportMode('replace')}
-                    className={`px-3 py-1.5 rounded-xl font-bold transition active:scale-95 cursor-pointer ${
-                      importMode === 'replace'
-                        ? 'bg-rose-600 text-white shadow-xs'
-                        : 'bg-white text-slate-600 border border-slate-200'
-                    }`}
-                  >
-                    Ganti Semua (Replace)
-                  </button>
-                </div>
-              </div>
+              {/* F. Auto-Merge Aman by Tanggal, Bulan & Tahun */}
+              {(() => {
+                const uniqueDates = Array.from(
+                  new Set(
+                    (parseResult?.summary.agendas || [])
+                      .map((a) => String(a.date || '').slice(0, 10))
+                      .filter(Boolean)
+                  )
+                ).sort();
+                const dateRangeText =
+                  uniqueDates.length > 1
+                    ? `${uniqueDates[0]} s/d ${uniqueDates[uniqueDates.length - 1]} (${uniqueDates.length} hari)`
+                    : uniqueDates[0] || '-';
+                return (
+                  <div className="p-3.5 bg-emerald-50/70 rounded-2xl border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                    <div className="flex items-start gap-2.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-extrabold text-emerald-900 block">
+                          Auto-Merge Aktif (Sesuai Tanggal, Bulan &amp; Tahun)
+                        </span>
+                        <span className="text-[11px] text-emerald-800/80">
+                          Hanya memperbarui jadwal pada tanggal &amp; PIC yang ada di file ini ({dateRangeText}). Jadwal tanggal, bulan, dan tahun sebelumnya tetap tersimpan aman dan tidak akan tertimpa hilang.
+                        </span>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-xl bg-emerald-600 text-white font-black text-[10px] shrink-0 self-start sm:self-center">
+                      Auto-Merge Aman
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
