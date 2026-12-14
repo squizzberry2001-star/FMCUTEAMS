@@ -15,7 +15,8 @@ export const GAS_VAULT_API_URL =
 const DELETED_AGENDA_IDS_KEY = 'fmcu_deleted_agenda_ids_v5';
 const SCHEDULE_WRITE_LOCK_KEY = 'fmcu_schedule_write_protect_until_v1';
 const PENDING_SCHEDULES_QUEUE_KEY = 'fmcu_pending_schedules_queue_v1';
-const D1_QUOTA_COOLDOWN_KEY = 'fmcu_d1_quota_cooldown_until_v1';
+const D1_QUOTA_COOLDOWN_KEY = 'fmcu_d1_quota_cooldown_until_v2';
+const D1_SCHEDULES_BULK_COOLDOWN_KEY = 'fmcu_d1_schedules_bulk_cooldown_until_v1';
 
 const SCHEDULES_IDB_NAME = 'fmcu_schedules_durable_db_v1';
 const SCHEDULES_IDB_STORE = 'kv';
@@ -34,6 +35,45 @@ const GAS_BACKGROUND_GRACE_MS = 1_800; // Do not stall Admin UI spinner for slow
 // to GAS Vault with 0ms penalty until D1 quota resets.
 // ============================================================================
 let d1QuotaCooldownUntilMs = 0;
+let d1SchedulesBulkCooldownUntilMs = 0;
+
+export function isD1SchedulesBulkBypassed(): boolean {
+  const now = Date.now();
+  if (now < d1SchedulesBulkCooldownUntilMs) return true;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const stored = Number(localStorage.getItem(D1_SCHEDULES_BULK_COOLDOWN_KEY) || '0');
+      if (stored > now) {
+        d1SchedulesBulkCooldownUntilMs = stored;
+        return true;
+      }
+      if (stored > 0 && stored <= now) {
+        localStorage.removeItem(D1_SCHEDULES_BULK_COOLDOWN_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+export function markD1SchedulesBulkBypassed(reason = ''): void {
+  const until = Date.now() + 15 * 60 * 1000; // 15 min bypass ONLY for bulk schedules collection reads/writes
+  if (until > d1SchedulesBulkCooldownUntilMs) {
+    d1SchedulesBulkCooldownUntilMs = until;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(D1_SCHEDULES_BULK_COOLDOWN_KEY, String(until));
+      } catch {
+        // ignore
+      }
+    }
+    console.warn(
+      '[FMCU CloudSync] Cloudflare D1 bulk schedules bypassed for 15m (routing schedules to GAS Vault; reports/users/stores stay on D1).',
+      reason ? reason.slice(0, 140) : ''
+    );
+  }
+}
 
 export function isD1QuotaExhausted(): boolean {
   const now = Date.now();
@@ -98,10 +138,29 @@ export function clearD1QuotaCooldown(): void {
   }
 }
 
-export function inspectD1ErrorPayload(status: number, bodyText: string): boolean {
+export function inspectD1ErrorPayload(
+  status: number,
+  bodyText: string,
+  context?: { action?: string; collection?: string }
+): boolean {
   const text = String(bodyText || '');
+  // Cloudflare Worker CPU resource limit (Error 1102 / HTTP 503 on large collections like 1,700+ schedules):
+  // NEVER poison global D1 quota cooldown (which would block 'reports', 'users', and 'stores'!).
+  const isWorkerCpuLimit =
+    status === 503 ||
+    /Error 1102|Worker exceeded resource limits|exceeded CPU/i.test(text);
+  if (isWorkerCpuLimit) {
+    if (
+      context?.collection === 'schedules' &&
+      (context?.action === 'db_get_collection' || context?.action === 'db_save_collection')
+    ) {
+      markD1SchedulesBulkBypassed(`HTTP ${status}: Worker CPU limit on schedules`);
+    }
+    return true;
+  }
+
   const isDailyLimit =
-    /D1_ERROR|daily row read limit|exceeded D1|quota|limit/i.test(text) || status === 429;
+    /D1_ERROR|daily row read limit|exceeded D1|quota/i.test(text) || status === 429;
   if (isDailyLimit) {
     markD1QuotaExhausted(text, true);
     return true;
@@ -816,6 +875,15 @@ async function postCloudEndpoint(
   if (isD1 && isD1QuotaExhausted()) {
     return null;
   }
+  // Collection-scoped bypass: skip bulk schedules reads/writes on D1 when >350 rows hit Worker CPU 1102
+  if (
+    isD1 &&
+    payload?.collection === 'schedules' &&
+    (payload?.action === 'db_get_collection' || payload?.action === 'db_save_collection') &&
+    isD1SchedulesBulkBypassed()
+  ) {
+    return null;
+  }
 
   const bodyStr = JSON.stringify(payload);
   // CRITICAL FIX: Never set keepalive:true for payloads >= 48 KB (browser fetch limit is 64 KiB)
@@ -841,8 +909,14 @@ async function postCloudEndpoint(
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        if (isD1 && inspectD1ErrorPayload(res.status, errText)) {
-          // Immediately abort retries when D1 quota / 5xx tripped the circuit breaker
+        if (
+          isD1 &&
+          inspectD1ErrorPayload(res.status, errText, {
+            action: payload?.action,
+            collection: payload?.collection,
+          })
+        ) {
+          // Immediately abort retries when D1 quota / Worker 1102 tripped the circuit breaker
           return null;
         }
         if (attempt < maxAttempts) {
@@ -855,7 +929,10 @@ async function postCloudEndpoint(
       const json = await res.json().catch(() => null);
       if (isD1) {
         if (json && json.status === 'ERROR') {
-          inspectD1ErrorPayload(500, String(json.message || ''));
+          inspectD1ErrorPayload(500, String(json.message || ''), {
+            action: payload?.action,
+            collection: payload?.collection,
+          });
           return null;
         }
         if (isCloudRespSuccess(json)) {

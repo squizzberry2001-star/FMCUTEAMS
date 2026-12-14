@@ -736,7 +736,10 @@ export async function fetchAllVisitReportsFromCloud(
           if (res.ok) {
             const json = await res.json().catch(() => null);
             if (json && json.status === 'ERROR') {
-              inspectD1ErrorPayload(500, String(json.message || ''));
+              inspectD1ErrorPayload(500, String(json.message || ''), {
+                action: 'db_get_collection',
+                collection: D1_REPORTS_COLLECTION,
+              });
             } else if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
               clearD1QuotaCooldown();
               cachedReportsList = json.data.map((r: any) => filterReportWithTombstones(r));
@@ -745,7 +748,10 @@ export async function fetchAllVisitReportsFromCloud(
             }
           } else {
             const errText = await res.text().catch(() => '');
-            inspectD1ErrorPayload(res.status, errText);
+            inspectD1ErrorPayload(res.status, errText, {
+              action: 'db_get_collection',
+              collection: D1_REPORTS_COLLECTION,
+            });
           }
         } catch (err) {
           console.warn('fetchAllVisitReportsFromCloud D1 error:', err);
@@ -787,24 +793,133 @@ export async function fetchAllVisitReportsFromCloud(
   return inFlightReportsFetch;
 }
 
+export interface VisitReportLookupHint {
+  visitDate?: string;
+  storeCode?: string;
+  storeName?: string;
+  visitorName?: string;
+}
+
 /**
- * Fetch a single visit report by agendaId from Cloud Vault
- * Isolated per store visit / agendaId
+ * Measure how much real user-entered content a visit report contains.
+ * Guarantees empty newly-opened drafts (score 0) can NEVER override real saved reports.
+ */
+export function computeVisitReportRichness(report?: Partial<VisitReportData> | null): number {
+  if (!report) return 0;
+  let score = 0;
+  if (report.status === 'SUBMITTED') score += 1000;
+  const obsCount = Array.isArray(report.observations)
+    ? report.observations.filter((o) =>
+        Boolean(o?.auditFinding || o?.actionPlan || o?.title || o?.operationalImpact || o?.rootCause)
+      ).length
+    : 0;
+  score += obsCount * 30;
+  const photoCount = Array.isArray(report.evidencePhotos) ? report.evidencePhotos.length : 0;
+  score += photoCount * 10;
+  const caPhotoCount = Array.isArray(report.caPhotos) ? report.caPhotos.length : 0;
+  score += caPhotoCount * 10;
+  if (report.qscSheetTop || report.qscSheetBottom || report.qscSheetPhoto) score += 25;
+  if (report.storeFrontPhoto) score += 20;
+  if (report.actualIn) score += 15;
+  if (report.actualOut) score += 15;
+  if (report.spreadsheetUrl) score += 10;
+  const namedNonHeadCrews = Array.isArray(report.crews)
+    ? report.crews.filter((c, idx) => idx > 0 && Boolean(String(c?.name || '').trim())).length
+    : 0;
+  score += namedNonHeadCrews * 5;
+  return score;
+}
+
+function normReportStr(v?: string | null): string {
+  return String(v || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function isVisitReportMatchingHint(
+  report: Partial<VisitReportData>,
+  hint?: VisitReportLookupHint
+): boolean {
+  if (!hint || !report) return false;
+  const hDate = String(hint.visitDate || '').slice(0, 10);
+  const rDate = String(report.visitDate || '').slice(0, 10);
+  if (!hDate || !rDate || hDate !== rDate) return false;
+
+  // Match PIC when both are provided (allow first-name token match to tolerate abbreviations)
+  const hPic = normReportStr(hint.visitorName);
+  const rPic = normReportStr(report.visitorName);
+  if (hPic && rPic && hPic !== rPic) {
+    const hFirst = hPic.split(' ')[0];
+    const rFirst = rPic.split(' ')[0];
+    if (!hFirst || !rFirst || hFirst !== rFirst) return false;
+  }
+
+  // Match by exact storeCode first (ignoring placeholder 'STORE')
+  const hCode = String(hint.storeCode || '').trim().toUpperCase();
+  const rCode = String(report.storeCode || '').trim().toUpperCase();
+  if (hCode && rCode && hCode !== 'STORE' && rCode !== 'STORE') {
+    return hCode === rCode;
+  }
+
+  // Fallback: match by normalized storeName
+  const hStore = normReportStr(hint.storeName);
+  const rStore = normReportStr(report.storeName);
+  if (hStore && rStore && hStore.length >= 4 && rStore.length >= 4) {
+    return hStore === rStore || hStore.includes(rStore) || rStore.includes(hStore);
+  }
+  return false;
+}
+
+/**
+ * Fetch a single visit report by agendaId from Cloud Vault.
+ * If exact agendaId has no data (e.g. after Excel re-upload or agenda re-creation),
+ * automatically recovers the richest matching report by (visitDate + storeCode/storeName + visitorName).
  */
 export async function fetchVisitReportFromCloud(
   agendaId: string,
-  forceFresh = false
+  forceFresh = false,
+  hint?: VisitReportLookupHint
 ): Promise<(VisitReportData & { updatedAtMs?: number }) | null> {
   if (!agendaId) return null;
   try {
     const all = await fetchAllVisitReportsFromCloud(forceFresh);
-    const found = all.find(
-      (r) =>
-        String(r.agendaId) === String(agendaId) ||
-        String(r.id) === String(agendaId) ||
-        String(r.id) === `report-${agendaId}`
-    );
-    return found ? filterReportWithTombstones(found) : null;
+    const exactMatches = all
+      .filter(
+        (r) =>
+          String(r.agendaId) === String(agendaId) ||
+          String(r.id) === String(agendaId) ||
+          String(r.id) === `report-${agendaId}`
+      )
+      .map((r) => filterReportWithTombstones(r));
+
+    const bestExact = exactMatches.sort(
+      (a, b) =>
+        computeVisitReportRichness(b) - computeVisitReportRichness(a) ||
+        (b.updatedAtMs || 0) - (a.updatedAtMs || 0)
+    )[0] || null;
+
+    if (bestExact && computeVisitReportRichness(bestExact) > 0) {
+      return bestExact;
+    }
+
+    if (hint) {
+      const fallbackMatches = all
+        .filter((r) => isVisitReportMatchingHint(r, hint))
+        .map((r) => filterReportWithTombstones(r))
+        .filter((r) => computeVisitReportRichness(r) > 0)
+        .sort(
+          (a, b) =>
+            computeVisitReportRichness(b) - computeVisitReportRichness(a) ||
+            (b.updatedAtMs || 0) - (a.updatedAtMs || 0)
+        );
+      if (fallbackMatches.length > 0) {
+        return fallbackMatches[0];
+      }
+    }
+
+    return bestExact;
   } catch {
     return null;
   }
@@ -822,6 +937,66 @@ export function getLocalVisitReport(agendaId: string): (VisitReportData & { upda
   } catch {
     return null;
   }
+}
+
+/**
+ * Scan localStorage for exact agendaId draft OR (if empty/missing) the richest matching
+ * local draft on the same (visitDate + storeCode/storeName + visitorName), returning both
+ * the report and its source draftKey so IndexedDB photos are recovered too.
+ */
+export function findBestLocalVisitReport(
+  agendaId: string,
+  hint?: VisitReportLookupHint
+): { report: VisitReportData & { updatedAtMs?: number }; sourceDraftKey: string } | null {
+  if (!agendaId || typeof localStorage === 'undefined') return null;
+  const exactKey = `${LOCAL_STORAGE_PREFIX}${agendaId}`;
+  let bestExact: (VisitReportData & { updatedAtMs?: number }) | null = null;
+  try {
+    const raw = localStorage.getItem(exactKey);
+    if (raw) {
+      bestExact = filterReportWithTombstones(JSON.parse(raw));
+      if (computeVisitReportRichness(bestExact) > 0) {
+        return { report: bestExact, sourceDraftKey: exactKey };
+      }
+    }
+  } catch {
+    // ignore parse error
+  }
+
+  if (hint) {
+    let bestFallback: { report: VisitReportData & { updatedAtMs?: number }; sourceDraftKey: string; richness: number; ts: number } | null = null;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(LOCAL_STORAGE_PREFIX) || key === OFFLINE_VISIT_QUEUE_KEY) continue;
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        try {
+          const parsed = filterReportWithTombstones(JSON.parse(raw));
+          if (!isVisitReportMatchingHint(parsed, hint)) continue;
+          const richness = computeVisitReportRichness(parsed);
+          if (richness <= 0) continue;
+          const ts = Number(parsed.updatedAtMs || 0);
+          if (
+            !bestFallback ||
+            richness > bestFallback.richness ||
+            (richness === bestFallback.richness && ts > bestFallback.ts)
+          ) {
+            bestFallback = { report: parsed, sourceDraftKey: key, richness, ts };
+          }
+        } catch {
+          // ignore invalid JSON entry
+        }
+      }
+    } catch {
+      // ignore localStorage iteration error
+    }
+    if (bestFallback) {
+      return { report: bestFallback.report, sourceDraftKey: bestFallback.sourceDraftKey };
+    }
+  }
+
+  return bestExact ? { report: bestExact, sourceDraftKey: exactKey } : null;
 }
 
 /**
@@ -906,45 +1081,92 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
       if (res.ok) {
         const json = await res.json().catch(() => null);
         if (json && json.status === 'ERROR') {
-          inspectD1ErrorPayload(500, String(json.message || ''));
+          inspectD1ErrorPayload(500, String(json.message || ''), {
+            action: 'db_save_item',
+            collection: D1_REPORTS_COLLECTION,
+          });
         } else if (json && json.status === 'SUCCESS') {
           clearD1QuotaCooldown();
           d1Success = true;
         }
       } else {
         const errText = await res.text().catch(() => '');
-        inspectD1ErrorPayload(res.status, errText);
+        inspectD1ErrorPayload(res.status, errText, {
+          action: 'db_save_item',
+          collection: D1_REPORTS_COLLECTION,
+        });
       }
     } catch (err) {
       console.warn('pushVisitReportToCloud D1 warning:', err);
     }
   }
 
-  // 5. Redundancy to Google Apps Script Hidden Vault (awaited if D1 failed/bypassed, else background)
-  const gasPushPromise = (async (): Promise<boolean> => {
-    try {
-      const gasRes = await fetchWithTimeout(
-        `${GAS_VAULT_API_URL}?t=${Date.now()}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'db_save_item',
-            collection: GAS_VISIT_REPORTS_COLLECTION,
-            item: cloudReport,
-          }),
-        },
-        40_000
-      );
-      if (gasRes.ok) {
-        const json = await gasRes.json().catch(() => null);
-        return Boolean(json && (json.status === 'SUCCESS' || json.ok === true));
-      }
-    } catch {
-      // ignore GAS background errors
-    }
-    return false;
-  })();
+  // 5. Redundancy to Google Apps Script Hidden Vault:
+  // IMPORTANT: GAS_VAULT_API_URL only supports db_save_collection (NOT db_save_item, which
+  // falls through to default sendReport and creates blank CA spreadsheets without saving!).
+  // Only push to GAS via read-merge-write db_save_collection when D1 failed OR on final SUBMITTED.
+  const shouldSyncGasCollection = !d1Success || cloudReport.status === 'SUBMITTED';
+  const gasPushPromise = shouldSyncGasCollection
+    ? (async (): Promise<boolean> => {
+        try {
+          let existing: any[] = [];
+          const getRes = await fetchWithTimeout(
+            `${GAS_VAULT_API_URL}?t=${Date.now()}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'db_get_collection',
+                collection: GAS_VISIT_REPORTS_COLLECTION,
+              }),
+            },
+            35_000
+          );
+          if (getRes.ok) {
+            const getJson = await getRes.json().catch(() => null);
+            if (getJson && getJson.status === 'SUCCESS' && Array.isArray(getJson.data)) {
+              existing = getJson.data;
+            } else {
+              // Never overwrite GAS collection if read failed
+              return false;
+            }
+          } else {
+            return false;
+          }
+
+          const merged = [
+            cloudReport,
+            ...existing.filter(
+              (r: any) =>
+                r &&
+                String(r.agendaId) !== String(cloudReport.agendaId) &&
+                String(r.id) !== String(cloudReport.id)
+            ),
+          ];
+
+          const saveRes = await fetchWithTimeout(
+            `${GAS_VAULT_API_URL}?t=${Date.now()}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'db_save_collection',
+                collection: GAS_VISIT_REPORTS_COLLECTION,
+                data: merged,
+              }),
+            },
+            45_000
+          );
+          if (saveRes.ok) {
+            const json = await saveRes.json().catch(() => null);
+            return Boolean(json && json.status === 'SUCCESS' && json.action === 'db_save_collection');
+          }
+        } catch {
+          // ignore GAS background errors
+        }
+        return false;
+      })()
+    : Promise.resolve(false);
 
   if (d1Success) {
     return true;
@@ -968,30 +1190,28 @@ export function flushVisitReportImmediate(report: VisitReportData & { updatedAtM
   // Immediate safe local persistence (never blows 5 MB localStorage quota)
   cacheVisitReportSafelyToLocal(enrichedReport);
 
-  // Send beacon / keepalive fetch ONLY when payload fits browser 64 KiB cap
-  if (typeof navigator !== 'undefined' && navigator.onLine) {
+  // Send keepalive fetch directly to Cloudflare D1 (never send db_save_item to GAS Vault!)
+  if (typeof navigator !== 'undefined' && navigator.onLine && !isD1QuotaExhausted()) {
     try {
-      const targetUrl = isD1QuotaExhausted() ? GAS_VAULT_API_URL : CLOUDFLARE_D1_API_URL;
-      const collection = isD1QuotaExhausted() ? GAS_VISIT_REPORTS_COLLECTION : D1_REPORTS_COLLECTION;
       const payloadStr = JSON.stringify({
         action: 'db_save_item',
-        collection,
+        collection: D1_REPORTS_COLLECTION,
         item: enrichedReport,
       });
 
       if (payloadStr.length < KEEP_ALIVE_MAX_BYTES) {
         if (typeof fetch !== 'undefined') {
-          fetch(targetUrl, {
+          fetch(CLOUDFLARE_D1_API_URL, {
             method: 'POST',
             headers: {
-              'Content-Type': isD1QuotaExhausted() ? 'text/plain;charset=utf-8' : 'application/json',
+              'Content-Type': 'application/json',
             },
             body: payloadStr,
             keepalive: true,
           }).catch(() => {});
         } else if (navigator.sendBeacon) {
-          const blob = new Blob([payloadStr], { type: 'text/plain;charset=utf-8' });
-          navigator.sendBeacon(targetUrl, blob);
+          const blob = new Blob([payloadStr], { type: 'application/json' });
+          navigator.sendBeacon(CLOUDFLARE_D1_API_URL, blob);
         }
       }
     } catch {
@@ -1034,7 +1254,8 @@ export function subscribeToCrossDeviceVisit(
   agendaId: string,
   getCurrentUpdatedAtMs: () => number,
   onRemoteUpdate: (report: VisitReportData) => void,
-  pollIntervalMs = 45_000
+  pollIntervalMs = 45_000,
+  hint?: VisitReportLookupHint
 ): () => void {
   let isSubscribed = true;
 
@@ -1063,7 +1284,7 @@ export function subscribeToCrossDeviceVisit(
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     try {
-      const cloudReport = await fetchVisitReportFromCloud(agendaId, !isD1QuotaExhausted());
+      const cloudReport = await fetchVisitReportFromCloud(agendaId, !isD1QuotaExhausted(), hint);
       if (!isSubscribed || !cloudReport) return;
 
       const remoteMs = cloudReport.updatedAtMs || 0;

@@ -100,6 +100,8 @@ import {
   markCrewDeletedLocally,
   filterReportWithTombstones,
   uploadVisitPhotoToGDrive,
+  computeVisitReportRichness,
+  findBestLocalVisitReport,
 } from '../../services/crossDeviceVisitSyncService';
 
 interface VisitReportFormProps {
@@ -866,6 +868,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   onBack,
 }) => {
   const draftKey = `fmcu_visit_report_${agenda.id}`;
+  const matchedLocalDraftKeyRef = useRef<string>(draftKey);
+  const skipInitialAutoSaveRef = useRef<boolean>(true);
+  const skipNextRemoteHydrationSaveRef = useRef<boolean>(false);
 
   const getCurrentWibTime = () => {
     const now = new Date();
@@ -912,31 +917,35 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const savedGps = localStorage.getItem('fmcu_live_gps') || '-6.2293, 106.8256';
     const initialInTime = agenda.actualIn || '';
     const initialOutTime = agenda.actualOut || '';
+    const resolvedVisitorName = user?.name || agenda.pic || 'Marisa Giselina';
+    const resolvedVisitDate = agenda.date || new Date().toISOString().split('T')[0];
 
-    const saved = localStorage.getItem(draftKey);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return filterReportWithTombstones({
-          ...parsed,
-          id: parsed.id || `report-${agenda.id}`,
-          agendaId: agenda.id,
-          updatedAtMs: parsed.updatedAtMs || 0,
-          actualIn: agenda.actualIn || parsed.actualIn || initialInTime,
-          actualOut: agenda.actualOut || parsed.actualOut || initialOutTime,
-          actualInSubmitted: Boolean(agenda.actualIn || parsed.actualIn),
-          visitorName: user?.name || agenda.pic || parsed.visitorName || 'Marisa Giselina',
-          storeName: parsed.storeName !== undefined ? parsed.storeName : resolvedStoreName,
-          storeCode: parsed.storeCode !== undefined ? parsed.storeCode : resolvedStoreCode,
-          storeType: parsed.storeType || resolvedStoreType,
-          storeHead: parsed.storeHead !== undefined ? parsed.storeHead : resolvedStoreHead,
-          areaManager: parsed.areaManager !== undefined ? parsed.areaManager : resolvedAreaManager,
-          regionalManager: parsed.regionalManager !== undefined ? parsed.regionalManager : resolvedRegionalManager,
-          storeEmail: parsed.storeEmail !== undefined ? parsed.storeEmail : resolvedStoreEmail,
-        });
-      } catch (e) {
-        console.error(e);
-      }
+    const bestLocal = findBestLocalVisitReport(agenda.id, {
+      visitDate: resolvedVisitDate,
+      storeCode: resolvedStoreCode,
+      storeName: resolvedStoreName,
+      visitorName: resolvedVisitorName,
+    });
+    if (bestLocal?.report) {
+      matchedLocalDraftKeyRef.current = bestLocal.sourceDraftKey;
+      const parsed = bestLocal.report;
+      return filterReportWithTombstones({
+        ...parsed,
+        id: parsed.id || `report-${agenda.id}`,
+        agendaId: agenda.id,
+        updatedAtMs: parsed.updatedAtMs || 0,
+        actualIn: agenda.actualIn || parsed.actualIn || initialInTime,
+        actualOut: agenda.actualOut || parsed.actualOut || initialOutTime,
+        actualInSubmitted: Boolean(agenda.actualIn || parsed.actualIn),
+        visitorName: resolvedVisitorName || parsed.visitorName || 'Marisa Giselina',
+        storeName: parsed.storeName !== undefined ? parsed.storeName : resolvedStoreName,
+        storeCode: parsed.storeCode !== undefined ? parsed.storeCode : resolvedStoreCode,
+        storeType: parsed.storeType || resolvedStoreType,
+        storeHead: parsed.storeHead !== undefined ? parsed.storeHead : resolvedStoreHead,
+        areaManager: parsed.areaManager !== undefined ? parsed.areaManager : resolvedAreaManager,
+        regionalManager: parsed.regionalManager !== undefined ? parsed.regionalManager : resolvedRegionalManager,
+        storeEmail: parsed.storeEmail !== undefined ? parsed.storeEmail : resolvedStoreEmail,
+      });
     }
 
     return {
@@ -1223,10 +1232,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       });
     };
 
-    // 1. Instant local restore from IndexedDB
-    loadPhotosFromIdb(draftKey).then((cached) => {
+    // 1. Instant local restore from IndexedDB (including recovered fallback draftKey if agendaId changed)
+    const idbSourceKey = matchedLocalDraftKeyRef.current || draftKey;
+    loadPhotosFromIdb(idbSourceKey).then((cached) => {
       if (mounted && cached) {
         const deletedPhotos = getDeletedPhotoIds(agenda.id);
+        skipNextRemoteHydrationSaveRef.current = true;
         setFormData((prev) => {
           const restoredEvidence = Array.isArray(cached.evidencePhotos) && cached.evidencePhotos.length > 0
             ? (cached.evidencePhotos as EvidencePhoto[]).filter((p) => !deletedPhotos.has(p.id))
@@ -1260,18 +1271,29 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       }
     });
 
-    // 2. Fetch latest data from Cloud Vault (Cross-Device Continuity: Mobile -> Desktop)
-    fetchVisitReportFromCloud(agenda.id, true).then((cloudReport) => {
+    const lookupHint = {
+      visitDate: agenda.date || formDataRef.current?.visitDate,
+      storeCode: formDataRef.current?.storeCode || agenda.storeCode,
+      storeName: formDataRef.current?.storeName || agenda.storeName,
+      visitorName: formDataRef.current?.visitorName || agenda.pic || user?.name,
+    };
+
+    // 2. Fetch latest data from Cloud Vault (Cross-Device Continuity + auto-recovery by date/store/PIC)
+    fetchVisitReportFromCloud(agenda.id, true, lookupHint).then((cloudReport) => {
       if (!mounted || !cloudReport) return;
 
       const remoteMs = cloudReport.updatedAtMs || 0;
       const localMs = lastSyncTimestampRef.current;
-      const isLocalEmpty = localMs === 0 && !localStorage.getItem(draftKey);
+      const localRichness = computeVisitReportRichness(formDataRef.current);
+      const remoteRichness = computeVisitReportRichness(cloudReport);
+      const isLocalEmpty = localRichness === 0;
 
-      // ONLY overwrite local state if remote is strictly newer OR if this device has no local draft at all
-      if (remoteMs > localMs || isLocalEmpty) {
+      // Hydrate whenever cloud is richer OR strictly newer OR local device has no content yet.
+      // NEVER let an empty newly-opened form block a richer saved cloud report!
+      if (remoteRichness > localRichness || remoteMs > localMs || isLocalEmpty) {
         const cleanReport = filterReportWithTombstones(cloudReport);
         lastSyncTimestampRef.current = remoteMs || Date.now();
+        skipNextRemoteHydrationSaveRef.current = true;
         setFormData((prev) => {
           const finalEvidence = mergePhotosSafely(cleanReport.evidencePhotos, prev.evidencePhotos);
           const finalCa = mergePhotosSafely(cleanReport.caPhotos, prev.caPhotos);
@@ -1304,6 +1326,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           return {
             ...prev,
             ...cleanReport,
+            id: cleanReport.id || prev.id || `report-${agenda.id}`,
+            agendaId: agenda.id,
             crews: Array.isArray(cleanReport.crews) && cleanReport.crews.length >= 2 ? cleanReport.crews : prev.crews,
             observations: Array.isArray(cleanReport.observations) ? cleanReport.observations : prev.observations,
             evidencePhotos: finalEvidence,
@@ -1318,7 +1342,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       }
     });
 
-    // 3. Subscribe to Real-Time Cross-Device updates (0ms BroadcastChannel + 6s Cloud Heartbeat)
+    // 3. Subscribe to Real-Time Cross-Device updates (0ms BroadcastChannel + Cloud Heartbeat)
     const unsubscribeSync = subscribeToCrossDeviceVisit(
       agenda.id,
       () => lastSyncTimestampRef.current,
@@ -1326,6 +1350,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (!mounted || !remoteReport) return;
         const cleanReport = filterReportWithTombstones(remoteReport);
         lastSyncTimestampRef.current = cleanReport.updatedAtMs || Date.now();
+        skipNextRemoteHydrationSaveRef.current = true;
         setFormData((prev) => {
           const finalEvidence = mergePhotosSafely(cleanReport.evidencePhotos, prev.evidencePhotos);
           const finalCa = mergePhotosSafely(cleanReport.caPhotos, prev.caPhotos);
@@ -1358,6 +1383,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           return {
             ...prev,
             ...cleanReport,
+            id: cleanReport.id || prev.id || `report-${agenda.id}`,
+            agendaId: agenda.id,
             crews: Array.isArray(cleanReport.crews) && cleanReport.crews.length >= 2 ? cleanReport.crews : prev.crews,
             observations: Array.isArray(cleanReport.observations) ? cleanReport.observations : prev.observations,
             evidencePhotos: finalEvidence,
@@ -1370,7 +1397,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           };
         });
       },
-      6000
+      6000,
+      lookupHint
     );
 
     return () => {
@@ -1616,7 +1644,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const handleImmediateFlush = () => {
       const cur = formDataRef.current;
       if (!cur || !agenda.id) return;
-      const now = Date.now();
+      // CRITICAL GUARD: NEVER flush an untouched empty form over a saved cloud report!
+      if (computeVisitReportRichness(cur) === 0 && !cur.updatedAtMs) return;
+      const now = cur.updatedAtMs || Date.now();
       const reportToSave: VisitReportData & { updatedAtMs: number } = {
         ...cur,
         id: cur.id || `report-${agenda.id}`,
@@ -1649,6 +1679,23 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   // Safe Auto-save draft + Real-time Cross-Device Cloud Sync
   useEffect(() => {
+    // CRITICAL RACE-CONDITION GUARD:
+    // 1. On initial mount render, NEVER write an empty form to localStorage or push to Cloud
+    //    before fetchVisitReportFromCloud finishes (otherwise empty form overwrites saved cloud reports!).
+    if (skipInitialAutoSaveRef.current) {
+      skipInitialAutoSaveRef.current = false;
+      return;
+    }
+
+    const richness = computeVisitReportRichness(formData);
+    if (richness === 0 && !formData.updatedAtMs) {
+      return;
+    }
+
+    // 2. If this state change came from cloud/IDB hydration, persist locally but skip redundant cloud echo-push
+    const isFromRemoteHydration = skipNextRemoteHydrationSaveRef.current;
+    skipNextRemoteHydrationSaveRef.current = false;
+
     const now = formData.updatedAtMs || Date.now();
     lastSyncTimestampRef.current = now;
     const reportWithTime: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
@@ -1692,6 +1739,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       } catch (innerErr) {
         console.warn('LocalStorage quota full, using IndexedDB:', innerErr);
       }
+    }
+
+    if (isFromRemoteHydration) {
+      return;
     }
 
     // 3. Fast Debounced Cloud Push (500ms) for Cross-Device Continuity (Mobile <-> Desktop)
