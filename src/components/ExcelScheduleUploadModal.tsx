@@ -409,6 +409,26 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                   );
                 })}
               </div>
+
+              {hasHiddenSheets && selectedSheetMode === 'VISIBLE' && (
+                <div className="mt-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-amber-900">
+                  <span>
+                    <b>Sheet tersembunyi terdeteksi:</b>{' '}
+                    {(parseResult.sheetMeta || [])
+                      .filter((m) => m.isHidden && m.dataRowCount > 0)
+                      .map((m) => m.name)
+                      .join(', ') || 'sheet minggu sebelumnya'}
+                    . Jika ingin sekaligus memulihkan jadwal minggu/bulan sebelumnya dari file ini, pilih <b>Semua Sheet</b>.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSheetChange('ALL')}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] shrink-0 self-start sm:self-center cursor-pointer transition"
+                  >
+                    Pilih Semua Sheet
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

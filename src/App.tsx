@@ -964,10 +964,14 @@ export const App: React.FC = () => {
     });
 
     // Always auto-merge by exact Tanggal, Bulan & Tahun (YYYY-MM-DD) + PIC so older dates/months/years stay intact
-    const nextAgendas: ScheduleAgenda[] = mergeSchedulesByDateAndPic(
-      Array.from(baseById.values()),
-      importedAgendas
-    );
+    const baseList = Array.from(baseById.values());
+    const nextAgendas: ScheduleAgenda[] = mergeSchedulesByDateAndPic(baseList, importedAgendas);
+
+    // Compute exact replaced IDs on the same (date, pic) so D1 delta sync deletes only superseded duplicates
+    const nextIdSet = new Set(nextAgendas.map((a) => String(a.id)));
+    const removedAgendaIds = baseList
+      .map((a) => String(a.id))
+      .filter((id) => id && !nextIdSet.has(id));
 
     // Immediate local persistence (IndexedDB + localStorage) BEFORE cloud push so Admin & User views update immediately
     saveAgendasToIdb(nextAgendas, 'import');
@@ -984,12 +988,14 @@ export const App: React.FC = () => {
     setAgendas(nextAgendas);
 
     // Protect local state from being reverted by 5s polling / focus while cloud push runs
-    markScheduleWriteProtection(20000);
+    markScheduleWriteProtection(30000);
 
     return await pushAllSchedulesToCloud(nextAgendas, nextUsers, {
       clearDeletedTombstones: true,
       replaceAll: false,
       alreadyMergedWithCloud: true,
+      deltaAgendas: importedAgendas,
+      removedAgendaIds,
     });
   };
 

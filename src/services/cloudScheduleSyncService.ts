@@ -251,6 +251,8 @@ export interface PushSchedulesOptions {
   clearDeletedTombstones?: boolean;
   replaceAll?: boolean;
   alreadyMergedWithCloud?: boolean;
+  deltaAgendas?: ScheduleAgenda[];
+  removedAgendaIds?: string[];
 }
 
 /**
@@ -502,15 +504,7 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
     isFlushingPendingQueue = true;
     try {
       const enriched = pending.agendas.map(enrichAgendaForCloud);
-      const d1Ok = await pushCollectionWithFallback(CLOUDFLARE_D1_API_URL, 'schedules', enriched, {
-        singleItemAction: 'db_save_item',
-        singleItemKey: 'item',
-        deleteItemAction: 'db_delete_item',
-        deleteIdKey: 'id',
-        concurrency: 10,
-        maxDirectCollectionBytes: 2_500_000,
-        timeoutMs: 20_000,
-      });
+      const d1Ok = await syncSchedulesToD1Delta(enriched, { replaceAll: false });
       if (d1Ok) {
         clearPendingSchedulesQueue();
       } else {
@@ -547,8 +541,8 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
           deleteItemAction: 'db_delete_schedule',
           deleteIdKey: 'scheduleId',
           concurrency: 4,
-          maxDirectCollectionBytes: 2_500_000,
-          timeoutMs: 35_000,
+          maxDirectCollectionBytes: 4_000_000,
+          timeoutMs: 40_000,
         });
         if (gasOk) {
           clearPendingSchedulesQueue();
@@ -1282,6 +1276,140 @@ async function cleanGasTombstonesForIds(idsToRestore: Set<string>, replaceAll = 
   }
 }
 
+function scheduleD1DiffSignature(raw: Record<string, any>): string {
+  return [
+    raw.date || '',
+    raw.endDate || '',
+    raw.pic || '',
+    raw.title || '',
+    raw.time || '',
+    raw.endTime || '',
+    raw.category || '',
+    raw.location || '',
+    raw.description || '',
+    raw.refStoreCode || raw.storeCode || '',
+    raw.refStoreName || raw.storeName || '',
+    raw.completed ? 1 : 0,
+    raw.actualIn || '',
+    raw.actualOut || '',
+    raw.kendala || '',
+  ].join('|');
+}
+
+/**
+ * Sync schedules to Cloudflare D1 safely:
+ * Cloudflare D1 Pages Function hits Worker CPU limit (HTTP 503) if db_save_collection
+ * receives >~350 rows in a single call. For merged collections (>350 rows or explicit delta),
+ * diff against live D1 (~0.4s read), upsert ONLY new/changed rows via db_save_item, and
+ * delete ONLY superseded IDs via db_delete_item (never wiping other dates/PICs).
+ */
+async function syncSchedulesToD1Delta(
+  enriched: Record<string, any>[],
+  options: {
+    replaceAll?: boolean;
+    deltaAgendas?: ScheduleAgenda[];
+    removedAgendaIds?: string[];
+  } = {}
+): Promise<boolean> {
+  if (isD1QuotaExhausted()) return false;
+
+  const useDeltaUpsert =
+    !options.replaceAll &&
+    (enriched.length > 350 || (Array.isArray(options.deltaAgendas) && options.deltaAgendas.length > 0));
+
+  if (!useDeltaUpsert) {
+    return await pushCollectionWithFallback(CLOUDFLARE_D1_API_URL, 'schedules', enriched, {
+      singleItemAction: 'db_save_item',
+      singleItemKey: 'item',
+      deleteItemAction: 'db_delete_item',
+      deleteIdKey: 'id',
+      concurrency: 12,
+      maxDirectCollectionBytes: 450_000,
+      timeoutMs: 20_000,
+    });
+  }
+
+  let itemsToUpsert: Record<string, any>[] = [];
+  let idsToDelete: string[] = [];
+
+  const d1ExistingResp = await postCloudEndpoint(
+    CLOUDFLARE_D1_API_URL,
+    { action: 'db_get_collection', collection: 'schedules' },
+    { timeoutMs: 12_000 }
+  );
+
+  if (isCloudRespSuccess(d1ExistingResp) && Array.isArray(d1ExistingResp.data)) {
+    const existingSigById = new Map<string, string>();
+    const existingDatePicById = new Map<string, string>();
+    for (const raw of d1ExistingResp.data) {
+      if (!raw || !raw.id) continue;
+      const id = String(raw.id);
+      existingSigById.set(id, scheduleD1DiffSignature(raw));
+      const ymd = normalizeScheduleDateYmd(raw.date || raw.scheduledDate);
+      const picKey = normalizePicMergeKey(raw.pic || raw.auditorName);
+      if (ymd && picKey) {
+        existingDatePicById.set(id, `${ymd}|${picKey}`);
+      }
+    }
+
+    const finalIdSet = new Set(enriched.map((it) => String(it.id)));
+    itemsToUpsert = enriched.filter((it) => {
+      const prevSig = existingSigById.get(String(it.id));
+      return !prevSig || prevSig !== scheduleD1DiffSignature(it);
+    });
+
+    if (Array.isArray(options.removedAgendaIds)) {
+      idsToDelete = options.removedAgendaIds.filter((id) => existingSigById.has(String(id)));
+    } else {
+      // Safe fallback (e.g. offline retry queue): only remove superseded duplicates on covered (date, pic) slots
+      const coveredDatePicKeys = new Set<string>();
+      for (const it of enriched) {
+        const ymd = normalizeScheduleDateYmd(it.date);
+        const picKey = normalizePicMergeKey(it.pic);
+        if (ymd && picKey) coveredDatePicKeys.add(`${ymd}|${picKey}`);
+      }
+      idsToDelete = Array.from(existingSigById.keys()).filter((id) => {
+        if (finalIdSet.has(id)) return false;
+        const slot = existingDatePicById.get(id);
+        return Boolean(slot && coveredDatePicKeys.has(slot));
+      });
+    }
+  } else if (Array.isArray(options.deltaAgendas) && options.deltaAgendas.length > 0) {
+    const enrichedById = new Map(enriched.map((it) => [String(it.id), it]));
+    itemsToUpsert = options.deltaAgendas
+      .map((a) => enrichedById.get(String(a.id)) || enrichAgendaForCloud(a))
+      .filter(Boolean);
+    idsToDelete = Array.isArray(options.removedAgendaIds) ? options.removedAgendaIds : [];
+  } else {
+    itemsToUpsert = enriched;
+  }
+
+  if (idsToDelete.length > 0) {
+    await runWithConcurrency(idsToDelete, 12, async (delId) => {
+      if (isD1QuotaExhausted()) return;
+      await postCloudEndpoint(
+        CLOUDFLARE_D1_API_URL,
+        { action: 'db_delete_item', collection: 'schedules', id: delId },
+        { timeoutMs: 12_000, retries: 1 }
+      );
+    });
+  }
+
+  if (itemsToUpsert.length === 0) return true;
+
+  const results = await runWithConcurrency(itemsToUpsert, 12, async (item) => {
+    if (isD1QuotaExhausted()) return false;
+    const resp = await postCloudEndpoint(
+      CLOUDFLARE_D1_API_URL,
+      { action: 'db_save_item', collection: 'schedules', item },
+      { timeoutMs: 15_000, retries: 2 }
+    );
+    return isCloudRespSuccess(resp);
+  });
+  const succeeded = results.filter(Boolean).length;
+  return succeeded >= Math.ceil(itemsToUpsert.length * 0.95);
+}
+
 /**
  * Push an entire collection of ScheduleAgendas (and optional Users) to both Cloudflare D1 and GAS Vault.
  * Uses chunked fallback + write-protection lock + offline retry queue so large Excel imports never fail silently.
@@ -1360,21 +1488,12 @@ export async function pushAllSchedulesToCloud(
             }))
         : null;
 
-    // Fast primary path: push schedules & users directly to Cloudflare D1 (~0.5-1.5s via db_save_collection)
-    const d1SchedulesPromise = pushCollectionWithFallback(
-      CLOUDFLARE_D1_API_URL,
-      'schedules',
-      enriched,
-      {
-        singleItemAction: 'db_save_item',
-        singleItemKey: 'item',
-        deleteItemAction: 'db_delete_item',
-        deleteIdKey: 'id',
-        concurrency: 12,
-        maxDirectCollectionBytes: 2_500_000,
-        timeoutMs: 20_000,
-      }
-    );
+    // Fast primary path for Cloudflare D1 (delta upsert for >350 rows prevents Worker HTTP 503 CPU timeouts)
+    const d1SchedulesPromise = syncSchedulesToD1Delta(enriched, {
+      replaceAll: options.replaceAll,
+      deltaAgendas: options.deltaAgendas,
+      removedAgendaIds: options.removedAgendaIds,
+    });
 
     const d1UsersPromise = cleanUsers
       ? pushCollectionWithFallback(CLOUDFLARE_D1_API_URL, 'users', cleanUsers, {
