@@ -113,6 +113,107 @@ export function formatDateDdMmYyyy(dateStr?: string): string {
 }
 
 /**
+ * Sanitize text for jsPDF standard built-in fonts (Helvetica / WinAnsi encoding).
+ * Prevents jsPDF from falling back to UTF-16BE null-padded text streams when input
+ * contains non-WinAnsi Unicode characters (e.g. U+2011 non-breaking hyphen, U+202F
+ * narrow no-break space, zero-width chars, emojis) which otherwise cause stretched
+ * wide letter-spacing and horizontal box overflow.
+ */
+export function sanitizePdfText(val: unknown, fallback: string = '-'): string {
+  if (val === null || val === undefined) return fallback;
+  let text = String(val);
+
+  if (/<[^>]+>/.test(text)) {
+    text = text
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/p>|<\/div>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '\u2022 ')
+      .replace(/<\/li>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+  }
+
+  // Decode common HTML entities (even when raw text has no HTML tags)
+  text = text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&ndash;|&mdash;/gi, '-')
+    .replace(/&lsquo;|&rsquo;/gi, "'")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&hellip;/gi, '...')
+    .replace(/&deg;/gi, '\u00B0')
+    .replace(/&times;/gi, '\u00D7')
+    .replace(/&plusmn;/gi, '\u00B1')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = Number(dec);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    });
+
+  // Normalize line endings and non-WinAnsi Unicode punctuation/spaces
+  text = text
+    .replace(/\r\n?/g, '\n')
+    // All Unicode hyphens, dashes, figure dashes, non-breaking hyphens (U+2011), minus -> ASCII '-'
+    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    // All exotic Unicode spaces (NBSP, narrow NBSP U+202F, en/em/thin spaces) -> ASCII space
+    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+    // Remove invisible zero-width, soft-hyphen, bidi & variation selector chars
+    .replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/g, '')
+    // Typographic single/double quotes & guillemets -> clean ASCII quotes
+    .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F\u2033\u2036\u00AB\u00BB]/g, '"')
+    // Common non-WinAnsi symbols -> readable equivalents
+    .replace(/\u2026/g, '...')
+    .replace(/[\u2023\u25E6\u2043\u2219\u25AA\u25CF\u25CB\u25A0\u25A1]/g, '\u2022')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u2265/g, '>=')
+    .replace(/\u2260/g, '!=')
+    .replace(/\u2248/g, '~')
+    .replace(/[\u2192\u2794\u279C\u27A1]/g, '->')
+    .replace(/\u2190/g, '<-')
+    .replace(/\u2194/g, '<->')
+    .replace(/[\u2713\u2714\u2705]/g, '[OK]')
+    .replace(/[\u2717\u2718\u274C]/g, '[X]');
+
+  // Final strict WinAnsi safety net: keep only proven 1-byte WinAnsi glyphs for jsPDF Helvetica
+  // (ASCII 0x20-0x7E, \n, \t, Latin-1 0xA1-0xFF excl. 0xAD, and WinAnsi bullet U+2022)
+  let safe = '';
+  for (const ch of text.normalize('NFC')) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (
+      cp === 0x0a ||
+      cp === 0x09 ||
+      (cp >= 0x20 && cp <= 0x7e) ||
+      (cp >= 0xa1 && cp <= 0xff && cp !== 0xad) ||
+      cp === 0x2022
+    ) {
+      safe += ch;
+    } else {
+      const decomposed = ch
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^\x20-\x7e]/g, '');
+      safe += decomposed;
+    }
+  }
+
+  const cleaned = safe
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return cleaned || fallback;
+}
+
+/**
  * Get standard PDF file name: Hasil Kunjungan-{Store}-{Date}.pdf
  */
 export function getPdfFileName(report: VisitReportData): string {
@@ -492,6 +593,7 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     format: [320, 180],
     compress: true
   });
+  doc.setCharSpace(0);
 
   // ========================================================================
   // PAGE 1: COVER SLIDE
@@ -539,7 +641,7 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text(String(row.value), 56, row.y);
+    doc.text(sanitizePdfText(row.value), 56, row.y);
   });
 
   // Right Metadata Card
@@ -565,7 +667,7 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(String(m.value), m.x, m.y + 4.8);
+    doc.text(sanitizePdfText(m.value), m.x, m.y + 4.8);
   });
 
   drawPageFooter(doc, watermarkB64);
@@ -736,15 +838,15 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(String(crew.role || '-'), tableX + 6, tableY + 7.2);
+    doc.text(sanitizePdfText(crew.role), tableX + 6, tableY + 7.2);
 
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(51, 65, 85);
-    doc.text(String(crew.name || '-'), tableX + colW1 + 6, tableY + 7.2);
+    doc.text(sanitizePdfText(crew.name), tableX + colW1 + 6, tableY + 7.2);
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(0, 153, 166);
-    doc.text(String(crew.jobLevel || '-'), tableX + colW1 + colW2 + colW3 / 2, tableY + 7.2, { align: 'center' });
+    doc.text(sanitizePdfText(crew.jobLevel), tableX + colW1 + colW2 + colW3 / 2, tableY + 7.2, { align: 'center' });
 
     tableY += rowH;
   });
@@ -769,29 +871,12 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     const boxW = 146;
     const contentW = boxW - 6;
 
-    const stripHtmlClean = (val: any) => {
-      if (!val) return '-';
-      let text = String(val);
-      if (/<[^>]+>/.test(text)) {
-        text = text
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/<\/p>|<\/div>/gi, '\n')
-          .replace(/<li[^>]*>/gi, '• ')
-          .replace(/<\/li>/gi, '\n')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&nbsp;/g, ' ')
-          .replace(/&amp;/g, '&')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
-      }
-      return text.trim() || '-';
-    };
+    const stripHtmlClean = (val: any) => sanitizePdfText(val, '-');
 
     const measureBox = (text: string, isBold: boolean = false) => {
       const str = stripHtmlClean(text);
       let fontSize = isBold ? 8.0 : 7.6;
+      doc.setCharSpace(0);
       doc.setFont('helvetica', isBold ? 'bold' : 'normal');
       doc.setFontSize(fontSize);
       let lines = doc.splitTextToSize(str, contentW);
@@ -809,7 +894,10 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
 
       const lineH = fontSize * 0.42;
       const titleH = 4.0;
-      const neededH = titleH + lines.length * lineH + 2.4;
+      const neededH = Math.max(
+        titleH + lines.length * lineH + 2.6,
+        8.2 + Math.max(0, lines.length - 1) * lineH + 2.4
+      );
 
       return { fontSize, lineH, lines, neededH };
     };
@@ -855,7 +943,8 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
       doc.text(`Temuan ${obsIndex + 1}/${totalObs}`, cardX + 18, cardY + 5.2, { align: 'center' });
 
       // Deadline Pill Badge
-      const dlText = obs.deadlineFormatted || formatIndonesianDate(obs.deadline, false);
+      const dlText = sanitizePdfText(obs.deadlineFormatted || formatIndonesianDate(obs.deadline, false));
+      doc.setCharSpace(0);
       doc.setFillColor(254, 242, 242);
       doc.setDrawColor(254, 202, 202);
       doc.setLineWidth(0.2);
@@ -1081,20 +1170,11 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
         }
 
         // Caption text
+        doc.setCharSpace(0);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.8);
         doc.setTextColor(24, 24, 27);
-        const cleanCaption = String(ev.caption || '-')
-          .replace(/<br\s*\/?>/gi, '\n')
-          .replace(/<\/p>|<\/div>/gi, '\n')
-          .replace(/<li[^>]*>/gi, '• ')
-          .replace(/<\/li>/gi, '\n')
-          .replace(/<[^>]+>/g, '')
-          .replace(/&nbsp;/g, ' ')
-          .replace(/&amp;/g, '&')
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .trim() || '-';
+        const cleanCaption = sanitizePdfText(ev.caption, '-');
         const descLines = doc.splitTextToSize(cleanCaption, 45);
         doc.text(descLines.slice(0, 10), cx + 50, cy + 10);
       }
@@ -1151,7 +1231,7 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(15, 118, 110);
-  doc.text(`LINK FILE FORM CA ASSIGNMENT (EXCEL GOOGLE DRIVE) ${storeInfoTag}`, 18, 48.5);
+  doc.text(sanitizePdfText(`LINK FILE FORM CA ASSIGNMENT (EXCEL GOOGLE DRIVE) ${storeInfoTag}`), 18, 48.5);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
@@ -1889,8 +1969,11 @@ export async function generateVerticalQscCollagePdf(report: VisitReportData): Pr
     doc.text('LEMBAR QSC / FAMITRACK (SECTION 1 FORM VISIT)', 12, 10);
     doc.setFontSize(8.5);
     doc.setFont('helvetica', 'normal');
+    doc.setCharSpace(0);
     doc.text(
-      `Store: ${cleanStore} (${report.storeCode || '-'}) | Auditor: ${report.visitorName || '-'} | Tanggal: ${dateFormatted} | ${photo.title} (${pIdx + 1}/${validPhotos.length})`,
+      sanitizePdfText(
+        `Store: ${cleanStore} (${report.storeCode || '-'}) | Auditor: ${report.visitorName || '-'} | Tanggal: ${dateFormatted} | ${photo.title} (${pIdx + 1}/${validPhotos.length})`
+      ),
       12,
       17
     );
