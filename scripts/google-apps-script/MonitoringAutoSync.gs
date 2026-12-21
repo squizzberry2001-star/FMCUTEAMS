@@ -1134,6 +1134,37 @@ function upsertCombinedRow_(sheet, item) {
   applyRichLinkCell_(sheet.getRange(targetRow, 9), item.pdfUrl, pdfText);
 }
 
+function findDashboardFilterUserCell_(dashSheet) {
+  if (!dashSheet) return 'C3';
+  const colA = dashSheet.getRange('A1:A10').getDisplayValues();
+  for (let i = 0; i < colA.length; i++) {
+    if (/filter\s+user/i.test(String(colA[i][0] || ''))) {
+      return 'C' + (i + 1);
+    }
+  }
+  return 'C3';
+}
+
+function healDashboardExplorerSpill_(dashSheet) {
+  if (!dashSheet) return;
+  const maxScan = Math.min(dashSheet.getMaxRows(), 60);
+  const colAFormulas = dashSheet.getRange(1, 1, maxScan, 1).getFormulas();
+  let filterRow = -1;
+  for (let i = 0; i < colAFormulas.length; i++) {
+    if (/FILTER\s*\(/i.test(String(colAFormulas[i][0] || ''))) {
+      filterRow = i + 1;
+      break;
+    }
+  }
+  if (filterRow === -1) return;
+  const displayVal = String(dashSheet.getRange(filterRow, 1).getDisplayValue() || '');
+  if (displayVal === '#REF!') {
+    dashSheet.getRange(filterRow, 2, 1, 9).clearContent();
+    const clearRows = Math.max(1, dashSheet.getMaxRows() - filterRow);
+    dashSheet.getRange(filterRow + 1, 1, clearRows, 10).clearContent();
+  }
+}
+
 function syncDashboardUsersAndDropdown_(dashSheet, allUsers) {
   if (!dashSheet || !allUsers.length) return;
   const dropdownList = ['Semua User'].concat(allUsers);
@@ -1141,19 +1172,22 @@ function syncDashboardUsersAndDropdown_(dashSheet, allUsers) {
     .requireValueInList(dropdownList, true)
     .setAllowInvalid(false)
     .build();
-  dashSheet.getRange('C4').setDataValidation(rule);
+  const cellA1 = findDashboardFilterUserCell_(dashSheet);
+  dashSheet.getRange(cellA1).setDataValidation(rule);
+  healDashboardExplorerSpill_(dashSheet);
 }
 
 function ensureUserInDashboard_(ss, userName) {
   if (!userName || userName === '-') return;
   const dash = ss.getSheetByName(CONFIG.TABS.DASHBOARD);
   if (!dash) return;
-  const curRule = dash.getRange('C4').getDataValidation();
+  const cellA1 = findDashboardFilterUserCell_(dash);
+  const curRule = dash.getRange(cellA1).getDataValidation();
   if (!curRule) return;
   const vals = curRule.getCriteriaValues()[0] || [];
   if (vals.indexOf(userName) === -1) {
     const next = vals.concat([userName]);
-    dash.getRange('C4').setDataValidation(
+    dash.getRange(cellA1).setDataValidation(
       SpreadsheetApp.newDataValidation().requireValueInList(next, true).setAllowInvalid(false).build()
     );
   }
