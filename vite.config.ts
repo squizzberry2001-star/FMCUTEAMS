@@ -1,6 +1,24 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+/** Stamp dist/sw.js with a unique build ID on every production build so open tabs/PWAs auto-reload onto fresh bundles */
+function swAutoVersionPlugin(): Plugin {
+  return {
+    name: 'fmcu-sw-auto-version',
+    closeBundle() {
+      const swPath = path.resolve(__dirname, 'dist', 'sw.js');
+      if (!fs.existsSync(swPath)) return;
+      const buildId = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14);
+      const src = fs.readFileSync(swPath, 'utf8');
+      const stamped = src.replace(/__FMCU_BUILD_ID__/g, buildId);
+      if (stamped !== src) {
+        fs.writeFileSync(swPath, stamped, 'utf8');
+      }
+    },
+  };
+}
 
 /** Local dev mirror for Vercel Serverless API routes (/api/proxy and /api/sheets/sync) */
 function nsoLocalApiPlugin(): Plugin {
@@ -91,7 +109,7 @@ function nsoLocalApiPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), nsoLocalApiPlugin()],
+  plugins: [react(), nsoLocalApiPlugin(), swAutoVersionPlugin()],
   resolve: {
     alias: {
       '@nso': path.resolve(__dirname, 'src/nso'),

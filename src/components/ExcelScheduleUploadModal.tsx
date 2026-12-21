@@ -215,7 +215,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                   Upload Schedule by Excel
                 </h3>
                 <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200/80 shrink-0">
-                  Auto Extract FMCU
+                  Auto Extract • Multi-Lokasi
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-medium truncate">
@@ -592,7 +592,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                           </td>
                         </tr>
                       ) : (
-                        displayedPreviewAgendas.slice(0, 100).map((ag, i) => (
+                        displayedPreviewAgendas.slice(0, 250).map((ag, i) => (
                           <tr key={ag.id || i} className="hover:bg-slate-50 transition-colors">
                             <td className="py-2 px-3 whitespace-nowrap font-bold text-slate-900">
                               <div>{ag.date}</div>
@@ -636,9 +636,9 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                   </table>
                 </div>
 
-                {displayedPreviewAgendas.length > 100 && (
+                {displayedPreviewAgendas.length > 250 && (
                   <p className="text-[10px] text-slate-400 text-right pr-1">
-                    Menampilkan 100 dari {displayedPreviewAgendas.length} agenda preview
+                    Menampilkan 250 dari {displayedPreviewAgendas.length} agenda preview
                   </p>
                 )}
               </div>

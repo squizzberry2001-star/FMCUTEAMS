@@ -1441,22 +1441,32 @@ async function syncSchedulesToD1Delta(
       return !prevSig || prevSig !== scheduleD1DiffSignature(it);
     });
 
+    const deleteIdSet = new Set<string>();
     if (Array.isArray(options.removedAgendaIds)) {
-      idsToDelete = options.removedAgendaIds.filter((id) => existingSigById.has(String(id)));
-    } else {
-      // Safe fallback (e.g. offline retry queue): only remove superseded duplicates on covered (date, pic) slots
-      const coveredDatePicKeys = new Set<string>();
-      for (const it of enriched) {
-        const ymd = normalizeScheduleDateYmd(it.date);
-        const picKey = normalizePicMergeKey(it.pic);
-        if (ymd && picKey) coveredDatePicKeys.add(`${ymd}|${picKey}`);
+      for (const id of options.removedAgendaIds) {
+        if (existingSigById.has(String(id))) deleteIdSet.add(String(id));
       }
-      idsToDelete = Array.from(existingSigById.keys()).filter((id) => {
-        if (finalIdSet.has(id)) return false;
-        const slot = existingDatePicById.get(id);
-        return Boolean(slot && coveredDatePicKeys.has(slot));
-      });
     }
+
+    // Also remove any orphaned/superseded D1 rows on the exact (date, pic) slots covered by this upload
+    const slotSource =
+      Array.isArray(options.deltaAgendas) && options.deltaAgendas.length > 0
+        ? options.deltaAgendas
+        : enriched;
+    const coveredDatePicKeys = new Set<string>();
+    for (const it of slotSource) {
+      const ymd = normalizeScheduleDateYmd(it.date);
+      const picKey = normalizePicMergeKey(it.pic);
+      if (ymd && picKey) coveredDatePicKeys.add(`${ymd}|${picKey}`);
+    }
+    for (const id of existingSigById.keys()) {
+      if (finalIdSet.has(id)) continue;
+      const slot = existingDatePicById.get(id);
+      if (slot && coveredDatePicKeys.has(slot)) {
+        deleteIdSet.add(id);
+      }
+    }
+    idsToDelete = Array.from(deleteIdSet);
   } else if (Array.isArray(options.deltaAgendas) && options.deltaAgendas.length > 0) {
     const enrichedById = new Map(enriched.map((it) => [String(it.id), it]));
     itemsToUpsert = options.deltaAgendas

@@ -1,4 +1,5 @@
-const CACHE_NAME = 'fmcu-teams-pwa-v4';
+const SW_BUILD_ID = '__FMCU_BUILD_ID__';
+const CACHE_NAME = 'fmcu-teams-pwa-v5-' + SW_BUILD_ID;
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
