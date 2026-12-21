@@ -595,13 +595,9 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
         const importedIds = new Set(pending.agendas.map((a) => String(a.id)));
         await cleanGasTombstonesForIds(importedIds, false);
         const gasOk = await pushCollectionWithFallback(GAS_VAULT_API_URL, 'schedules', enriched, {
-          singleItemAction: 'db_save_schedule',
-          singleItemKey: 'schedule',
-          deleteItemAction: 'db_delete_schedule',
-          deleteIdKey: 'scheduleId',
-          concurrency: 4,
-          maxDirectCollectionBytes: 4_000_000,
-          timeoutMs: 40_000,
+          disablePerItemFallback: true,
+          maxDirectCollectionBytes: 15_000_000,
+          timeoutMs: 45_000,
         });
         if (gasOk) {
           clearPendingSchedulesQueue();
@@ -984,6 +980,7 @@ async function pushCollectionWithFallback(
     concurrency?: number;
     maxDirectCollectionBytes?: number;
     timeoutMs?: number;
+    disablePerItemFallback?: boolean;
   } = {}
 ): Promise<boolean> {
   const isD1 = url === CLOUDFLARE_D1_API_URL;
@@ -1008,11 +1005,20 @@ async function pushCollectionWithFallback(
     if (isCloudRespSuccess(resp)) {
       return true;
     }
-    // CRITICAL: If D1 quota/5xx tripped OR collection is large (>250 items), NEVER explode into
-    // thousands of per-item HTTP calls that hammer the server & stall the browser!
-    if (items.length === 0 || (isD1 && isD1QuotaExhausted()) || items.length > 250) {
+    // CRITICAL: If D1 quota/5xx tripped, per-item fallback is explicitly disabled (e.g. GAS schedules),
+    // OR collection is large (>250 items), NEVER fall back to destructive/explosive per-item calls!
+    if (
+      options.disablePerItemFallback ||
+      items.length === 0 ||
+      (isD1 && isD1QuotaExhausted()) ||
+      items.length > 250
+    ) {
       return false;
     }
+  }
+
+  if (options.disablePerItemFallback) {
+    return false;
   }
 
   if (isD1 && isD1QuotaExhausted()) {
@@ -1596,13 +1602,9 @@ export async function pushAllSchedulesToCloud(
           'schedules',
           enriched,
           {
-            singleItemAction: 'db_save_schedule',
-            singleItemKey: 'schedule',
-            deleteItemAction: 'db_delete_schedule',
-            deleteIdKey: 'scheduleId',
-            concurrency: 4,
-            maxDirectCollectionBytes: 4_000_000,
-            timeoutMs: 40_000,
+            disablePerItemFallback: true,
+            maxDirectCollectionBytes: 15_000_000,
+            timeoutMs: 45_000,
           }
         );
         if (cleanUsers) {
@@ -1728,6 +1730,113 @@ export async function pushAllSchedulesToCloud(
 }
 
 /**
+ * SAFE single-schedule upsert on GAS Vault using read-merge-save (`db_save_collection`)
+ * with strict anti-wipe guards.
+ *
+ * CRITICAL: NEVER call GAS `action: 'db_save_schedule'`! On large (>2 MB) schedules collections,
+ * GAS `db_save_schedule` can reset the entire schedules collection to a 1-row array.
+ */
+async function safeUpsertSingleScheduleInGas(enriched: Record<string, any>): Promise<boolean> {
+  try {
+    const [getRes, idbSnap] = await Promise.all([
+      postCloudEndpoint(
+        GAS_VAULT_API_URL,
+        { action: 'db_get_collection', collection: 'schedules' },
+        { timeoutMs: 25_000, retries: 1 }
+      ),
+      loadAgendasFromIdb().catch(() => null),
+    ]);
+
+    if (!isCloudRespSuccess(getRes) || !Array.isArray(getRes.data)) {
+      console.warn('[FMCU CloudSync] Aborting GAS single-schedule upsert: failed to read live collection.');
+      return false;
+    }
+
+    const existing = getRes.data;
+    const localKnownCount = Array.isArray(idbSnap?.agendas) ? idbSnap.agendas.length : 0;
+
+    // Anti-wipe guard: NEVER save if GAS returned an unexpectedly tiny/corrupt array vs known local history
+    if (existing.length === 0 && localKnownCount > 1) {
+      console.warn('[FMCU CloudSync] Aborting GAS single-schedule upsert: empty remote read vs local count', localKnownCount);
+      return false;
+    }
+    if (localKnownCount >= 10 && existing.length < Math.floor(localKnownCount * 0.5)) {
+      console.warn(
+        `[FMCU CloudSync] Aborting GAS single-schedule upsert: remote (${existing.length}) < 50% of local (${localKnownCount}).`
+      );
+      return false;
+    }
+
+    const targetId = String(enriched.id);
+    let replaced = false;
+    const merged = existing.map((item: any) => {
+      if (item && String(item.id) === targetId) {
+        replaced = true;
+        return enriched;
+      }
+      return item;
+    });
+    if (!replaced) {
+      merged.push(enriched);
+    }
+
+    if (merged.length < existing.length) {
+      return false;
+    }
+
+    const saveRes = await postCloudEndpoint(
+      GAS_VAULT_API_URL,
+      {
+        action: 'db_save_collection',
+        collection: 'schedules',
+        data: merged,
+      },
+      { timeoutMs: 45_000, retries: 1 }
+    );
+    return isCloudRespSuccess(saveRes);
+  } catch (err) {
+    console.warn('[FMCU CloudSync] safeUpsertSingleScheduleInGas warning:', err);
+    return false;
+  }
+}
+
+/**
+ * SAFE single-schedule delete on GAS Vault using read-filter-save (`db_save_collection`).
+ * NEVER calls `db_delete_schedule` (which risks wiping large collections on parse/read errors).
+ */
+async function safeDeleteSingleScheduleInGas(cleanId: string): Promise<boolean> {
+  try {
+    const getRes = await postCloudEndpoint(
+      GAS_VAULT_API_URL,
+      { action: 'db_get_collection', collection: 'schedules' },
+      { timeoutMs: 25_000, retries: 1 }
+    );
+    if (!isCloudRespSuccess(getRes) || !Array.isArray(getRes.data) || getRes.data.length === 0) {
+      return false;
+    }
+    const existing = getRes.data;
+    const filtered = existing.filter((item: any) => item && String(item.id) !== cleanId);
+    // Strict guard: only save if exactly the target row(s) were removed
+    if (filtered.length === existing.length || existing.length - filtered.length > 3) {
+      return false;
+    }
+    const saveRes = await postCloudEndpoint(
+      GAS_VAULT_API_URL,
+      {
+        action: 'db_save_collection',
+        collection: 'schedules',
+        data: filtered,
+      },
+      { timeoutMs: 45_000, retries: 1 }
+    );
+    return isCloudRespSuccess(saveRes);
+  } catch (err) {
+    console.warn('[FMCU CloudSync] safeDeleteSingleScheduleInGas warning:', err);
+    return false;
+  }
+}
+
+/**
  * Push a single added or updated ScheduleAgenda to Cloudflare D1 and GAS Vault
  */
 export async function pushSingleAgendaToCloud(agenda: ScheduleAgenda): Promise<CloudSyncResult> {
@@ -1736,7 +1845,7 @@ export async function pushSingleAgendaToCloud(agenda: ScheduleAgenda): Promise<C
   const enriched = enrichAgendaForCloud(agenda);
   broadcastLocalSync({ type: 'SCHEDULE_SAVED', agenda });
 
-  const [d1Resp, gasResp] = await Promise.all([
+  const [d1Resp, gasSynced] = await Promise.all([
     postCloudEndpoint(
       CLOUDFLARE_D1_API_URL,
       {
@@ -1746,18 +1855,10 @@ export async function pushSingleAgendaToCloud(agenda: ScheduleAgenda): Promise<C
       },
       { keepalive: true, timeoutMs: 15_000, retries: 1 }
     ),
-    postCloudEndpoint(
-      GAS_VAULT_API_URL,
-      {
-        action: 'db_save_schedule',
-        schedule: enriched,
-      },
-      { keepalive: true, timeoutMs: 20_000, retries: 1 }
-    ),
+    safeUpsertSingleScheduleInGas(enriched),
   ]);
 
   const d1Synced = isCloudRespSuccess(d1Resp);
-  const gasSynced = isCloudRespSuccess(gasResp);
 
   return {
     ok: d1Synced || gasSynced,
@@ -1791,15 +1892,8 @@ export async function deleteAgendaFromCloud(agendaId: string): Promise<void> {
     { keepalive: true, timeoutMs: 12_000 }
   );
 
-  // 2. Delete from GAS Vault
-  const gasSchedulePromise = postCloudEndpoint(
-    GAS_VAULT_API_URL,
-    {
-      action: 'db_delete_schedule',
-      scheduleId: cleanId,
-    },
-    { keepalive: true, timeoutMs: 15_000 }
-  );
+  // 2. Delete safely from GAS Vault (read-filter-save; NEVER calls destructive db_delete_schedule)
+  const gasSchedulePromise = safeDeleteSingleScheduleInGas(cleanId);
 
   // 3. Save tombstone to GAS Vault 'deleted_schedules' so all devices/roles pick it up
   const tombstonePromise = (async () => {
