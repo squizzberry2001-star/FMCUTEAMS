@@ -84,6 +84,8 @@ export interface VisitReportData {
 
   // Store Assignment & Spreadsheet CA
   spreadsheetUrl: string;
+  pdfUrl?: string;
+  qscPdfUrl?: string;
   assignmentNotes: string;
   status: 'DRAFT' | 'SUBMITTED';
   submittedAt?: string;

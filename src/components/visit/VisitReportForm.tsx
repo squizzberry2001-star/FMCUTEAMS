@@ -2951,12 +2951,15 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         <VisitPdfPreview
           data={formData}
           onBack={() => setShowPreview(false)}
-          onSyncGdrive={() => {
+          onSyncGdrive={(syncRes) => {
             setFormData((prev) => ({
               ...prev,
               gasSyncStatus: 'synced',
               status: 'SUBMITTED',
-              submittedAt: prev.submittedAt || new Date().toISOString()
+              submittedAt: prev.submittedAt || new Date().toISOString(),
+              pdfUrl: syncRes?.pdfUrl || prev.pdfUrl,
+              qscPdfUrl: syncRes?.qscPdfUrl || prev.qscPdfUrl,
+              spreadsheetUrl: syncRes?.caSpreadsheetUrl || prev.spreadsheetUrl,
             }));
           }}
         />

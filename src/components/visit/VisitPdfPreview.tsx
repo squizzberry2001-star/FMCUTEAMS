@@ -46,7 +46,7 @@ import {
 interface VisitPdfPreviewProps {
   data: VisitReportData;
   onBack: () => void;
-  onSyncGdrive?: () => Promise<void> | void;
+  onSyncGdrive?: (syncRes?: GDriveSyncResult) => Promise<void> | void;
 }
 
 const PdfCanvasPage: React.FC<{
@@ -643,7 +643,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
       triggerCelebrationConfetti();
       if (onSyncGdrive) {
         try {
-          onSyncGdrive();
+          onSyncGdrive(result);
         } catch (e) {
           console.warn('onSyncGdrive callback error:', e);
         }

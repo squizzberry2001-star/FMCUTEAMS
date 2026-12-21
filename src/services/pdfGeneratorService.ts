@@ -1,5 +1,6 @@
 import type { jsPDF as JsPDFInstance } from 'jspdf';
 import { VisitReportData, ObservationFinding, EvidencePhoto } from '../types/visitReport';
+import { notifyMonitoringSheetVisitSubmit } from './monitoringSheetSyncService';
 
 export interface HtmlSlide {
   id: string;
@@ -2041,7 +2042,15 @@ export async function syncReportToGoogleDrive(
     message: result.message
   };
 
+  if (result.pdfUrl) {
+    report.pdfUrl = result.pdfUrl;
+  }
+  if (result.qscPdfUrl) {
+    report.qscPdfUrl = result.qscPdfUrl;
+  }
+
   saveGDriveReportRegistryEntry(report, syncRes);
+  notifyMonitoringSheetVisitSubmit(report, syncRes);
   return syncRes;
 }
 

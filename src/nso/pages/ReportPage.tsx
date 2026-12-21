@@ -10,6 +10,7 @@ import { loadRemoteReport, subscribeReport } from '@nso/lib/remoteStore';
 import { ReportData } from '@nso/lib/types';
 import { exportReportToPdf } from '@nso/lib/pdfExport';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
+import { notifyMonitoringSheetNsoExport } from '../../services/monitoringSheetSyncService';
 
 export default function ReportPage() {
   const [showCoffeePopup, setShowCoffeePopup] = useState(true);
@@ -65,6 +66,7 @@ export default function ReportPage() {
         `Regional Bestie NSO Report - ${report.storeName}`,
         ({ stage }) => setProgressText(stage)
       );
+      notifyMonitoringSheetNsoExport(report);
     } catch (err) {
       console.error('Export PDF NSO gagal:', err);
       const detail = err instanceof Error ? err.message : String(err || '');

@@ -1,0 +1,1415 @@
+/**
+ * ============================================================================
+ * FMCU TEAMS — REALTIME MONITORING AUTO-SYNC & INSTANT WEBHOOK (GOOGLE APPS SCRIPT)
+ * ============================================================================
+ * Spreadsheet Target : Visit Store Bestie (1l27YUUQ5ZTFtYikIS6v14o-oIKqoywyAGEDJPOT6Ges)
+ * Akun Eksekusi      : regional.bestie@familymartindonesia.com
+ *
+ * FITUR UTAMA:
+ * 1. Auto-Sync 24/7 (Time-Driven Trigger tiap 15 menit / 1 jam):
+ *    - Menarik jadwal live dari GAS Vault ('schedules')
+ *    - Menarik laporan Visit live dari Cloudflare D1 ('reports') + fallback GAS ('visit_reports')
+ *    - Menarik laporan NSO live dari Firebase Firestore ('nso-system/stores')
+ *    - Memindai Google Drive untuk link PDF terbaru (Hasil Kunjungan, QSC, Regional Bestie NSO Report)
+ *    - Membaca kotak masuk & terkirim Gmail (GmailApp) untuk mendeteksi email laporan & tanggal kirim otomatis
+ *    - Membaca catatan manual ('Tidak Visit', izin sakit, ganti off) dari tab asli 'Agenda Visit' & 'Summary Visit Bestie'
+ *      secara READ-ONLY (TIDAK PERNAH mengubah 3 tab asli!)
+ *    - Mempertahankan centang 'Verifikasi Admin' yang sudah dicentang manual
+ *    - Menulis hyperlink native yang 100% bisa langsung diklik
+ *
+ * 2. Instant Webhook (doPost):
+ *    - Menerima notifikasi langsung dari Web App FMCU Teams saat user klik Submit / Sync GDrive Visit
+ *      atau Download PDF NSO — langsung memperbarui baris terkait dalam <1 detik!
+ *
+ * CARA PASANG (3 MENIT):
+ * 1. Buka Spreadsheet "Visit Store Bestie" menggunakan akun regional.bestie@familymartindonesia.com
+ * 2. Klik menu: Extensions -> Apps Script
+ * 3. Hapus isi default Code.gs, lalu tempel SEMUA kode ini -> klik Simpan (Ctrl+S)
+ * 4. Refresh Spreadsheet -> akan muncul menu baru "🔄 FMCU Sync Realtime" di toolbar atas
+ * 5. Klik "🔄 FMCU Sync Realtime" -> "▶ Sync Semua Data Sekarang" (izinkan akses Sheets, Drive, Gmail, URLFetch)
+ * 6. Klik "🔄 FMCU Sync Realtime" -> "⏰ Aktifkan Auto-Sync Tiap 15 Menit"
+ * 7. (Untuk Webhook Instant dari Web App):
+ *    - Di Apps Script klik Deploy -> New deployment -> pilih "Web app"
+ *    - Execute as: Me (regional.bestie@familymartindonesia.com)
+ *    - Who has access: Anyone
+ *    - Klik Deploy -> Salin Web App URL (akhiran /exec) -> masukkan ke Vercel env VITE_MONITORING_SHEET_WEBHOOK_URL
+ * ============================================================================
+ */
+
+const CONFIG = {
+  SPREADSHEET_ID: '1l27YUUQ5ZTFtYikIS6v14o-oIKqoywyAGEDJPOT6Ges',
+  D1_API_URL: 'https://fmcuonegatesystem-edge-api.pages.dev/api',
+  GAS_VAULT_URL: 'https://script.google.com/macros/s/AKfycbxC29L4Cb3NNvUl4IRe0MGDnrluvCvv1neuTjQieA8j7C4n7zgGfQ3dMA8SLXYBG0AWtw/exec',
+  FIRESTORE_NSO_URL:
+    'https://firestore.googleapis.com/v1/projects/nso-system/databases/(default)/documents/stores?pageSize=300' +
+    '&mask.fieldPaths=storeName&mask.fieldPaths=storeKey&mask.fieldPaths=updatedAt' +
+    '&mask.fieldPaths=reportData.storeName&mask.fieldPaths=reportData.storeKey&mask.fieldPaths=reportData.updatedAt' +
+    '&mask.fieldPaths=reportData.general&mask.fieldPaths=reportData.crews&mask.fieldPaths=reportData.speedGroups',
+  DRIVE_VISIT_ROOT_ID: '17tAUOQ81qtIDz5SlFMRu0VE9SLBkuHmj', // 01. VISIT BESTIE 2026
+  DRIVE_REPORT_ROOT_ID: '15Nb6vesuhbx5yZCqHekV8Fo5e9kyB0i8', // 05. VISIT STORE
+  START_DATE_FILTER: '2026-11-01', // Tarik seluruh jadwal mulai Nov 2026 sampai seterusnya
+  GMAIL_LOOKBACK_DAYS: 120,
+  TABS: {
+    // 3 tab asli (READ-ONLY — TIDAK PERNAH DIUBAH!)
+    ORIG_AGENDA_VISIT: 'Agenda Visit',
+    ORIG_SUMMARY: 'Summary Visit Bestie',
+    // 4 tab baru realtime
+    DASHBOARD: 'Dashboard Interaktif',
+    VISIT: 'Laporan Visit Realtime',
+    NSO: 'Laporan NSO Realtime',
+    COMBINED: 'Rekap Gabungan User',
+  },
+};
+
+// ============================================================================
+// 1. MENU TOOLBAR SPREADSHEET & TRIGGER SETUP
+// ============================================================================
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('🔄 FMCU Sync Realtime')
+    .addItem('▶ Sync Semua Data Sekarang (Jadwal + App + Drive + Gmail)', 'syncAllMonitoringRealtime')
+    .addSeparator()
+    .addItem('⏰ Aktifkan Auto-Sync Tiap 15 Menit', 'setupAutoSyncTrigger15Min')
+    .addItem('⏰ Aktifkan Auto-Sync Tiap 1 Jam', 'setupAutoSyncTrigger1Hour')
+    .addItem('⏹ Matikan Auto-Sync', 'removeAutoSyncTriggers')
+    .addToUi();
+}
+
+function setupAutoSyncTrigger15Min() {
+  removeAutoSyncTriggers_(true);
+  ScriptApp.newTrigger('syncAllMonitoringRealtime')
+    .timeBased()
+    .everyMinutes(15)
+    .create();
+  safeAlert_('✅ Auto-Sync aktif setiap 15 menit! Laporan Visit, NSO, PDF Drive, dan Gmail akan selalu update otomatis.');
+}
+
+function setupAutoSyncTrigger1Hour() {
+  removeAutoSyncTriggers_(true);
+  ScriptApp.newTrigger('syncAllMonitoringRealtime')
+    .timeBased()
+    .everyHours(1)
+    .create();
+  safeAlert_('✅ Auto-Sync aktif setiap 1 jam! Laporan akan selalu update otomatis.');
+}
+
+function removeAutoSyncTriggers() {
+  removeAutoSyncTriggers_(false);
+}
+
+function removeAutoSyncTriggers_(silent) {
+  const triggers = ScriptApp.getProjectTriggers();
+  let removed = 0;
+  triggers.forEach(function (t) {
+    if (t.getHandlerFunction() === 'syncAllMonitoringRealtime') {
+      ScriptApp.deleteTrigger(t);
+      removed++;
+    }
+  });
+  if (!silent) {
+    safeAlert_('⏹ Auto-Sync dimatikan (' + removed + ' trigger dihapus).');
+  }
+}
+
+function safeAlert_(msg) {
+  try {
+    SpreadsheetApp.getUi().alert(msg);
+  } catch (e) {
+    Logger.log(msg);
+  }
+}
+
+// ============================================================================
+// 2. INSTANT WEBHOOK ENDPOINT (DIPANGGIL LANGSUNG DARI WEB APP FMCU TEAMS)
+// ============================================================================
+function doGet(e) {
+  return ContentService.createTextOutput(
+    JSON.stringify({
+      status: 'ONLINE',
+      service: 'FMCU Monitoring Auto-Sync Webhook',
+      timestamp: new Date().toISOString(),
+    })
+  ).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(25000);
+    const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
+    const body = JSON.parse(rawBody);
+    const eventType = String(body.event || body.action || '').trim();
+
+    if (eventType === 'trigger_full_sync') {
+      const summary = syncAllMonitoringRealtime();
+      return jsonResponse_({ status: 'SUCCESS', event: 'trigger_full_sync', summary: summary });
+    }
+
+    if (eventType === 'visit_submitted' || eventType === 'visit_updated') {
+      const result = handleInstantVisitWebhook_(body);
+      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+    }
+
+    if (eventType === 'nso_exported' || eventType === 'nso_updated') {
+      const result = handleInstantNsoWebhook_(body);
+      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+    }
+
+    return jsonResponse_({ status: 'IGNORED', message: 'Unknown event: ' + eventType });
+  } catch (err) {
+    return jsonResponse_({ status: 'ERROR', message: String(err && err.message ? err.message : err) });
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (ignore) {}
+  }
+}
+
+function jsonResponse_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * Upsert 1 baris Visit secara instant (<1 detik) saat user Submit / Sync GDrive di Web App
+ */
+function handleInstantVisitWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  if (!visitSheet || !combinedSheet) {
+    return { skipped: true, reason: 'Target tabs not found' };
+  }
+
+  const date = toYmd_(payload.visitDate || payload.date) || todayYmd_();
+  const pic = String(payload.visitorName || payload.pic || '').trim() || '-';
+  const storeCode = String(payload.storeCode || '-').replace(/^STORE$/i, '-').trim() || '-';
+  const storeName = String(payload.storeName || '-').trim();
+  const actualIn = String(payload.actualIn || '-').trim() || '-';
+  const actualOut = String(payload.actualOut || '-').trim() || '-';
+  const obsCount = Number(payload.obsCount || 0);
+  const photoCount = Number(payload.photoCount || 0);
+  const pdfUrl = String(payload.pdfUrl || '').trim();
+  const qscPdfUrl = String(payload.qscPdfUrl || '').trim();
+  const statusForm =
+    (String(payload.status || '').toUpperCase() === 'SUBMITTED' ? 'SUBMITTED' : 'DRAFT') +
+    ' (' + obsCount + ' Obs, ' + photoCount + ' Foto)';
+  const statusEmail = payload.emailSent ? 'Sudah Email' : 'Sudah Submit / PDF Drive';
+  const today = todayYmd_();
+  const ket =
+    obsCount + ' temuan, ' + photoCount + ' foto' + (pdfUrl ? ' | Sync instant dari Web App' : ' | Submitted di Web App');
+
+  // Cari baris yang cocok di Laporan Visit Realtime (by Date + PIC + StoreCode/StoreName)
+  const lastRow = Math.max(4, visitSheet.getLastRow());
+  let matchRow = -1;
+  if (lastRow >= 5) {
+    const existing = visitSheet.getRange(5, 1, lastRow - 4, 15).getDisplayValues();
+    for (let i = 0; i < existing.length; i++) {
+      const rDate = toYmd_(existing[i][1]);
+      const rPic = existing[i][2];
+      const rCode = String(existing[i][3] || '').trim();
+      const rStore = existing[i][4];
+      if (
+        rDate === date &&
+        picsMatch_(rPic, pic) &&
+        ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))
+      ) {
+        matchRow = 5 + i;
+        break;
+      }
+    }
+  }
+
+  const targetRow = matchRow !== -1 ? matchRow : lastRow + 1;
+  const rowNo = targetRow - 4;
+  visitSheet.getRange(targetRow, 1, 1, 11).setValues([
+    [rowNo, date, pic, storeCode, storeName, 'Visit Terlaksana', actualIn, actualOut, statusForm, statusEmail, today],
+  ]);
+  visitSheet.getRange(targetRow, 4).setNumberFormat('@').setValue(storeCode);
+  applyRichLinkCell_(visitSheet.getRange(targetRow, 12), pdfUrl, pdfUrl ? 'Buka PDF Laporan' : 'Belum di Drive');
+  applyRichLinkCell_(visitSheet.getRange(targetRow, 13), qscPdfUrl, qscPdfUrl ? 'Buka PDF QSC' : '-');
+  if (matchRow === -1) {
+    visitSheet.getRange(targetRow, 14).insertCheckboxes().setValue(Boolean(pdfUrl));
+  } else if (pdfUrl) {
+    visitSheet.getRange(targetRow, 14).setValue(true);
+  }
+  visitSheet.getRange(targetRow, 15).setValue(ket);
+
+  // Upsert juga di Rekap Gabungan User agar Dashboard Interaktif (KPI + FILTER) berubah detik itu juga!
+  upsertCombinedRow_(combinedSheet, {
+    date: date,
+    pic: pic,
+    kategori: 'Visit Store',
+    storeCode: storeCode,
+    storeName: storeName,
+    statusAktual: 'Visit Terlaksana',
+    detailAktual:
+      (actualIn !== '-' ? 'IN ' + actualIn + ' | ' : '') +
+      (actualOut !== '-' ? 'OUT ' + actualOut + ' | ' : '') +
+      statusForm,
+    statusRingkas: 'Sudah Report / PDF',
+    pdfUrl: pdfUrl,
+    keterangan: ket,
+  });
+
+  ensureUserInDashboard_(ss, pic);
+  return { action: matchRow !== -1 ? 'updated' : 'inserted', row: targetRow, storeName: storeName };
+}
+
+/**
+ * Upsert 1 baris NSO secara instant (<1 detik) saat Facilitator download/export PDF NSO di Web App
+ */
+function handleInstantNsoWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const nsoSheet = ss.getSheetByName(CONFIG.TABS.NSO);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  if (!nsoSheet || !combinedSheet) {
+    return { skipped: true, reason: 'Target tabs not found' };
+  }
+
+  const date = toYmd_(payload.date) || todayYmd_();
+  const storeCode = String(payload.storeCode || '-').trim() || '-';
+  const storeName = String(payload.storeName || '-').trim();
+  const facilitator = String(payload.facilitator || '-').trim();
+  const crewsCount = Number(payload.crewsCount || 0);
+  const groupsCount = Number(payload.groupsCount || 0);
+  const pdfUrl = String(payload.pdfUrl || '').trim();
+  const today = todayYmd_();
+
+  const lastRow = Math.max(4, nsoSheet.getLastRow());
+  let matchRow = -1;
+  let existingPics = facilitator;
+  if (lastRow >= 5) {
+    const existing = nsoSheet.getRange(5, 1, lastRow - 4, 14).getDisplayValues();
+    for (let i = 0; i < existing.length; i++) {
+      const rCode = String(existing[i][2] || '').trim();
+      const rStore = existing[i][3];
+      if ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName)) {
+        matchRow = 5 + i;
+        existingPics = existing[i][5] || facilitator;
+        break;
+      }
+    }
+  }
+
+  const targetRow = matchRow !== -1 ? matchRow : lastRow + 1;
+  const statusForm = 'Sudah Isi di App (' + crewsCount + ' Crew, ' + groupsCount + ' Grup)';
+  const statusDrive = pdfUrl ? 'Sudah di Drive' : (matchRow !== -1 ? nsoSheet.getRange(matchRow, 11).getDisplayValue() : 'Belum di Drive');
+  const ket =
+    (payload.regionalManager ? 'RM: ' + payload.regionalManager + ' | ' : '') +
+    (payload.areaManager ? 'AM: ' + payload.areaManager + ' | ' : '') +
+    'Export PDF NSO dari Web App (' + today + ')';
+
+  if (matchRow === -1) {
+    nsoSheet.getRange(targetRow, 1, 1, 11).setValues([
+      [targetRow - 4, date, storeCode, storeName, 'Simulasi NSO', existingPics, facilitator, statusForm, crewsCount || '-', today, statusDrive],
+    ]);
+    nsoSheet.getRange(targetRow, 3).setNumberFormat('@').setValue(storeCode);
+    applyRichLinkCell_(nsoSheet.getRange(targetRow, 12), pdfUrl, pdfUrl ? 'Buka PDF NSO' : 'Belum di Drive');
+    nsoSheet.getRange(targetRow, 13).insertCheckboxes().setValue(Boolean(pdfUrl));
+    nsoSheet.getRange(targetRow, 14).setValue(ket);
+  } else {
+    nsoSheet.getRange(targetRow, 7, 1, 4).setValues([[facilitator, statusForm, crewsCount || '-', today]]);
+    if (pdfUrl) {
+      nsoSheet.getRange(targetRow, 11).setValue('Sudah di Drive');
+      applyRichLinkCell_(nsoSheet.getRange(targetRow, 12), pdfUrl, 'Buka PDF NSO');
+      nsoSheet.getRange(targetRow, 13).setValue(true);
+    }
+    nsoSheet.getRange(targetRow, 14).setValue(ket);
+  }
+
+  // Update semua PIC di Rekap Gabungan User
+  const picList = String(existingPics || facilitator)
+    .split(',')
+    .map(function (x) { return x.trim(); })
+    .filter(Boolean);
+  picList.forEach(function (p) {
+    upsertCombinedRow_(combinedSheet, {
+      date: date,
+      pic: p,
+      kategori: 'NSO',
+      storeCode: storeCode,
+      storeName: storeName,
+      statusAktual: 'Simulasi NSO',
+      detailAktual: 'Form NSO App (' + crewsCount + ' Crew)',
+      statusRingkas: pdfUrl ? 'Sudah Report / PDF' : 'Belum Report / Pending',
+      pdfUrl: pdfUrl,
+      keterangan: ket,
+    });
+    ensureUserInDashboard_(ss, p);
+  });
+
+  return { action: matchRow !== -1 ? 'updated' : 'inserted', row: targetRow, storeName: storeName };
+}
+
+// ============================================================================
+// 3. FULL REALTIME AUTO-SYNC ENGINE (JADWAL + D1/GAS + FIRESTORE + DRIVE + GMAIL)
+// ============================================================================
+function syncAllMonitoringRealtime() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const ss = getTargetSpreadsheet_();
+    const today = todayYmd_();
+
+    // 1. Baca semua sumber live
+    const liveSchedules = fetchGasCollection_('schedules');
+    const appVisitReports = fetchMergedVisitReports_();
+    const nsoFirestore = fetchFirestoreNsoDocs_();
+    const driveIndex = scanGoogleDrivePdfs_();
+    const gmailIndex = scanGmailReportEmails_();
+    const origNotes = readOriginalVisitTabsReadOnly_(ss);
+
+    // Simpan status centang manual Verifikasi Admin sebelum refresh
+    const visitChecks = readExistingCheckboxes_(ss.getSheetByName(CONFIG.TABS.VISIT), 14, [1, 2, 4]);
+    const nsoChecks = readExistingCheckboxes_(ss.getSheetByName(CONFIG.TABS.NSO), 13, [1, 3]);
+
+    // 2. Rekonsiliasi Visit Store
+    const visitRows = buildVisitRows_(liveSchedules, appVisitReports, driveIndex, gmailIndex, origNotes, today);
+
+    // 3. Rekonsiliasi NSO
+    const nsoResult = buildNsoRows_(liveSchedules, nsoFirestore, driveIndex, gmailIndex, today);
+    const nsoRows = nsoResult.events;
+    const nsoPerUser = nsoResult.perUser;
+
+    // 4. Gabungkan untuk Engine Dashboard Interaktif (terbaru di atas)
+    const combinedRows = buildCombinedRows_(visitRows, nsoRows, nsoPerUser);
+
+    // 5. Tulis ke 3 tab data (TIDAK PERNAH menyentuh 3 tab asli!)
+    writeVisitSheet_(ss.getSheetByName(CONFIG.TABS.VISIT), visitRows, visitChecks);
+    writeNsoSheet_(ss.getSheetByName(CONFIG.TABS.NSO), nsoRows, nsoChecks);
+    writeCombinedSheet_(ss.getSheetByName(CONFIG.TABS.COMBINED), combinedRows);
+
+    // 6. Perbarui daftar User unik & Dropdown Filter di Dashboard Interaktif jika ada user baru
+    const allUsers = collectAllUsers_(visitRows, nsoPerUser);
+    syncDashboardUsersAndDropdown_(ss.getSheetByName(CONFIG.TABS.DASHBOARD), allUsers);
+
+    const summary = {
+      syncedAt: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB',
+      visitCount: visitRows.length,
+      nsoCount: nsoRows.length,
+      combinedCount: combinedRows.length,
+      drivePdfsFound: driveIndex.visit.length + driveIndex.qsc.length + driveIndex.nso.length,
+      gmailEmailsMatched: gmailIndex.length,
+      usersCount: allUsers.length,
+    };
+    Logger.log('FMCU Auto-Sync OK: ' + JSON.stringify(summary));
+    return summary;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ============================================================================
+// 4. DATA FETCHERS (GAS VAULT, CLOUDFLARE D1, FIRESTORE, GOOGLE DRIVE, GMAIL)
+// ============================================================================
+function fetchGasCollection_(collection) {
+  try {
+    const res = UrlFetchApp.fetch(CONFIG.GAS_VAULT_URL + '?t=' + Date.now(), {
+      method: 'post',
+      contentType: 'text/plain;charset=utf-8',
+      payload: JSON.stringify({ action: 'db_get_collection', collection: collection }),
+      muteHttpExceptions: true,
+    });
+    if (res.getResponseCode() === 200) {
+      const json = JSON.parse(res.getContentText());
+      if (json && Array.isArray(json.data)) return json.data;
+    }
+  } catch (e) {
+    Logger.log('fetchGasCollection_ error (' + collection + '): ' + e);
+  }
+  return [];
+}
+
+function fetchMergedVisitReports_() {
+  const byAgenda = {};
+  const gasList = fetchGasCollection_('visit_reports');
+  gasList.forEach(function (r) {
+    if (r && r.agendaId) byAgenda[String(r.agendaId)] = r;
+  });
+
+  // Primary Cloudflare D1 'reports' (retry 2x jika sesaat 503)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = UrlFetchApp.fetch(CONFIG.D1_API_URL + '?t=' + Date.now(), {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify({ action: 'db_get_collection', collection: 'reports' }),
+        muteHttpExceptions: true,
+      });
+      if (res.getResponseCode() === 200) {
+        const json = JSON.parse(res.getContentText());
+        if (json && Array.isArray(json.data)) {
+          json.data.forEach(function (r) {
+            if (!r || !r.agendaId) return;
+            const k = String(r.agendaId);
+            if (!byAgenda[k] || reportRichness_(r) >= reportRichness_(byAgenda[k])) {
+              byAgenda[k] = r;
+            }
+          });
+          break;
+        }
+      }
+    } catch (e) {
+      Logger.log('D1 reports attempt ' + attempt + ' warn: ' + e);
+    }
+    Utilities.sleep(1000);
+  }
+  return Object.keys(byAgenda).map(function (k) { return byAgenda[k]; });
+}
+
+function fetchFirestoreNsoDocs_() {
+  try {
+    const res = UrlFetchApp.fetch(CONFIG.FIRESTORE_NSO_URL, { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) return [];
+    const json = JSON.parse(res.getContentText());
+    const docs = json.documents || [];
+    return docs
+      .map(function (d) {
+        const f = d.fields || {};
+        const rd = (f.reportData && f.reportData.mapValue && f.reportData.mapValue.fields) || {};
+        const gen = (rd.general && rd.general.mapValue && rd.general.mapValue.fields) || {};
+        const gv = function (obj, key) {
+          return obj && obj[key] && obj[key].stringValue ? String(obj[key].stringValue).trim() : '';
+        };
+        const crews = (rd.crews && rd.crews.arrayValue && rd.crews.arrayValue.values) || [];
+        const groups = (rd.speedGroups && rd.speedGroups.arrayValue && rd.speedGroups.arrayValue.values) || [];
+        return {
+          id: d.name.split('/').pop(),
+          storeName: gv(f, 'storeName') || gv(rd, 'storeName'),
+          storeCode: gv(gen, 'storeCode') || gv(f, 'storeKey') || gv(rd, 'storeKey'),
+          date: gv(gen, 'date'),
+          facilitator: gv(gen, 'facilitator'),
+          areaManager: gv(gen, 'areaManager'),
+          regionalManager: gv(gen, 'regionalManager'),
+          crewsCount: crews.length,
+          groupsCount: groups.length,
+          updatedAt: gv(f, 'updatedAt') || gv(rd, 'updatedAt'),
+        };
+      })
+      .filter(function (n) {
+        return n.storeName && !/TEST SYSTEM/i.test(n.storeName) && (n.crewsCount > 0 || Boolean(n.facilitator));
+      });
+  } catch (e) {
+    Logger.log('fetchFirestoreNsoDocs_ error: ' + e);
+    return [];
+  }
+}
+
+/**
+ * Native Google Drive PDF Scanner (cepat & tanpa batas API eksternal)
+ */
+function scanGoogleDrivePdfs_() {
+  const visit = [];
+  const qsc = [];
+  const nso = [];
+  const seen = {};
+
+  const pushFile = function (file, personnelHint) {
+    const id = file.getId();
+    if (seen[id]) return;
+    seen[id] = true;
+    const name = file.getName();
+    const modDate = Utilities.formatDate(file.getLastUpdated(), 'Asia/Jakarta', 'yyyy-MM-dd');
+    const fileDate = extractDateFromFilename_(name);
+    const entry = {
+      id: id,
+      name: name,
+      url: 'https://drive.google.com/file/d/' + id + '/view',
+      fileDate: fileDate,
+      modDate: modDate,
+      personnelName: personnelHint || '',
+      storeName: name.replace(/\.pdf$/i, '').replace(/-\d{2}-\d{2}-\d{4}$/, ''),
+    };
+    if (/NSO|SIMULASI|GRAND OPENING/i.test(name)) {
+      nso.push(entry);
+    } else if (/QSC/i.test(name)) {
+      qsc.push(entry);
+    } else {
+      visit.push(entry);
+    }
+  };
+
+  // Query 1: Semua PDF Visit, QSC, dan NSO sejak Okt 2026
+  const queries = [
+    "mimeType = 'application/pdf' and trashed = false and name contains 'Hasil Kunjungan'",
+    "mimeType = 'application/pdf' and trashed = false and name contains 'QSC'",
+    "mimeType = 'application/pdf' and trashed = false and name contains 'NSO'",
+  ];
+
+  queries.forEach(function (q) {
+    try {
+      const it = DriveApp.searchFiles(q);
+      let count = 0;
+      while (it.hasNext() && count < 400) {
+        pushFile(it.next(), '');
+        count++;
+      }
+    } catch (e) {
+      Logger.log('DriveApp.searchFiles warn: ' + e);
+    }
+  });
+
+  return { visit: visit, qsc: qsc, nso: nso };
+}
+
+/**
+ * Native Gmail Scanner — membaca langsung email laporan Visit & NSO yang terkirim/masuk!
+ */
+function scanGmailReportEmails_() {
+  const results = [];
+  try {
+    const query =
+      '(subject:("Hasil Kunjungan" OR "Visit Store" OR "Laporan Visit" OR "Report Visit" OR "NSO" OR "Simulasi") ' +
+      'OR filename:pdf) newer_than:' + CONFIG.GMAIL_LOOKBACK_DAYS + 'd';
+    const threads = GmailApp.search(query, 0, 150);
+    threads.forEach(function (thread) {
+      const msgs = thread.getMessages();
+      msgs.forEach(function (m) {
+        const subject = String(m.getSubject() || '');
+        const from = String(m.getFrom() || '');
+        const dateStr = Utilities.formatDate(m.getDate(), 'Asia/Jakarta', 'yyyy-MM-dd');
+        const attachments = m.getAttachments({ includeInlineImages: false, includeAttachments: true });
+        const attNames = attachments.map(function (a) { return a.getName(); }).join(' | ');
+        results.push({
+          date: dateStr,
+          subject: subject,
+          from: from,
+          attNames: attNames,
+          combinedText: subject + ' ' + attNames,
+          isNso: /NSO|SIMULASI|GRAND OPENING/i.test(subject + ' ' + attNames),
+        });
+      });
+    });
+  } catch (e) {
+    Logger.log('GmailApp scan warn (pastikan izin Gmail disetujui): ' + e);
+  }
+  return results;
+}
+
+/**
+ * Baca tab asli 'Agenda Visit' & 'Summary Visit Bestie' secara READ-ONLY
+ * untuk mempertahankan catatan manual ('Tidak Visit', izin sakit, tanggal email lama)
+ */
+function readOriginalVisitTabsReadOnly_(ss) {
+  const emailByDatePic = {};
+  const summaryNotes = {};
+
+  const sumSheet = ss.getSheetByName(CONFIG.TABS.ORIG_SUMMARY);
+  if (sumSheet && sumSheet.getLastRow() >= 6) {
+    const vals = sumSheet.getRange(6, 1, sumSheet.getLastRow() - 5, 9).getDisplayValues();
+    vals.forEach(function (r) {
+      const pic = String(r[0] || '').trim();
+      const d = toYmd_(r[1]);
+      if (pic && d) {
+        summaryNotes[d + '|' + normPic_(pic)] = { rencana: r[2], aktual: r[3], ket: r[8] };
+      }
+    });
+  }
+
+  const agSheet = ss.getSheetByName(CONFIG.TABS.ORIG_AGENDA_VISIT);
+  const curated = [];
+  if (agSheet && agSheet.getLastRow() >= 2) {
+    const vals = agSheet.getRange(2, 1, agSheet.getLastRow() - 1, 15).getDisplayValues();
+    vals.forEach(function (r) {
+      const pic = String(r[0] || '').trim();
+      const d = toYmd_(r[2]);
+      if (!pic || !d) return;
+      const slots = [];
+      for (let col = 7; col <= 13; col += 2) {
+        const st = String(r[col] || '').trim();
+        const em = String(r[col + 1] || '').trim();
+        if (st && st !== '-' && !/visit hanya/i.test(st)) {
+          slots.push({ store: st, emailDate: toYmd_(em) });
+        }
+      }
+      const key = d + '|' + normPic_(pic);
+      const rec = {
+        pic: pic,
+        date: d,
+        locPlan: String(r[4] || '').trim(),
+        schedActual: String(r[5] || '').trim(),
+        actualSlots: slots,
+        note: (summaryNotes[key] && summaryNotes[key].ket) || '',
+      };
+      emailByDatePic[key] = rec;
+      curated.push(rec);
+    });
+  }
+
+  return { curated: curated, emailByDatePic: emailByDatePic };
+}
+
+// ============================================================================
+// 5. RECONCILIATION BUILDERS (VISIT, NSO, COMBINED)
+// ============================================================================
+function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, origNotes, today) {
+  const liveVisits = liveSchedules.filter(function (s) {
+    return s && s.category === 'VISIT' && toYmd_(s.date) >= CONFIG.START_DATE_FILTER;
+  });
+  const rows = [];
+
+  // Pass 1: Curated Agenda Visit (preserves exact historical Email dates & Tidak Visit reasons)
+  origNotes.curated.forEach(function (cur) {
+    if (cur.actualSlots.length === 0) {
+      rows.push({
+        date: cur.date,
+        pic: cur.pic,
+        storeCode: '-',
+        storeName: cur.locPlan || '-',
+        statusAktual: 'Tidak Visit',
+        actualIn: '-',
+        actualOut: '-',
+        statusFormApp: '-',
+        statusEmail: 'Tidak Visit',
+        tanggalEmail: '-',
+        pdfUrl: '',
+        pdfLabel: '-',
+        qscUrl: '',
+        qscLabel: '-',
+        keterangan: cur.note || cur.schedActual || 'Tidak Visit',
+      });
+      return;
+    }
+
+    cur.actualSlots.forEach(function (slot) {
+      const liveMatch = findLiveVisitMatch_(liveVisits, cur.date, cur.pic, slot.store);
+      const code = cleanStoreCode_(liveMatch && (liveMatch.refStoreCode || liveMatch.storeCode));
+      const appRep = findBestVisitAppReport_(appReports, cur.date, cur.pic, code, slot.store, liveMatch && liveMatch.id);
+      const finalCode = code !== '-' ? code : cleanStoreCode_(appRep && appRep.storeCode);
+      const finalStore =
+        (appRep && appRep.storeName && !/belum ditentukan/i.test(appRep.storeName) ? appRep.storeName : '') ||
+        (liveMatch && liveMatch.storeName && !/belum ditentukan/i.test(liveMatch.storeName) ? liveMatch.storeName : '') ||
+        slot.store;
+
+      const pdfHit = findBestDrivePdf_(driveIndex.visit, cur.date, cur.pic, finalCode, finalStore) ||
+        findBestDrivePdf_(driveIndex.visit, cur.date, cur.pic, finalCode, slot.store);
+      const qscHit = findBestDrivePdf_(driveIndex.qsc, cur.date, cur.pic, finalCode, finalStore);
+      const gmailHit = findBestGmailHit_(gmailIndex, cur.date, finalStore, false);
+
+      const emailDate = slot.emailDate || (gmailHit ? gmailHit.date : '');
+      const obsCount = (appRep && appRep.observations && appRep.observations.length) || 0;
+      const phoCount = (appRep && appRep.evidencePhotos && appRep.evidencePhotos.length) || 0;
+      const statusFormApp = formatAppVisitStatus_(appRep, obsCount, phoCount, false);
+      const finalPdfUrl = (pdfHit && pdfHit.url) || (appRep && appRep.pdfUrl) || '';
+      const finalQscUrl = (qscHit && qscHit.url) || (appRep && appRep.qscPdfUrl) || '';
+
+      let statusEmail = 'Belum Email';
+      let tanggalEmail = '-';
+      if (emailDate) {
+        statusEmail = 'Sudah Email';
+        tanggalEmail = emailDate;
+      } else if (finalPdfUrl || (appRep && appRep.status === 'SUBMITTED')) {
+        statusEmail = 'Sudah Submit / PDF Drive';
+        tanggalEmail = (pdfHit && pdfHit.modDate) || cur.date;
+      }
+
+      const ketParts = [];
+      if (obsCount > 0 || phoCount > 0) ketParts.push(obsCount + ' temuan, ' + phoCount + ' foto');
+      if (gmailHit && !slot.emailDate) ketParts.push('Gmail terdeteksi: ' + gmailHit.date);
+      if (pdfHit) ketParts.push('PDF: ' + pdfHit.name);
+      else if (statusEmail === 'Belum Email') ketParts.push('Belum ada report email / PDF di Drive');
+
+      rows.push({
+        date: cur.date,
+        pic: cur.pic,
+        storeCode: finalCode,
+        storeName: finalStore,
+        statusAktual: 'Visit Terlaksana',
+        actualIn: (appRep && appRep.actualIn) || (liveMatch && liveMatch.actualIn) || '-',
+        actualOut: (appRep && appRep.actualOut) || (liveMatch && liveMatch.actualOut) || '-',
+        statusFormApp: statusFormApp,
+        statusEmail: statusEmail,
+        tanggalEmail: tanggalEmail,
+        pdfUrl: finalPdfUrl,
+        pdfLabel: finalPdfUrl ? 'Buka PDF Laporan' : 'Belum di Drive',
+        qscUrl: finalQscUrl,
+        qscLabel: finalQscUrl ? 'Buka PDF QSC' : '-',
+        keterangan: ketParts.join(' | ') || cur.note || '-',
+      });
+    });
+  });
+
+  // Pass 2: All remaining live schedules (Bandung team, Dec 14+, Jan 2027+, etc.)
+  liveVisits.forEach(function (s) {
+    const date = toYmd_(s.date);
+    const pic = String(s.pic || '').trim();
+    const rawStore = String(s.refStoreName || s.storeName || s.title || '')
+      .replace(/^Visit\s*(Store|Toko)\s*[-–:]?\s*/i, '')
+      .trim();
+    if (!date || !pic) return;
+
+    const isPlaceholder = /belum ditentukan/i.test(rawStore);
+    const hasSameDay = rows.some(function (r) { return r.date === date && picsMatch_(r.pic, pic); });
+    if (isPlaceholder && hasSameDay) return;
+
+    const alreadyCovered = rows.some(function (r) {
+      return r.date === date && picsMatch_(r.pic, pic) && (storeNamesMatch_(r.storeName, rawStore) || r.statusAktual === 'Tidak Visit');
+    });
+    if (alreadyCovered) return;
+
+    const code = cleanStoreCode_(s.refStoreCode || s.storeCode);
+    const appRep = findBestVisitAppReport_(appReports, date, pic, code, rawStore, s.id);
+    const finalCode = code !== '-' ? code : cleanStoreCode_(appRep && appRep.storeCode);
+    const finalStore =
+      (appRep && appRep.storeName && !/belum ditentukan/i.test(appRep.storeName) ? appRep.storeName : rawStore) || '-';
+
+    const pdfHit = findBestDrivePdf_(driveIndex.visit, date, pic, finalCode, finalStore);
+    const qscHit = findBestDrivePdf_(driveIndex.qsc, date, pic, finalCode, finalStore);
+    const gmailHit = findBestGmailHit_(gmailIndex, date, finalStore, false);
+
+    const obsCount = (appRep && appRep.observations && appRep.observations.length) || 0;
+    const phoCount = (appRep && appRep.evidencePhotos && appRep.evidencePhotos.length) || 0;
+    const actualIn = (appRep && appRep.actualIn) || s.actualIn || '-';
+    const actualOut = (appRep && appRep.actualOut) || s.actualOut || '-';
+    const finalPdfUrl = (pdfHit && pdfHit.url) || (appRep && appRep.pdfUrl) || '';
+    const finalQscUrl = (qscHit && qscHit.url) || (appRep && appRep.qscPdfUrl) || '';
+    const isFuture = date > today;
+
+    const curDay = origNotes.emailByDatePic[date + '|' + normPic_(pic)];
+    const hasProof = Boolean((appRep && appRep.status === 'SUBMITTED') || s.completed || finalPdfUrl || gmailHit || actualIn !== '-' || reportRichness_(appRep) > 0);
+    const isNotVisited = Boolean(curDay && curDay.actualSlots.length > 0 && !hasProof);
+
+    let statusAktual = isFuture ? 'Akan Datang' : 'Terjadwal (Belum Konfirmasi)';
+    if (isNotVisited) statusAktual = 'Tidak Visit';
+    else if (hasProof) statusAktual = 'Visit Terlaksana';
+
+    let statusEmail = isFuture ? 'Akan Datang' : (isNotVisited ? 'Tidak Visit' : 'Belum Email');
+    let tanggalEmail = '-';
+    if (!isFuture && !isNotVisited) {
+      if (gmailHit) {
+        statusEmail = 'Sudah Email';
+        tanggalEmail = gmailHit.date;
+      } else if (finalPdfUrl || (appRep && appRep.status === 'SUBMITTED')) {
+        statusEmail = 'Sudah Submit / PDF Drive';
+        tanggalEmail = (pdfHit && pdfHit.modDate) || date;
+      }
+    }
+
+    const ketParts = [];
+    if (isNotVisited) ketParts.push('Tidak dikunjungi (hanya sebagian rencana visit terlaksana)');
+    else if (isFuture) ketParts.push('Jadwal mendatang');
+    else {
+      if (obsCount > 0 || phoCount > 0) ketParts.push(obsCount + ' temuan, ' + phoCount + ' foto');
+      if (gmailHit) ketParts.push('Gmail: ' + gmailHit.date);
+      if (pdfHit) ketParts.push('PDF: ' + pdfHit.name);
+    }
+
+    rows.push({
+      date: date,
+      pic: pic,
+      storeCode: finalCode,
+      storeName: finalStore,
+      statusAktual: statusAktual,
+      actualIn: actualIn,
+      actualOut: actualOut,
+      statusFormApp: isNotVisited ? '-' : formatAppVisitStatus_(appRep, obsCount, phoCount, isFuture),
+      statusEmail: statusEmail,
+      tanggalEmail: tanggalEmail,
+      pdfUrl: finalPdfUrl,
+      pdfLabel: finalPdfUrl ? 'Buka PDF Laporan' : (isFuture || isNotVisited ? '-' : 'Belum di Drive'),
+      qscUrl: finalQscUrl,
+      qscLabel: finalQscUrl ? 'Buka PDF QSC' : '-',
+      keterangan: ketParts.join(' | ') || '-',
+    });
+  });
+
+  rows.sort(function (a, b) {
+    return a.date.localeCompare(b.date) || a.pic.localeCompare(b.pic) || a.storeName.localeCompare(b.storeName);
+  });
+  return rows;
+}
+
+function buildNsoRows_(liveSchedules, nsoFirestore, driveIndex, gmailIndex, today) {
+  const liveNso = liveSchedules.filter(function (s) {
+    return s && s.category === 'NSO' && toYmd_(s.date) >= CONFIG.START_DATE_FILTER;
+  });
+
+  const grouped = [];
+  liveNso.forEach(function (s) {
+    const date = toYmd_(s.date);
+    const title = String(s.title || '').trim();
+    const isReopening = /reopening/i.test(title);
+    const cleanStore =
+      title
+        .replace(/^NSO\s+Simulasi\s+Reopening\s+/i, '')
+        .replace(/^Simulasi\s+NSO\s+/i, '')
+        .replace(/^NSO\s+/i, '')
+        .trim() || String(s.location || '').trim();
+
+    let ev = grouped.find(function (g) {
+      return g.date === date && storeNamesMatch_(g.storeName, cleanStore);
+    });
+    if (!ev) {
+      ev = {
+        date: date,
+        storeCode: s.refStoreCode && s.refStoreCode !== 'NSO' ? String(s.refStoreCode).trim() : '',
+        storeName: cleanStore,
+        jenisAgenda: isReopening ? 'NSO Reopening' : 'Simulasi NSO',
+        pics: [],
+      };
+      grouped.push(ev);
+    }
+    if (s.pic && ev.pics.indexOf(s.pic) === -1) ev.pics.push(s.pic);
+    if (!ev.storeCode && s.refStoreCode && s.refStoreCode !== 'NSO') ev.storeCode = String(s.refStoreCode).trim();
+  });
+
+  const matchedFs = {};
+  const events = [];
+
+  grouped.forEach(function (ev) {
+    const fsCands = nsoFirestore.filter(function (n) {
+      const codeHit = ev.storeCode && n.storeCode && ev.storeCode === n.storeCode;
+      const nameHit = storeNamesMatch_(ev.storeName, n.storeName);
+      if (!codeHit && !nameHit) return false;
+      const nDate = toYmd_(n.date) || String(n.updatedAt || '').slice(0, 10);
+      if (nDate && ev.date && Math.abs(dateDiffDays_(nDate, ev.date)) > 14) return false;
+      return true;
+    });
+    fsCands.sort(function (a, b) { return (b.crewsCount || 0) - (a.crewsCount || 0); });
+    const fsHit = fsCands[0] || null;
+    if (fsHit) matchedFs[fsHit.id] = true;
+
+    const finalCode = ev.storeCode || (fsHit && /^\d+$/.test(fsHit.storeCode) ? fsHit.storeCode : '') || '-';
+    const pdfHit = findBestNsoPdf_(driveIndex.nso, ev.storeName, finalCode !== '-' ? finalCode : '', ev.date);
+    const gmailHit = findBestGmailHit_(gmailIndex, ev.date, ev.storeName, true);
+    const isFuture = ev.date > today;
+
+    const ketParts = [];
+    if (fsHit && fsHit.regionalManager) ketParts.push('RM: ' + fsHit.regionalManager);
+    if (fsHit && fsHit.areaManager) ketParts.push('AM: ' + fsHit.areaManager);
+    if (gmailHit) ketParts.push('Gmail: ' + gmailHit.date);
+    if (pdfHit) ketParts.push('Upload Drive: ' + pdfHit.modDate);
+    else if (fsHit && !isFuture) ketParts.push('Form NSO sudah terisi di sistem, PDF belum tersimpan di Drive');
+    else if (!isFuture) ketParts.push('Belum ada form NSO & belum ada PDF di Drive');
+
+    events.push({
+      date: ev.date,
+      storeCode: finalCode,
+      storeName: ev.storeName,
+      jenisAgenda: ev.jenisAgenda,
+      pics: ev.pics,
+      picLabel: ev.pics.join(', '),
+      facilitatorAktual: (fsHit && fsHit.facilitator) || '-',
+      statusFormApp: fsHit
+        ? 'Sudah Isi di App (' + fsHit.crewsCount + ' Crew, ' + fsHit.groupsCount + ' Grup)'
+        : (isFuture ? 'Akan Datang' : 'Belum Isi di App'),
+      hasFormApp: Boolean(fsHit),
+      crewsCount: fsHit ? fsHit.crewsCount : 0,
+      updatedAtApp: fsHit && fsHit.updatedAt ? fsHit.updatedAt.slice(0, 10) : '-',
+      statusPdfDrive: pdfHit ? 'Sudah di Drive' : (isFuture ? 'Akan Datang' : 'Belum di Drive'),
+      hasPdfDrive: Boolean(pdfHit),
+      pdfUrl: pdfHit ? pdfHit.url : '',
+      pdfLabel: pdfHit ? 'Buka PDF NSO' : (isFuture ? '-' : 'Belum di Drive'),
+      keterangan: ketParts.join(' | ') || '-',
+    });
+  });
+
+  // Tambahkan dokumen Firestore NSO baru (>= START_DATE_FILTER) yang belum ada di jadwal Excel
+  nsoFirestore.forEach(function (fsDoc) {
+    if (matchedFs[fsDoc.id]) return;
+    const d = toYmd_(fsDoc.date) || String(fsDoc.updatedAt || '').slice(0, 10);
+    if (!d || d < CONFIG.START_DATE_FILTER) return;
+    const pdfHit = findBestNsoPdf_(driveIndex.nso, fsDoc.storeName, fsDoc.storeCode, d);
+    events.push({
+      date: d,
+      storeCode: fsDoc.storeCode || '-',
+      storeName: fsDoc.storeName,
+      jenisAgenda: 'Simulasi NSO (App)',
+      pics: fsDoc.facilitator ? [fsDoc.facilitator] : [],
+      picLabel: fsDoc.facilitator || '-',
+      facilitatorAktual: fsDoc.facilitator || '-',
+      statusFormApp: 'Sudah Isi di App (' + fsDoc.crewsCount + ' Crew, ' + fsDoc.groupsCount + ' Grup)',
+      hasFormApp: true,
+      crewsCount: fsDoc.crewsCount || 0,
+      updatedAtApp: fsDoc.updatedAt ? fsDoc.updatedAt.slice(0, 10) : '-',
+      statusPdfDrive: pdfHit ? 'Sudah di Drive' : 'Belum di Drive',
+      hasPdfDrive: Boolean(pdfHit),
+      pdfUrl: pdfHit ? pdfHit.url : '',
+      pdfLabel: pdfHit ? 'Buka PDF NSO' : 'Belum di Drive',
+      keterangan: pdfHit ? 'Upload Drive: ' + pdfHit.modDate : 'Tercatat di Form NSO App',
+    });
+  });
+
+  events.sort(function (a, b) {
+    return a.date.localeCompare(b.date) || a.storeName.localeCompare(b.storeName);
+  });
+
+  const perUser = [];
+  events.forEach(function (nr) {
+    const picList = nr.pics.length > 0 ? nr.pics : [nr.facilitatorAktual || '-'];
+    picList.forEach(function (pic) {
+      const partners = picList.filter(function (p) { return p !== pic; }).join(', ');
+      perUser.push({
+        pic: pic,
+        date: nr.date,
+        storeCode: nr.storeCode,
+        storeName: nr.storeName,
+        jenisAgenda: nr.jenisAgenda,
+        partner: partners || 'Mandiri',
+        crewsCount: nr.crewsCount,
+        statusFormApp: nr.hasFormApp ? 'Sudah Isi' : (nr.date > today ? 'Akan Datang' : 'Belum Isi'),
+        statusPdfDrive: nr.statusPdfDrive,
+        pdfUrl: nr.pdfUrl,
+        keterangan: nr.keterangan,
+      });
+    });
+  });
+
+  return { events: events, perUser: perUser };
+}
+
+function buildCombinedRows_(visitRows, nsoRows, nsoPerUser) {
+  const combined = [];
+  visitRows.forEach(function (v) {
+    let statusRingkas = 'Belum Report / Pending';
+    if (v.statusEmail === 'Sudah Email' || v.statusEmail === 'Sudah Submit / PDF Drive') statusRingkas = 'Sudah Report / PDF';
+    else if (v.statusEmail === 'Akan Datang') statusRingkas = 'Akan Datang';
+    else if (v.statusEmail === 'Tidak Visit') statusRingkas = 'Tidak Visit';
+
+    const det = [];
+    if (v.actualIn !== '-') det.push('IN ' + v.actualIn);
+    if (v.actualOut !== '-') det.push('OUT ' + v.actualOut);
+    if (v.statusFormApp && !/belum isi|akan datang|-/i.test(v.statusFormApp)) det.push(v.statusFormApp);
+    if (v.tanggalEmail !== '-') det.push('Report: ' + v.tanggalEmail);
+
+    combined.push({
+      date: v.date,
+      pic: v.pic,
+      kategori: 'Visit Store',
+      storeCode: v.storeCode,
+      storeName: v.storeName,
+      statusAktual: v.statusAktual,
+      detailAktual: det.join(' | ') || v.statusEmail,
+      statusRingkas: statusRingkas,
+      pdfUrl: v.pdfUrl,
+      pdfText: v.pdfUrl || (statusRingkas === 'Akan Datang' || statusRingkas === 'Tidak Visit' ? '-' : 'Belum di Drive'),
+      keterangan: v.keterangan,
+    });
+  });
+
+  nsoPerUser.forEach(function (nu) {
+    let statusRingkas = 'Belum Report / Pending';
+    if (nu.statusPdfDrive === 'Sudah di Drive') statusRingkas = 'Sudah Report / PDF';
+    else if (nu.statusPdfDrive === 'Akan Datang') statusRingkas = 'Akan Datang';
+
+    const det = [];
+    det.push(nu.statusFormApp === 'Sudah Isi' ? 'Form NSO App (' + nu.crewsCount + ' Crew)' : nu.statusFormApp);
+    if (nu.partner !== 'Mandiri') det.push('Tim: ' + nu.partner);
+
+    combined.push({
+      date: nu.date,
+      pic: nu.pic,
+      kategori: 'NSO',
+      storeCode: nu.storeCode,
+      storeName: nu.storeName,
+      statusAktual: nu.jenisAgenda,
+      detailAktual: det.join(' | '),
+      statusRingkas: statusRingkas,
+      pdfUrl: nu.pdfUrl,
+      pdfText: nu.pdfUrl || (statusRingkas === 'Akan Datang' ? '-' : 'Belum di Drive'),
+      keterangan: nu.keterangan,
+    });
+  });
+
+  combined.sort(function (a, b) {
+    return b.date.localeCompare(a.date) || a.kategori.localeCompare(b.kategori) || a.pic.localeCompare(b.pic);
+  });
+  return combined;
+}
+
+// ============================================================================
+// 6. SAFE SHEET WRITERS (PRESERVE CHECKBOXES, NATIVE HYPERLINKS & LEADING ZEROS)
+// ============================================================================
+function writeVisitSheet_(sheet, rows, preservedChecks) {
+  if (!sheet) return;
+  const oldLast = sheet.getLastRow();
+  if (oldLast >= 5) {
+    sheet.getRange(5, 1, oldLast - 4, 15).clearContent();
+  }
+  if (rows.length === 0) return;
+
+  const data = rows.map(function (r, idx) {
+    const chkKey = r.date + '|' + normPic_(r.pic) + '|' + normStoreStrict_(r.storeName);
+    const checked = preservedChecks[chkKey] !== undefined ? preservedChecks[chkKey] : Boolean(r.pdfUrl || r.statusEmail === 'Sudah Email');
+    return [
+      idx + 1, r.date, r.pic, r.storeCode, r.storeName,
+      r.statusAktual, r.actualIn, r.actualOut, r.statusFormApp,
+      r.statusEmail, r.tanggalEmail, r.pdfLabel, r.qscLabel,
+      checked, r.keterangan,
+    ];
+  });
+
+  sheet.getRange(5, 4, rows.length, 1).setNumberFormat('@');
+  sheet.getRange(5, 1, rows.length, 15).setValues(data);
+  sheet.getRange(5, 14, rows.length, 1).insertCheckboxes();
+
+  const pdfRich = rows.map(function (r) { return [buildRichLink_(r.pdfUrl, r.pdfLabel)]; });
+  const qscRich = rows.map(function (r) { return [buildRichLink_(r.qscUrl, r.qscLabel)]; });
+  sheet.getRange(5, 12, rows.length, 1).setRichTextValues(pdfRich);
+  sheet.getRange(5, 13, rows.length, 1).setRichTextValues(qscRich);
+}
+
+function writeNsoSheet_(sheet, rows, preservedChecks) {
+  if (!sheet) return;
+  const oldLast = sheet.getLastRow();
+  if (oldLast >= 5) {
+    sheet.getRange(5, 1, oldLast - 4, 14).clearContent();
+  }
+  if (rows.length === 0) return;
+
+  const data = rows.map(function (r, idx) {
+    const chkKey = r.date + '|' + normStoreStrict_(r.storeName);
+    const checked = preservedChecks[chkKey] !== undefined ? preservedChecks[chkKey] : Boolean(r.hasPdfDrive);
+    return [
+      idx + 1, r.date, r.storeCode, r.storeName, r.jenisAgenda,
+      r.picLabel, r.facilitatorAktual, r.statusFormApp,
+      r.crewsCount > 0 ? r.crewsCount : '-', r.updatedAtApp,
+      r.statusPdfDrive, r.pdfLabel, checked, r.keterangan,
+    ];
+  });
+
+  sheet.getRange(5, 3, rows.length, 1).setNumberFormat('@');
+  sheet.getRange(5, 1, rows.length, 14).setValues(data);
+  sheet.getRange(5, 13, rows.length, 1).insertCheckboxes();
+
+  const pdfRich = rows.map(function (r) { return [buildRichLink_(r.pdfUrl, r.pdfLabel)]; });
+  sheet.getRange(5, 12, rows.length, 1).setRichTextValues(pdfRich);
+}
+
+function writeCombinedSheet_(sheet, rows) {
+  if (!sheet) return;
+  const oldLast = sheet.getLastRow();
+  if (oldLast >= 5) {
+    sheet.getRange(5, 1, oldLast - 4, 10).clearContent();
+  }
+  if (rows.length === 0) return;
+
+  const data = rows.map(function (r) {
+    return [
+      r.date, r.pic, r.kategori, r.storeCode, r.storeName,
+      r.statusAktual, r.detailAktual, r.statusRingkas,
+      r.pdfText, r.keterangan,
+    ];
+  });
+
+  sheet.getRange(5, 4, rows.length, 1).setNumberFormat('@');
+  sheet.getRange(5, 1, rows.length, 10).setValues(data);
+
+  const linkRich = rows.map(function (r) {
+    return [buildRichLink_(r.pdfUrl, r.pdfText)];
+  });
+  sheet.getRange(5, 9, rows.length, 1).setRichTextValues(linkRich);
+}
+
+function upsertCombinedRow_(sheet, item) {
+  const lastRow = Math.max(4, sheet.getLastRow());
+  let matchRow = -1;
+  if (lastRow >= 5) {
+    const vals = sheet.getRange(5, 1, lastRow - 4, 10).getDisplayValues();
+    for (let i = 0; i < vals.length; i++) {
+      if (
+        toYmd_(vals[i][0]) === item.date &&
+        picsMatch_(vals[i][1], item.pic) &&
+        vals[i][2] === item.kategori &&
+        ((item.storeCode !== '-' && String(vals[i][3]).trim() === item.storeCode) || storeNamesMatch_(vals[i][4], item.storeName))
+      ) {
+        matchRow = 5 + i;
+        break;
+      }
+    }
+  }
+  const targetRow = matchRow !== -1 ? matchRow : 5;
+  if (matchRow === -1) {
+    sheet.insertRowBefore(5);
+  }
+  const pdfText = item.pdfUrl || 'Belum di Drive';
+  sheet.getRange(targetRow, 4).setNumberFormat('@');
+  sheet.getRange(targetRow, 1, 1, 10).setValues([
+    [
+      item.date, item.pic, item.kategori, item.storeCode, item.storeName,
+      item.statusAktual, item.detailAktual, item.statusRingkas,
+      pdfText, item.keterangan,
+    ],
+  ]);
+  applyRichLinkCell_(sheet.getRange(targetRow, 9), item.pdfUrl, pdfText);
+}
+
+function syncDashboardUsersAndDropdown_(dashSheet, allUsers) {
+  if (!dashSheet || !allUsers.length) return;
+  const dropdownList = ['Semua User'].concat(allUsers);
+  const rule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(dropdownList, true)
+    .setAllowInvalid(false)
+    .build();
+  dashSheet.getRange('C4').setDataValidation(rule);
+}
+
+function ensureUserInDashboard_(ss, userName) {
+  if (!userName || userName === '-') return;
+  const dash = ss.getSheetByName(CONFIG.TABS.DASHBOARD);
+  if (!dash) return;
+  const curRule = dash.getRange('C4').getDataValidation();
+  if (!curRule) return;
+  const vals = curRule.getCriteriaValues()[0] || [];
+  if (vals.indexOf(userName) === -1) {
+    const next = vals.concat([userName]);
+    dash.getRange('C4').setDataValidation(
+      SpreadsheetApp.newDataValidation().requireValueInList(next, true).setAllowInvalid(false).build()
+    );
+  }
+}
+
+function buildRichLink_(url, label) {
+  const builder = SpreadsheetApp.newRichTextValue().setText(String(label || '-'));
+  if (url) {
+    builder.setLinkUrl(String(url));
+  }
+  return builder.build();
+}
+
+function applyRichLinkCell_(range, url, label) {
+  range.setRichTextValue(buildRichLink_(url, label));
+  if (url) {
+    range.setBackground('#EFF6FF').setFontColor('#1155CC').setFontWeight('bold');
+  }
+}
+
+function readExistingCheckboxes_(sheet, checkCol, keyColIndices) {
+  const map = {};
+  if (!sheet || sheet.getLastRow() < 5) return map;
+  const numCols = Math.max(checkCol, Math.max.apply(null, keyColIndices) + 1);
+  const vals = sheet.getRange(5, 1, sheet.getLastRow() - 4, numCols).getValues();
+  vals.forEach(function (row) {
+    const parts = keyColIndices.map(function (idx) {
+      const v = row[idx];
+      if (idx === 1) return toYmd_(v);
+      if (idx === 2) return normPic_(v);
+      return normStoreStrict_(v);
+    });
+    if (typeof row[checkCol - 1] === 'boolean') {
+      map[parts.join('|')] = row[checkCol - 1];
+    }
+  });
+  return map;
+}
+
+// ============================================================================
+// 7. MATCHING & UTILITY HELPERS
+// ============================================================================
+function getTargetSpreadsheet_() {
+  try {
+    const active = SpreadsheetApp.getActiveSpreadsheet();
+    if (active) return active;
+  } catch (e) {}
+  return SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+}
+
+function todayYmd_() {
+  return Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd');
+}
+
+function toYmd_(raw) {
+  if (!raw) return '';
+  if (Object.prototype.toString.call(raw) === '[object Date]' && !isNaN(raw.getTime())) {
+    return Utilities.formatDate(raw, 'Asia/Jakarta', 'yyyy-MM-dd');
+  }
+  const s = String(raw).trim();
+  if (!s || s === '-' || /belum/i.test(s)) return '';
+  let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (m) return m[1] + '-' + pad2_(m[2]) + '-' + pad2_(m[3]);
+  const MON = { jan:'01', feb:'02', mar:'03', apr:'04', may:'05', mei:'05', jun:'06', jul:'07', aug:'08', agu:'08', agt:'08', sep:'09', oct:'10', okt:'10', nov:'11', dec:'12', des:'12' };
+  m = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3,})[-/\s](\d{2,4})$/);
+  if (m && MON[m[2].slice(0, 3).toLowerCase()]) {
+    const yr = m[3].length === 2 ? '20' + m[3] : m[3];
+    return yr + '-' + MON[m[2].slice(0, 3).toLowerCase()] + '-' + pad2_(m[1]);
+  }
+  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (m) return m[3] + '-' + pad2_(m[2]) + '-' + pad2_(m[1]);
+  return '';
+}
+
+function pad2_(n) {
+  return ('0' + String(n)).slice(-2);
+}
+
+function dateDiffDays_(aYmd, bYmd) {
+  return (new Date(aYmd + 'T00:00:00Z').getTime() - new Date(bYmd + 'T00:00:00Z').getTime()) / 86400000;
+}
+
+function extractDateFromFilename_(name) {
+  let m = String(name || '').match(/(\d{2})[-.](\d{2})[-.](\d{4})/);
+  if (m) return m[3] + '-' + m[2] + '-' + m[1];
+  m = String(name || '').match(/(\d{4})[-.](\d{2})[-.](\d{2})/);
+  if (m) return m[1] + '-' + m[2] + '-' + m[3];
+  return '';
+}
+
+function cleanStoreCode_(c) {
+  const s = String(c || '').trim();
+  return !s || /^STORE$|^NSO$/i.test(s) ? '-' : s;
+}
+
+function normPic_(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function picsMatch_(a, b) {
+  const na = normPic_(a);
+  const nb = normPic_(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const fa = na.split(' ')[0];
+  const fb = nb.split(' ')[0];
+  return (fa && fb && fa === fb && fa.length >= 4) || na.indexOf(nb) !== -1 || nb.indexOf(na) !== -1;
+}
+
+function normStoreStrict_(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/familymart|fmcu|fmi|visit\s*store|visit\s*toko|simulasi\s*nso|nso\s*simulasi\s*reopening|reopening|hasil\s*kunjungan|kolase\s*lembar\s*qsc|lembar\s*qsc|regional\s*bestie\s*nso\s*report|regional\s*bestie\s*report\s*nso|laporan\s*nso\s*store|store/gi, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\bcrysant\b/g, 'chrysant')
+    .replace(/\batlit\b/g, 'atlet')
+    .replace(/\bkh\s*m\b/g, 'khm')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function storeNamesMatch_(a, b) {
+  const na = normStoreStrict_(a);
+  const nb = normStoreStrict_(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+
+  const ALIASES = [
+    ['wisma atlet', 'rusun kemayoran'],
+    ['wisma atlet', 'rusun kemayoran tower 3'],
+    ['wisma atlet tower 3', 'rusun kemayoran tower 3'],
+    ['alamanda', 'alamanda tower'],
+    ['jagakarsa', 'jagakarsa raya'],
+    ['jagakarsa 2', 'jagakarsa raya 2'],
+    ['moh kahfi', 'moh kahfi 1'],
+    ['bdg 23 paskal', '23 paskal'],
+    ['bdg paskal', 'paskal'],
+    ['bdg cihampelas', 'cihampelas'],
+    ['bdg sukajadi', 'sukajadi'],
+    ['bdg buah batu', 'buah batu'],
+    ['bdg mekarwangi', 'mekarwangi'],
+    ['bdg pasteur', 'pasteur'],
+    ['bdg surya sumantri', 'surya sumantri'],
+    ['bdg gatsu', 'gatsu'],
+    ['bdg re martadinata', 're martadinata'],
+    ['bdg antapani tengah', 'antapani tengah'],
+    ['duri kosambi raya', 'kosambi raya'],
+    ['wr supratman 2 ciputat', 'wr supratman 2'],
+    ['t2f bandara soekarno', 't2f bandara soekarno hatta'],
+    ['gading nias 2', 'gading nias'],
+    ['bri ii', 'bri 2'],
+    ['sudirman tower condominium', 'sudirman tower'],
+    ['siaga raya pejaten', 'siaga raya'],
+  ];
+  for (let i = 0; i < ALIASES.length; i++) {
+    if ((na === ALIASES[i][0] && nb === ALIASES[i][1]) || (na === ALIASES[i][1] && nb === ALIASES[i][0])) return true;
+  }
+
+  const numA = (na.match(/\b\d+\b/g) || []).filter(function (n) { return n.length <= 2; }).join(',');
+  const numB = (nb.match(/\b\d+\b/g) || []).filter(function (n) { return n.length <= 2; }).join(',');
+  if (numA !== numB && na.replace(/\b\d+\b/g, '').trim() === nb.replace(/\b\d+\b/g, '').trim()) return false;
+
+  if (numA === numB && Math.min(na.length, nb.length) >= 6) {
+    const ratio = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
+    if (ratio >= 0.72 && (na.indexOf(nb) !== -1 || nb.indexOf(na) !== -1)) return true;
+  }
+  return false;
+}
+
+function reportRichness_(r) {
+  if (!r) return 0;
+  return (r.status === 'SUBMITTED' ? 1000 : 0) +
+    ((r.observations && r.observations.length) || 0) * 30 +
+    ((r.evidencePhotos && r.evidencePhotos.length) || 0) * 10 +
+    (r.actualIn ? 15 : 0) + (r.actualOut ? 15 : 0);
+}
+
+function formatAppVisitStatus_(appRep, obsCount, phoCount, isFuture) {
+  if (isFuture) return 'Akan Datang';
+  if (!appRep) return 'Belum Isi di App';
+  if (appRep.status === 'SUBMITTED') return 'SUBMITTED (' + obsCount + ' Obs, ' + phoCount + ' Foto)';
+  if (reportRichness_(appRep) > 0) return 'DRAFT (' + obsCount + ' Obs, ' + phoCount + ' Foto)';
+  return 'Belum Isi di App';
+}
+
+function findLiveVisitMatch_(liveVisits, date, pic, storeName) {
+  return liveVisits.find(function (s) {
+    return toYmd_(s.date) === date && picsMatch_(s.pic, pic) && (storeNamesMatch_(s.storeName || s.title, storeName) || storeNamesMatch_(s.location, storeName));
+  }) || null;
+}
+
+function findBestVisitAppReport_(appReports, date, pic, storeCode, storeName, agendaId) {
+  if (agendaId) {
+    const exact = appReports.find(function (r) { return String(r.agendaId) === String(agendaId); });
+    if (exact && reportRichness_(exact) > 0) return exact;
+  }
+  const cands = appReports.filter(function (r) {
+    if (toYmd_(r.visitDate || r.date) !== date) return false;
+    if (pic && r.visitorName && !picsMatch_(pic, r.visitorName)) return false;
+    if (storeCode && storeCode !== '-' && r.storeCode && String(r.storeCode).trim() === storeCode) return true;
+    return storeNamesMatch_(storeName, r.storeName);
+  });
+  cands.sort(function (a, b) { return reportRichness_(b) - reportRichness_(a); });
+  return cands[0] || null;
+}
+
+function findBestDrivePdf_(list, date, pic, storeCode, storeName) {
+  const scored = [];
+  list.forEach(function (p) {
+    const codeHit = storeCode && storeCode !== '-' && p.name.indexOf(storeCode) !== -1;
+    const nameHit = storeNamesMatch_(storeName, p.storeName) || storeNamesMatch_(storeName, p.name);
+    if (!codeHit && !nameHit) return;
+    let score = (codeHit ? 50 : 0) + (nameHit ? 40 : 0);
+    if (p.fileDate && date && p.fileDate === date) score += 200;
+    else if (p.fileDate && date && Math.abs(dateDiffDays_(p.fileDate, date)) <= 2) score += 110;
+    else if (!p.fileDate && p.modDate && date) {
+      const diff = dateDiffDays_(p.modDate, date);
+      if (diff >= -1 && diff <= 7) score += 70;
+      else return;
+    } else return;
+    if (pic && p.personnelName && picsMatch_(pic, p.personnelName)) score += 30;
+    scored.push({ p: p, score: score });
+  });
+  scored.sort(function (a, b) { return b.score - a.score || b.p.modDate.localeCompare(a.p.modDate); });
+  return scored[0] ? scored[0].p : null;
+}
+
+function findBestNsoPdf_(list, storeName, storeCode, date) {
+  const scored = [];
+  list.forEach(function (p) {
+    const codeHit = storeCode && p.name.indexOf(storeCode) !== -1;
+    const nameHit = storeNamesMatch_(storeName, p.storeName) || storeNamesMatch_(storeName, p.name);
+    if (!codeHit && !nameHit) return;
+    if (date >= '2026-11-01' && p.modDate < '2026-11-01' && !codeHit) return;
+    scored.push({ p: p, score: (codeHit ? 60 : 0) + (nameHit ? 50 : 0) + (p.modDate >= '2026-11-01' ? 100 : 0) });
+  });
+  scored.sort(function (a, b) { return b.score - a.score || b.p.modDate.localeCompare(a.p.modDate); });
+  return scored[0] ? scored[0].p : null;
+}
+
+function findBestGmailHit_(gmailList, date, storeName, isNso) {
+  const cands = gmailList.filter(function (g) {
+    if (isNso && !g.isNso) return false;
+    if (!isNso && g.isNso) return false;
+    const diff = dateDiffDays_(g.date, date);
+    if (diff < -1 || diff > 21) return false;
+    return storeNamesMatch_(storeName, g.combinedText);
+  });
+  cands.sort(function (a, b) { return a.date.localeCompare(b.date); });
+  return cands[0] || null;
+}
+
+function collectAllUsers_(visitRows, nsoPerUser) {
+  const set = {};
+  visitRows.forEach(function (r) { if (r.pic && r.pic !== '-') set[r.pic] = true; });
+  nsoPerUser.forEach(function (r) { if (r.pic && r.pic !== '-') set[r.pic] = true; });
+  return Object.keys(set).sort();
+}
