@@ -906,7 +906,14 @@ function parseScheduleExcelSheetSync(
     let locSegments: string[] = [];
 
     if (rawLocLines.length > 1) {
-      locSegments = rawLocLines.map((l) => l.replace(/^\d+[\.\)]\s*/, '').trim()).filter(Boolean);
+      locSegments = rawLocLines
+        .map((l) =>
+          l
+            .replace(/^(?:\d+[\.\)]|[-•*])\s+/, '')
+            .replace(/^\d+[\.\)]\s*/, '')
+            .trim()
+        )
+        .filter(Boolean);
     } else if (descPoints.length > 1 && locClean.includes('&')) {
       const ampParts = locClean
         .split(/\s*&\s*/)
@@ -921,7 +928,40 @@ function parseScheduleExcelSheetSync(
       locSegments = [locClean];
     }
 
-    const numItems = Math.max(descPoints.length, 1);
+    // Support single Description row paired with multiple newline-separated Locations
+    // (e.g. "Agenda : Visit Store" with 4 stores stacked vertically in the Location column)
+    let expandByLocations = false;
+    if (descPoints.length <= 1 && locSegments.length > 1) {
+      const singleDescHeader = (descPoints[0] || '')
+        .split(/\r?\n/)[0]
+        .replace(/^\s*agenda\s*:\s*/i, '')
+        .replace(/^\s*\d+[\.\)]\s*/, '')
+        .trim();
+      const singleIsVisit = /\b(visit|visit\s+store|refershment\s+qsc|refreshment\s+qsc)\b/i.test(
+        singleDescHeader
+      );
+      const hasExplicitListMarkers = rawLocLines.some((l) =>
+        /^\s*(?:\d+[\.\)]|[-•*])\s+/.test(l)
+      );
+      if (singleIsVisit || hasExplicitListMarkers) {
+        expandByLocations = true;
+      } else {
+        const distinctStoreCodes = new Set<string>();
+        for (const seg of locSegments) {
+          const { store } = matchStoreFromLocationPart(seg, allStores);
+          if (store) distinctStoreCodes.add(store.code);
+        }
+        if (distinctStoreCodes.size >= 2) {
+          expandByLocations = true;
+        } else {
+          locSegments = [locSegments.join(', ')];
+        }
+      }
+    }
+
+    const numItems = expandByLocations
+      ? locSegments.length
+      : Math.max(descPoints.length, 1);
 
     for (let idx = 0; idx < numItems; idx++) {
       const descPart = descPoints[idx] || descPoints[0] || 'Agenda Operasional';
@@ -959,11 +999,11 @@ function parseScheduleExcelSheetSync(
       const isVisitStore = isVisitKeyword && !isNsoKeyword && !isFmcuLoc;
 
       if (isVisitStore) {
-        // Split multiple stores in locPart separated by '&'
+        // Split multiple stores in locPart separated by '&', ';', or ','
         const storeSubParts = locPart
           ? locPart
-              .split(/\s*&\s*/)
-              .map((s) => s.trim())
+              .split(/\s*(?:&|;|,)\s*/)
+              .map((s) => s.replace(/^(?:\d+[\.\)]|[-•*])\s+/, '').trim())
               .filter(Boolean)
           : [];
 
@@ -987,7 +1027,7 @@ function parseScheduleExcelSheetSync(
                 pic: matchedUser.name,
                 description: `${descPart} (${subLoc})`,
                 rawDescription: rawDesc,
-                rawLocation: rawLoc,
+                rawLocation: subLoc,
                 tags: [cat, sheetName],
                 completed: false,
                 priority: 'NORMAL',
@@ -1023,7 +1063,7 @@ function parseScheduleExcelSheetSync(
               pic: matchedUser.name,
               description: `${cleanPointTitle} — Lokasi: ${storeName}`,
               rawDescription: rawDesc,
-              rawLocation: rawLoc,
+              rawLocation: subLoc,
               storeCode,
               storeName,
               storeType: matchedStore?.type || 'CVS',
