@@ -45,6 +45,8 @@ export interface ActualAttendanceSilentAudit {
   lateMinutes?: number;
   earlyOutMinutes?: number;
   clockTamperDetected?: boolean;
+  manualOverrideIn?: boolean;
+  manualOverrideOut?: boolean;
   recordedOfflineIn?: boolean;
   recordedOfflineOut?: boolean;
   syncStatus?: 'SYNCED' | 'OFFLINE_QUEUED';

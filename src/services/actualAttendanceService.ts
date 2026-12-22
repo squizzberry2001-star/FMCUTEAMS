@@ -1027,6 +1027,23 @@ export async function performSilentActualCheckOut(
   const existingActualIn = targetAgenda.actualIn || localEntry?.actualIn;
   const existingActualInIso = targetAgenda.actualInIso || localEntry?.actualInIso;
   const existingActualOut = targetAgenda.actualOut || localEntry?.actualOut;
+  const hasManualOverrideOut = Boolean(
+    targetAgenda.silentAudit?.manualOverrideOut || localEntry?.silentAudit?.manualOverrideOut
+  );
+
+  // Respect explicit manual Actual OUT override (e.g. Aan Bagus Permana) so Preview/Submit never overwrites it
+  if (existingActualOut && hasManualOverrideOut) {
+    return {
+      updatedTarget: {
+        ...targetAgenda,
+        actualIn: existingActualIn || targetAgenda.actualIn,
+        actualInIso: existingActualInIso || targetAgenda.actualInIso,
+        actualOut: existingActualOut,
+      },
+      recorded: false,
+      withinRadius50m: true,
+    };
+  }
 
   // Never overwrite OUT on past/future dates if not today (unless already has today's IN)
   if (targetAgenda.date && targetAgenda.date !== todayWib && !existingActualIn) {
@@ -1176,4 +1193,184 @@ export async function performSilentActualCheckOut(
     withinRadius50m,
     distanceMeters: distanceToStore,
   };
+}
+
+/**
+ * STRICT PERMISSION GUARD:
+ * Only Aan Bagus Permana may manually edit Actual IN / OUT times on the Visit Report form.
+ * All other users remain 100% automatic geofence detection.
+ */
+export function canUserManuallyEditAttendance(
+  user?: { name?: string; email?: string; nik?: string } | null
+): boolean {
+  if (!user) return false;
+  const cleanName = String(user.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const cleanEmail = String(user.email || '').trim().toLowerCase();
+  const cleanNik = String(user.nik || '').trim();
+  return (
+    cleanName === 'aan bagus permana' ||
+    cleanEmail === 'aan.bagus.permana@fmcuteams.com' ||
+    cleanNik === '210822947'
+  );
+}
+
+/**
+ * Normalize HH:mm (24h) or "HH:mm WIB" into canonical "HH:mm WIB" + ISO timestamp on the agenda's WIB date.
+ */
+function buildWibTimeAndIso(
+  rawTime: string,
+  agendaDate?: string
+): { timeWib: string; iso: string } | null {
+  const match = String(rawTime || '')
+    .replace(/WIB/i, '')
+    .trim()
+    .match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    return null;
+  }
+  const hhStr = String(hh).padStart(2, '0');
+  const mmStr = String(mm).padStart(2, '0');
+  const ymd =
+    agendaDate && /^\d{4}-\d{2}-\d{2}$/.test(agendaDate)
+      ? agendaDate
+      : getTodayWibYmd(getTrustedNow().now);
+  const parsedMs = Date.parse(`${ymd}T${hhStr}:${mmStr}:00+07:00`);
+  const iso = Number.isFinite(parsedMs)
+    ? new Date(parsedMs).toISOString()
+    : getTrustedNow().now.toISOString();
+  return {
+    timeWib: `${hhStr}:${mmStr} WIB`,
+    iso,
+  };
+}
+
+/**
+ * Save manual Actual IN / OUT override (strictly gated by canUserManuallyEditAttendance).
+ * Persists locally & pushes to Cloudflare D1 / GAS so schedules, dashboards & monitoring stay in sync.
+ */
+export function saveManualActualAttendanceOverride(
+  user: { name?: string; email?: string; nik?: string } | null | undefined,
+  targetAgenda: ScheduleAgenda,
+  allAgendas: ScheduleAgenda[],
+  patch: { actualIn?: string; actualOut?: string }
+): ScheduleAgenda | null {
+  if (!canUserManuallyEditAttendance(user)) {
+    return null;
+  }
+
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  const nowIso = getTrustedNow().now.toISOString();
+  const localEntry = loadLocalAttendanceMap()[targetAgenda.id];
+  const baseAudit: ActualAttendanceSilentAudit = {
+    ...(targetAgenda.silentAudit || {}),
+    ...(localEntry?.silentAudit || {}),
+  };
+
+  let nextActualIn = targetAgenda.actualIn || localEntry?.actualIn || '';
+  let nextActualInIso = targetAgenda.actualInIso || localEntry?.actualInIso;
+  let nextActualOut = targetAgenda.actualOut || localEntry?.actualOut || '';
+  let nextActualOutIso = targetAgenda.actualOutIso || localEntry?.actualOutIso;
+
+  const { storeOrderIndex, totalStoresToday } = getDailyStoreSequenceInfo(
+    targetAgenda,
+    allAgendas.length > 0 ? allAgendas : [targetAgenda]
+  );
+
+  const nextAudit: ActualAttendanceSilentAudit = {
+    ...baseAudit,
+    storeOrderIndex,
+    totalStoresToday,
+    syncStatus: isOffline ? 'OFFLINE_QUEUED' : 'SYNCED',
+    lastSyncedAt: isOffline ? undefined : nowIso,
+  };
+
+  if (patch.actualIn !== undefined) {
+    const trimmed = patch.actualIn.trim();
+    if (!trimmed) {
+      nextActualIn = '';
+      nextActualInIso = undefined;
+      nextAudit.manualOverrideIn = false;
+      nextAudit.lateMinutes = undefined;
+      nextAudit.inTimingStatus = undefined;
+    } else {
+      const built = buildWibTimeAndIso(trimmed, targetAgenda.date);
+      if (!built) return null;
+      nextActualIn = built.timeWib;
+      nextActualInIso = built.iso;
+      nextAudit.manualOverrideIn = true;
+      nextAudit.inLocationStatus = nextAudit.inLocationStatus || 'VERIFIED_AT_STORE';
+      const inMin = parseTimeWibToMinutes(built.timeWib) ?? 8 * 60 + 30;
+      const targetStart = 8 * 60 + 30;
+      if (storeOrderIndex > 1) {
+        nextAudit.inTimingStatus = 'CONTINUATION_VISIT';
+        nextAudit.lateMinutes = undefined;
+      } else if (inMin > targetStart) {
+        nextAudit.inTimingStatus = 'LATE';
+        nextAudit.lateMinutes = inMin - targetStart;
+      } else {
+        nextAudit.inTimingStatus = 'ON_TIME';
+        nextAudit.lateMinutes = undefined;
+      }
+    }
+  }
+
+  if (patch.actualOut !== undefined) {
+    const trimmed = patch.actualOut.trim();
+    if (!trimmed) {
+      nextActualOut = '';
+      nextActualOutIso = undefined;
+      nextAudit.manualOverrideOut = false;
+      nextAudit.earlyOutMinutes = undefined;
+      nextAudit.outTimingStatus = undefined;
+    } else {
+      const built = buildWibTimeAndIso(trimmed, targetAgenda.date);
+      if (!built) return null;
+      nextActualOut = built.timeWib;
+      nextActualOutIso = built.iso;
+      nextAudit.manualOverrideOut = true;
+      nextAudit.outLocationStatus = nextAudit.outLocationStatus || 'VERIFIED_AT_STORE';
+      const outMin = parseTimeWibToMinutes(built.timeWib) ?? 17 * 60 + 30;
+      const targetEnd = 17 * 60 + 30;
+      if (storeOrderIndex < totalStoresToday) {
+        nextAudit.outTimingStatus = 'TRANSIT_TO_NEXT_STORE';
+        nextAudit.earlyOutMinutes = undefined;
+      } else if (outMin < targetEnd) {
+        nextAudit.outTimingStatus = 'EARLY_OUT';
+        nextAudit.earlyOutMinutes = targetEnd - outMin;
+      } else {
+        nextAudit.outTimingStatus = 'FULL_DAY_COMPLETE';
+        nextAudit.earlyOutMinutes = undefined;
+      }
+    }
+  }
+
+  const updatedTarget: ScheduleAgenda = {
+    ...targetAgenda,
+    actualIn: nextActualIn || undefined,
+    actualInIso: nextActualInIso,
+    actualOut: nextActualOut || undefined,
+    actualOutIso: nextActualOutIso,
+    completed: Boolean(nextActualOut) ? true : targetAgenda.completed,
+    silentAudit: nextAudit,
+  };
+
+  saveLocalAttendanceEntry(updatedTarget.id, {
+    actualIn: nextActualIn,
+    actualOut: nextActualOut,
+    actualInIso: nextActualInIso,
+    actualOutIso: nextActualOutIso,
+    completed: updatedTarget.completed,
+    silentAudit: nextAudit,
+  });
+
+  if (isOffline) {
+    enqueueOfflineAttendanceSync(updatedTarget);
+  } else {
+    pushSingleAgendaToCloud(updatedTarget);
+  }
+
+  return updatedTarget;
 }

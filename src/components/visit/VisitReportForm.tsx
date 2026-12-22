@@ -82,6 +82,8 @@ import {
   performSilentActualCheckOut,
   subscribeSilentGpsUpdates,
   startStoreGeofenceWatch,
+  canUserManuallyEditAttendance,
+  saveManualActualAttendanceOverride,
   STRICT_STORE_RADIUS_METERS,
   getTrustedNow,
   formatTimeWib,
@@ -1110,6 +1112,50 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   const lastSavedIdbPhotoSigRef = useRef<string>('');
 
   const getCurrentWibTime = () => formatTimeWib(getTrustedNow().now);
+
+  // Strict per-user privilege: ONLY Aan Bagus Permana can manually edit Actual IN/OUT times
+  const canEditActualTime = React.useMemo(() => canUserManuallyEditAttendance(user), [user]);
+
+  const toHtmlTimeInputValue = (wibStr?: string): string => {
+    const match = String(wibStr || '')
+      .replace(/WIB/i, '')
+      .trim()
+      .match(/^(\d{1,2}):(\d{2})/);
+    if (!match) return '';
+    return `${match[1].padStart(2, '0')}:${match[2]}`;
+  };
+
+  const handleManualActualTimeChange = (field: 'actualIn' | 'actualOut', rawTimeVal: string) => {
+    if (!canEditActualTime) return;
+    const list = allAgendas.length > 0 ? allAgendas : [agenda];
+    const latestAgenda: ScheduleAgenda = {
+      ...agenda,
+      actualIn: formDataRef.current?.actualIn || agenda.actualIn,
+      actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+    };
+    const updatedAgenda = saveManualActualAttendanceOverride(
+      user,
+      latestAgenda,
+      list,
+      field === 'actualIn' ? { actualIn: rawTimeVal } : { actualOut: rawTimeVal }
+    );
+    if (!updatedAgenda) return;
+
+    if (onUpdateAgenda) {
+      onUpdateAgenda(updatedAgenda);
+    }
+
+    const now = Date.now();
+    lastSyncTimestampRef.current = now;
+    setFormData((prev) => ({
+      ...prev,
+      updatedAtMs: now,
+      actualIn: updatedAgenda.actualIn || '',
+      actualOut: updatedAgenda.actualOut || '',
+      actualInSubmitted: Boolean(updatedAgenda.actualIn),
+      isManualCheckIn: field === 'actualIn' ? Boolean(updatedAgenda.actualIn) : prev.isManualCheckIn,
+    }));
+  };
 
   // Non-disruptive SW reload guard: prevent background deploy reloads while user is inside Visit Form
   useEffect(() => {
@@ -3624,29 +3670,57 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             <div className="grid grid-cols-2 gap-2">
               {/* Actual IN */}
               <div className="px-2.5 py-1.5 rounded-xl bg-white/10 border border-emerald-400/25 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="block text-[9px] font-black text-emerald-300 uppercase leading-none">
-                    Actual IN (Auto)
+                <div className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1 text-[9px] font-black text-emerald-300 uppercase leading-none">
+                    <span>{canEditActualTime ? 'Actual IN (Edit)' : 'Actual IN (Auto)'}</span>
+                    {canEditActualTime && <Pencil className="w-2.5 h-2.5 text-emerald-300/90" />}
                   </span>
-                  <span className="block text-xs font-black text-white truncate mt-0.5">
-                    {formData.actualIn ||
-                      (isWithin50mRadius ? systemDetectedTimeStr : 'Menunggu 1–50m')}
-                  </span>
+                  {canEditActualTime ? (
+                    <div className="flex items-center gap-1 mt-1">
+                      <input
+                        type="time"
+                        aria-label="Edit Actual IN"
+                        value={toHtmlTimeInputValue(formData.actualIn)}
+                        onChange={(e) => handleManualActualTimeChange('actualIn', e.target.value)}
+                        style={{ colorScheme: 'dark' }}
+                        className="w-full min-w-0 bg-emerald-950/70 hover:bg-emerald-950/90 focus:bg-emerald-950 border border-emerald-400/40 focus:border-emerald-300 rounded-lg px-2 py-0.5 text-xs font-black text-white outline-none cursor-pointer"
+                      />
+                    </div>
+                  ) : (
+                    <span className="block text-xs font-black text-white truncate mt-0.5">
+                      {formData.actualIn ||
+                        (isWithin50mRadius ? systemDetectedTimeStr : 'Menunggu 1–50m')}
+                    </span>
+                  )}
                 </div>
-                <Clock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                {!canEditActualTime && <Clock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
               </div>
 
               {/* Actual OUT */}
               <div className="px-2.5 py-1.5 rounded-xl bg-white/10 border border-amber-400/25 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="block text-[9px] font-black text-amber-300 uppercase leading-none">
-                    Actual OUT (Auto)
+                <div className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1 text-[9px] font-black text-amber-300 uppercase leading-none">
+                    <span>{canEditActualTime ? 'Actual OUT (Edit)' : 'Actual OUT (Auto)'}</span>
+                    {canEditActualTime && <Pencil className="w-2.5 h-2.5 text-amber-300/90" />}
                   </span>
-                  <span className="block text-xs font-black text-white truncate mt-0.5">
-                    {formData.actualOut || 'Saat Selesai'}
-                  </span>
+                  {canEditActualTime ? (
+                    <div className="flex items-center gap-1 mt-1">
+                      <input
+                        type="time"
+                        aria-label="Edit Actual OUT"
+                        value={toHtmlTimeInputValue(formData.actualOut)}
+                        onChange={(e) => handleManualActualTimeChange('actualOut', e.target.value)}
+                        style={{ colorScheme: 'dark' }}
+                        className="w-full min-w-0 bg-amber-950/60 hover:bg-amber-950/85 focus:bg-amber-950 border border-amber-400/40 focus:border-amber-300 rounded-lg px-2 py-0.5 text-xs font-black text-white outline-none cursor-pointer"
+                      />
+                    </div>
+                  ) : (
+                    <span className="block text-xs font-black text-white truncate mt-0.5">
+                      {formData.actualOut || 'Saat Selesai'}
+                    </span>
+                  )}
                 </div>
-                <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                {!canEditActualTime && <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
               </div>
             </div>
 
