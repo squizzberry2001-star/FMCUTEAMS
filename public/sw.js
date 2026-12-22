@@ -8,7 +8,9 @@ const PRECACHE_ASSETS = [
   '/assets/COVER1.jpg',
   '/assets/WTRMRK.png',
   '/assets/divider-qsc-observation.jpg',
+  '/assets/divider-opi-project-observation.jpg',
   '/assets/divider-finding-evidence.jpg',
+  '/assets/divider-corrective-action.jpg',
   '/assets/divider-store-assignment.jpg',
 ];
 

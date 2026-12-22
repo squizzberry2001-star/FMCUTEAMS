@@ -564,13 +564,17 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     coverB64,
     rawWatermarkB64,
     dividerQscB64,
+    dividerOpiB64,
     dividerEvidenceB64,
+    dividerCorrectiveActionB64,
     dividerAssignmentB64
   ] = await Promise.all([
     loadImageAsBase64(report.storeFrontPhoto || '/assets/COVER1.jpg'),
     loadImageAsBase64('/assets/WTRMRK.png'),
     loadImageAsBase64('/assets/divider-qsc-observation.jpg'),
+    loadImageAsBase64('/assets/divider-opi-project-observation.jpg'),
     loadImageAsBase64('/assets/divider-finding-evidence.jpg'),
+    loadImageAsBase64('/assets/divider-corrective-action.jpg'),
     loadImageAsBase64('/assets/divider-store-assignment.jpg')
   ]);
 
@@ -1100,9 +1104,21 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     }
   };
 
-  if (validObservations.length > 0) {
+  const qscObservations = validObservations.filter(
+    (o) => String(o.type || 'QSC').toUpperCase() !== 'OPI'
+  );
+  const opiObservations = validObservations.filter(
+    (o) => String(o.type || '').toUpperCase() === 'OPI'
+  );
+
+  if (qscObservations.length > 0) {
     drawCorporateDividerSlide(doc, dividerQscB64, watermarkB64);
-    drawObservationPages(validObservations, 'QSC Observation');
+    drawObservationPages(qscObservations, 'QSC Observation');
+  }
+
+  if (opiObservations.length > 0) {
+    drawCorporateDividerSlide(doc, dividerOpiB64, watermarkB64);
+    drawObservationPages(opiObservations, 'OPI Project Observation');
   }
 
   // ========================================================================
@@ -1195,7 +1211,7 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     (p) => p && (p.photoUrl || (p.caption && p.caption.trim()))
   );
   if (validCa.length > 0) {
-    drawCorporateDividerSlide(doc, dividerAssignmentB64, watermarkB64);
+    drawCorporateDividerSlide(doc, dividerCorrectiveActionB64, watermarkB64);
     await drawPhotoGridPages(validCa, 'Corrective Action Evidence & Result');
   }
 
@@ -1570,26 +1586,51 @@ export function buildHtmlSlides(report: VisitReportData): HtmlSlide[] {
     </div>
   `;
 
-  // 4. Observations (QSC & OPI)
+  // 4. Observations (QSC & OPI separated with their respective corporate dividers)
   const validObservations = (report.observations || []).filter(
     (o) => o && o.auditFinding && o.auditFinding.trim() !== ''
   );
+  const qscObservations = validObservations.filter(
+    (o) => String(o.type || 'QSC').toUpperCase() !== 'OPI'
+  );
+  const opiObservations = validObservations.filter(
+    (o) => String(o.type || '').toUpperCase() === 'OPI'
+  );
 
-  if (validObservations.length > 0) {
+  if (qscObservations.length > 0) {
     slides.push({
-      id: 'divider-obs',
+      id: 'divider-obs-qsc',
       title: 'Divider - QSC Observation',
       pageNum: slides.length + 1,
       html: buildDividerSlideHtml('/assets/divider-qsc-observation.jpg', 'QSC Observation')
     });
 
-    for (let i = 0; i < validObservations.length; i += 2) {
-      const pair = validObservations.slice(i, i + 2);
+    for (let i = 0; i < qscObservations.length; i += 2) {
+      const pair = qscObservations.slice(i, i + 2);
       slides.push({
-        id: `obs-${i}`,
-        title: `QSC Observation (Temuan ${i + 1}-${Math.min(i + 2, validObservations.length)})`,
+        id: `obs-qsc-${i}`,
+        title: `QSC Observation (Temuan ${i + 1}-${Math.min(i + 2, qscObservations.length)})`,
         pageNum: slides.length + 1,
-        html: buildObsSlideHtml('QSC Observation', pair, i, validObservations.length)
+        html: buildObsSlideHtml('QSC Observation', pair, i, qscObservations.length)
+      });
+    }
+  }
+
+  if (opiObservations.length > 0) {
+    slides.push({
+      id: 'divider-obs-opi',
+      title: 'Divider - OPI Project Observation',
+      pageNum: slides.length + 1,
+      html: buildDividerSlideHtml('/assets/divider-opi-project-observation.jpg', 'OPI Project Observation')
+    });
+
+    for (let i = 0; i < opiObservations.length; i += 2) {
+      const pair = opiObservations.slice(i, i + 2);
+      slides.push({
+        id: `obs-opi-${i}`,
+        title: `OPI Project Observation (Temuan ${i + 1}-${Math.min(i + 2, opiObservations.length)})`,
+        pageNum: slides.length + 1,
+        html: buildObsSlideHtml('OPI Project Observation', pair, i, opiObservations.length)
       });
     }
   }
@@ -1646,9 +1687,9 @@ export function buildHtmlSlides(report: VisitReportData): HtmlSlide[] {
   if (validCa.length > 0) {
     slides.push({
       id: 'divider-ca',
-      title: 'Divider - Corrective Action',
+      title: 'Divider - Corrective Action Evidence & Result',
       pageNum: slides.length + 1,
-      html: buildDividerSlideHtml('/assets/divider-store-assignment.jpg', 'Corrective Action')
+      html: buildDividerSlideHtml('/assets/divider-corrective-action.jpg', 'Corrective Action Evidence & Result')
     });
 
     for (let i = 0; i < validCa.length; i += 6) {
