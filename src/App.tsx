@@ -1195,7 +1195,7 @@ export const App: React.FC = () => {
           <span>Menyinkronkan jadwal terbaru...</span>
         </div>
       )}
-      <div className="h-screen w-full bg-[#F8F9FD] flex flex-col overflow-hidden relative select-none">
+      <div className="h-[100dvh] w-full bg-[#F8F9FD] flex flex-col overflow-hidden relative select-none">
       {/* Admin / Executive Viewer Preview Floating Header */}
       {user.isAdmin && adminPreviewMode && (
         <div className="bg-slate-900 text-white px-4 py-2 flex items-center justify-between text-xs shrink-0 z-50 shadow-md">
@@ -1227,7 +1227,7 @@ export const App: React.FC = () => {
       {/* Main Content: Responsive Desktop or Native Mobile */}
       {mobileScreen === 'visit-form' && selectedAgenda ? (
         /* Full UI/UX FORM VISIT (KHUSUS AGENDA VISIT) */
-        <div className="flex-1 w-full h-full bg-[#F8F9FD] flex flex-col overflow-hidden">
+        <div className="flex-1 min-h-0 w-full h-full bg-[#F8F9FD] flex flex-col overflow-hidden">
           <Suspense fallback={<PageTransitionLoader visible={true} />}>
             <VisitReportForm
               agenda={selectedAgenda}

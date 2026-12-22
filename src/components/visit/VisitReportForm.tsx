@@ -147,22 +147,25 @@ interface AutoResizeTextareaProps {
   readOnly?: boolean;
 }
 
-const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = ({
-  value = '',
-  onChange,
-  minRows = 2,
-  className = '',
-  style,
-  enableRichText = true,
-  onFocus,
-  onBlur,
-  placeholder,
-  disabled,
-  readOnly,
-}) => {
+const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
+  ({
+    value = '',
+    onChange,
+    minRows = 2,
+    className = '',
+    style,
+    enableRichText = true,
+    onFocus,
+    onBlur,
+    placeholder,
+    disabled,
+    readOnly,
+  }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isUserTypingRef = useRef(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const [isFocused, setIsFocused] = useState(false);
   const blurTimeoutRef = useRef<any>(null);
   const [activeFormats, setActiveFormats] = useState({
@@ -314,11 +317,11 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = ({
       html = '';
     }
 
-    if (onChange) {
-      onChange({ target: { value: html } } as any);
+    if (onChangeRef.current) {
+      onChangeRef.current({ target: { value: html } } as any);
     }
     updateActiveFormats();
-  }, [onChange, updateActiveFormats]);
+  }, [updateActiveFormats]);
 
   const handleFocus = (e: React.FocusEvent<HTMLDivElement>) => {
     if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
@@ -584,14 +587,13 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = ({
           : 'border border-slate-200 bg-slate-50/70 hover:border-slate-300'
       }`}
     >
-      {/* Smooth Collapsible Rich Text Toolbar (Only Icons, Spaciously Padded, No Titles) */}
+      {/* Mount Rich Text Toolbar ONLY when focused (eliminates ~480 hidden SVG DOM nodes across 60 editors!) */}
+      {isFocused && (
       <div
-        className={`w-full transition-all duration-250 ease-out overflow-hidden ${
-          isFocused
-            ? isAmberTheme
-              ? 'max-h-12 opacity-100 border-b border-amber-200/70 bg-amber-50/60 px-2 sm:px-2.5 py-1 pointer-events-auto'
-              : 'max-h-12 opacity-100 border-b border-slate-100 bg-slate-50/90 px-2 sm:px-2.5 py-1 pointer-events-auto'
-            : 'max-h-0 opacity-0 py-0 px-2 sm:px-2.5 border-b-0 pointer-events-none'
+        className={`w-full overflow-hidden ${
+          isAmberTheme
+            ? 'border-b border-amber-200/70 bg-amber-50/60 px-2 sm:px-2.5 py-1 pointer-events-auto'
+            : 'border-b border-slate-100 bg-slate-50/90 px-2 sm:px-2.5 py-1 pointer-events-auto'
         }`}
         onMouseDown={(e) => {
           e.preventDefault();
@@ -740,6 +742,7 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {/* Editor Container with Placeholder Overlay */}
       <div className="relative w-full">
@@ -775,10 +778,17 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = ({
       </div>
     </div>
   );
-};
-
-// ============================================================================
-// INDEXED-DB PHOTO STORAGE & GAS (GOOGLE APPS SCRIPT) GDRIVE AUTO-SYNC ENGINE
+},
+(prev, next) =>
+  prev.value === next.value &&
+  prev.minRows === next.minRows &&
+  prev.className === next.className &&
+  prev.placeholder === next.placeholder &&
+  prev.disabled === next.disabled &&
+  prev.readOnly === next.readOnly &&
+  prev.enableRichText === next.enableRichText
+);
+AutoResizeTextarea.displayName = 'AutoResizeTextarea';
 // ============================================================================
 const IDB_NAME = 'fmcu_visit_gdrive_cache_db';
 const savePhotosToIdb = saveVisitPhotosToIdb;
@@ -886,6 +896,16 @@ function normalizeCaptionPlainText(raw?: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function toLightweightThumbUrl(rawUrl?: string): string {
+  if (!rawUrl || rawUrl === '__IDB__') return '';
+  if (rawUrl.startsWith('data:')) return rawUrl;
+  // Google Fife lh3.googleusercontent.com/d/<ID> supports =w480 for 8-10x smaller mobile GPU texture RAM
+  if (/^https:\/\/lh3\.googleusercontent\.com\/d\/[a-zA-Z0-9_-]+$/.test(rawUrl)) {
+    return `${rawUrl}=w480`;
+  }
+  return rawUrl;
 }
 
 interface EvidencePhotoCardProps {
@@ -996,7 +1016,7 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
     };
 
     return (
-      <div className="border border-slate-200/90 rounded-2xl p-2 sm:p-3 bg-white space-y-2 relative shadow-xs flex flex-col justify-between">
+      <div className="visit-perf-card-photo border border-slate-200/90 rounded-2xl p-2 sm:p-3 bg-white space-y-2 relative shadow-xs flex flex-col justify-between">
         <div>
           {/* Single crisp thumbnail — zero duplicate blur-md bitmap or live GPU backdrop blur */}
           <div className="h-32 sm:h-40 md:h-48 bg-slate-900 rounded-xl overflow-hidden relative flex items-center justify-center border border-slate-200/90 group">
@@ -1022,7 +1042,7 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
 
             {photo.photoUrl && photo.photoUrl !== '__IDB__' ? (
               <img
-                src={photo.photoUrl}
+                src={toLightweightThumbUrl(photo.photoUrl)}
                 alt={`Evidence ${index + 1}`}
                 loading="lazy"
                 decoding="async"
@@ -1081,7 +1101,7 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
               onBlur={handleBlur}
               onChange={handleChange}
               placeholder="Deskripsi temuan foto..."
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-[11px] sm:text-xs text-slate-800 focus:bg-white focus:border-teal-500 outline-none leading-[1.4] resize-none overflow-y-auto"
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-[11px] sm:text-xs text-slate-800 focus:bg-white focus:border-teal-500 outline-none leading-[1.4] resize-none overflow-hidden"
             />
           </div>
         </div>
@@ -1393,10 +1413,21 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     });
   };
 
-  // Step Nav: 1 (General Info & QSC), 2 (Observation), 3 (Evidence)
+  // Step Nav: 1 (General Info & QSC), 2 (Evidence), 3 (Observation)
   const [activeSection, setActiveSection] = useState<number>(1);
   const activeSectionRef = useRef<number>(1);
   const sectionScrollPosRef = useRef<Record<number, number>>({ 1: 0, 2: 0, 3: 0 });
+  const formScrollContainerRef = useRef<HTMLDivElement>(null);
+  const isScrollCompactRef = useRef(false);
+
+  const setScrollCompactDom = useCallback((compact: boolean) => {
+    if (isScrollCompactRef.current === compact) return;
+    isScrollCompactRef.current = compact;
+    const el = formScrollContainerRef.current;
+    if (el) {
+      el.setAttribute('data-scroll-compact', compact ? 'true' : 'false');
+    }
+  }, []);
 
   // Custom UI Delete Confirmation Modal (Bukan system dialog)
   const [deleteConfirmModal, setDeleteConfirmModal] = useState<{
@@ -1417,7 +1448,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
     activeSectionRef.current = nextSection;
     setActiveSection(nextSection);
-    setShowTopNavbar(true);
+    setScrollCompactDom(false);
 
     // Kembalikan posisi gulir tepat seperti saat terakhir kali user berada di section tersebut
     const targetScrollY = sectionScrollPosRef.current[nextSection] || 0;
@@ -1824,11 +1855,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       const res = await performSilentActualCheckIn(latestAgenda, list);
       if (!active) return;
 
-      if (res.distanceMeters !== undefined) {
-        setLiveDistanceMeters(res.distanceMeters);
+      if (res.distanceMeters !== undefined && activeSectionRef.current === 1) {
+        setLiveDistanceMeters((prev) =>
+          prev === undefined || Math.abs(prev - res.distanceMeters!) >= 5 ? res.distanceMeters : prev
+        );
       }
-      setIsWithin50mRadius(res.withinRadius50m);
-      setSystemDetectedTimeStr(formatTimeWib(getTrustedNow().now));
+      setIsWithin50mRadius((prev) => (prev === res.withinRadius50m ? prev : res.withinRadius50m));
+      const nextTimeStr = formatTimeWib(getTrustedNow().now);
+      setSystemDetectedTimeStr((prev) => (prev === nextTimeStr ? prev : nextTimeStr));
 
       if (res.recorded && res.withinRadius50m) {
         if (res.autoClosedPrevStore && onUpdateAgenda) {
@@ -1906,86 +1940,82 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     };
   }, [showPreview]);
 
-  // Scroll Detection for Smooth Floating Action Buttons & Top Navbar Auto-Hide
-  const [isScrolled, setIsScrolled] = useState(false);
-  const [showTopNavbar, setShowTopNavbar] = useState(true);
-  const formScrollContainerRef = useRef<HTMLDivElement>(null);
+  // Zero-React-Render Scroll Controller (toggles data-scroll-compact directly on root DOM node -> 0ms React work!)
   const lastScrollYRef = useRef(0);
   const scrollDeltaAccRef = useRef(0);
+  const lastScrollToggleMsRef = useRef(0);
   const manualExpandedRef = useRef(false);
   const manualExpandedScrollTopRef = useRef(0);
 
-  const getScrollTop = () => {
-    return Math.max(
-      window.scrollY || 0,
-      window.pageYOffset || 0,
-      document.documentElement?.scrollTop || 0,
-      document.body?.scrollTop || 0,
-      formScrollContainerRef.current?.scrollTop || 0
-    );
-  };
-
-  const handleResetScale = () => {
-    setIsScrolled(false);
-    setShowTopNavbar(true);
+  const handleResetScale = useCallback(() => {
+    setScrollCompactDom(false);
     manualExpandedRef.current = true;
-    manualExpandedScrollTopRef.current = getScrollTop();
-  };
+    manualExpandedScrollTopRef.current = formScrollContainerRef.current?.scrollTop || 0;
+  }, [setScrollCompactDom]);
 
   useEffect(() => {
+    if (showPreview) return;
     let ticking = false;
+    const container = formScrollContainerRef.current;
+    if (!container) return;
+
+    lastScrollYRef.current = container.scrollTop || 0;
+    scrollDeltaAccRef.current = 0;
+    container.setAttribute('data-scroll-compact', isScrollCompactRef.current ? 'true' : 'false');
 
     const onScroll = () => {
       if (ticking) return;
       ticking = true;
       window.requestAnimationFrame(() => {
-        const container = formScrollContainerRef.current;
-        const top = container ? container.scrollTop : (window.scrollY || 0);
+        ticking = false;
+        const el = formScrollContainerRef.current;
+        if (!el) return;
+        const top = el.scrollTop;
         sectionScrollPosRef.current[activeSectionRef.current] = top;
         const delta = top - lastScrollYRef.current;
         lastScrollYRef.current = top;
 
-        if (top <= 15) {
-          setShowTopNavbar((prev) => (prev ? prev : true));
-          setIsScrolled((prev) => (prev ? false : prev));
+        if (top <= 24) {
+          scrollDeltaAccRef.current = 0;
           manualExpandedRef.current = false;
-          ticking = false;
+          setScrollCompactDom(false);
           return;
         }
 
-        if (manualExpandedRef.current) {
-          if (top > manualExpandedScrollTopRef.current + 8 || delta > 6) {
-            manualExpandedRef.current = false;
-            setShowTopNavbar(false);
-            setIsScrolled(true);
-          }
-        } else if (delta < -6) {
-          setShowTopNavbar((prev) => (prev ? prev : true));
-          setIsScrolled((prev) => (prev ? false : prev));
-        } else if (delta > 6 && top > 20) {
-          setShowTopNavbar((prev) => (prev ? false : prev));
-          setIsScrolled((prev) => (prev ? prev : true));
+        // Accumulate directional delta to filter out mobile touch jitter & iOS rubber-band micro-bounces
+        if ((delta > 0 && scrollDeltaAccRef.current < 0) || (delta < 0 && scrollDeltaAccRef.current > 0)) {
+          scrollDeltaAccRef.current = delta;
+        } else {
+          scrollDeltaAccRef.current += delta;
         }
 
-        ticking = false;
+        const nowMs = Date.now();
+        if (nowMs - lastScrollToggleMsRef.current < 160) return;
+
+        if (manualExpandedRef.current) {
+          if (top > manualExpandedScrollTopRef.current + 28 || scrollDeltaAccRef.current > 28) {
+            manualExpandedRef.current = false;
+            scrollDeltaAccRef.current = 0;
+            lastScrollToggleMsRef.current = nowMs;
+            setScrollCompactDom(true);
+          }
+        } else if (scrollDeltaAccRef.current <= -24) {
+          scrollDeltaAccRef.current = 0;
+          lastScrollToggleMsRef.current = nowMs;
+          setScrollCompactDom(false);
+        } else if (scrollDeltaAccRef.current >= 28 && top > 40) {
+          scrollDeltaAccRef.current = 0;
+          lastScrollToggleMsRef.current = nowMs;
+          setScrollCompactDom(true);
+        }
       });
     };
 
-    const container = formScrollContainerRef.current;
-    if (container) {
-      container.addEventListener('scroll', onScroll, { passive: true });
-    } else {
-      window.addEventListener('scroll', onScroll, { passive: true });
-    }
-
+    container.addEventListener('scroll', onScroll, { passive: true });
     return () => {
-      if (container) {
-        container.removeEventListener('scroll', onScroll);
-      } else {
-        window.removeEventListener('scroll', onScroll);
-      }
+      container.removeEventListener('scroll', onScroll);
     };
-  }, []);
+  }, [showPreview, setScrollCompactDom]);
 
   // File Input References
   const qscSingleInputRef = useRef<HTMLInputElement>(null);
@@ -2125,8 +2155,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       if (res.distanceMeters !== undefined) {
         setLiveDistanceMeters(res.distanceMeters);
       }
-      setIsWithin50mRadius(res.withinRadius50m);
-      setSystemDetectedTimeStr(formatTimeWib(getTrustedNow().now));
+      setIsWithin50mRadius((prev) => (prev === res.withinRadius50m ? prev : res.withinRadius50m));
+      const nextTimeStr = formatTimeWib(getTrustedNow().now);
+      setSystemDetectedTimeStr((prev) => (prev === nextTimeStr ? prev : nextTimeStr));
 
       if (res.recorded && res.withinRadius50m) {
         if (res.autoClosedPrevStore && onUpdateAgenda) {
@@ -3320,11 +3351,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   return (
     <div
       ref={formScrollContainerRef}
+      data-scroll-compact="false"
       style={{
         WebkitOverflowScrolling: 'touch',
-        touchAction: 'pan-y',
       }}
-      className="flex-1 w-full h-full overflow-y-auto overflow-x-hidden no-scrollbar bg-[#F8F9FD] px-4 sm:px-6 pt-16 pb-44 max-w-6xl mx-auto relative flex flex-col"
+      className="visit-scroll-root flex-1 min-h-0 w-full h-full overflow-y-auto overflow-x-hidden overscroll-y-contain no-scrollbar bg-[#F8F9FD] px-4 sm:px-6 pt-16 pb-44 max-w-6xl mx-auto relative flex flex-col"
     >
       {/* Section / Sub-Tab Blur + Silhouette + Mini "FMCU....." Bouncing Loader */}
       <PageTransitionLoader visible={isSectionTransitioning} />
@@ -3580,13 +3611,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         </div>
       )}
 
-      {/* Top Navbar: Floating Apple Liquid Glass Header (Auto-Hide on Scroll Down, Fluid 60fps GPU Composited) */}
+      {/* Top Navbar: Floating Apple Liquid Glass Header (Auto-Hide on Scroll Down, Zero-Render Pure GPU CSS) */}
       <header
-        className={`fixed top-0 left-0 right-0 z-40 bg-transparent pointer-events-none select-none transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform ${
-          showTopNavbar
-            ? 'translate-y-0 opacity-100'
-            : '-translate-y-full opacity-0 pointer-events-none'
-        }`}
+        className="visit-top-header fixed top-0 left-0 right-0 z-40 bg-transparent pointer-events-none select-none transition-[transform,opacity] duration-250 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform"
       >
         <div className="px-4 sm:px-6 pt-[max(0.6rem,env(safe-area-inset-top,12px))] pb-2 max-w-6xl mx-auto w-full flex items-center justify-between select-none">
           {/* Tombol Back: Authentic Floating Liquid Glass Round Button */}
@@ -3663,7 +3690,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             {/* Row 1: Toko, Kode, Tipe & Progress Pill */}
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 animate-pulse" />
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_6px_#34d399]" />
                 <h2 className="text-xs sm:text-sm font-black text-white truncate">
                   {formData.storeName || 'Store FamilyMart'}
                 </h2>
@@ -4145,8 +4172,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                     {formData.qscSheetTop ? (
                       <>
                         <img
-                          src={formData.qscSheetTop}
+                          src={toLightweightThumbUrl(formData.qscSheetTop)}
                           alt="Lembar QSC Bagian Atas"
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-contain cursor-zoom-in"
                           onClick={() =>
                             handleOpenSinglePhotoZoom(formData.qscSheetTop, 'Lembar QSC Bagian Atas')
@@ -4180,8 +4209,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                     {formData.qscSheetBottom ? (
                       <>
                         <img
-                          src={formData.qscSheetBottom}
+                          src={toLightweightThumbUrl(formData.qscSheetBottom)}
                           alt="Lembar QSC Bagian Bawah"
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-contain cursor-zoom-in"
                           onClick={() =>
                             handleOpenSinglePhotoZoom(formData.qscSheetBottom, 'Lembar QSC Bagian Bawah')
@@ -4396,9 +4427,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                     }`}>
                       <Bot className={`w-4 h-4 stroke-[2.2] transition-transform duration-300 ${isAiCompiling ? 'animate-pulse text-emerald-300' : 'group-hover:rotate-12'}`} />
                     </div>
-                    {/* Micro Live Ring Indicator */}
+                    {/* Micro Live Ring Indicator (Static crisp dot — zero continuous GPU ping layer) */}
                     <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                       <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400 shadow-[0_0_6px_#34d399]" />
                     </span>
                   </div>
@@ -4542,8 +4572,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                         ref={(el) => {
                           obsCardRefs.current[obs.id] = el;
                         }}
-                        onClick={() => setActiveObsIdx(idx)}
-                        className={`relative bg-white border rounded-2xl p-4 sm:p-5 shadow-xs transition space-y-3.5 ${
+                        onClick={() => setActiveObsIdx((prev) => (prev === idx ? prev : idx))}
+                        className={`visit-perf-card-obs relative bg-white border rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5 ${
                           activeObsIdx === idx
                             ? 'border-teal-400 ring-2 ring-teal-500/10'
                             : 'border-slate-200/90 hover:border-slate-300'
@@ -4850,11 +4880,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           ===================================================================== */}
       {activeSection === 3 && (
         <div
-          className={`md:hidden fixed bottom-24 right-4 sm:right-6 z-40 flex items-center gap-2 select-none will-change-transform transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-            isScrolled
-              ? 'translate-y-28 opacity-0 pointer-events-none scale-90'
-              : 'translate-y-0 opacity-100 pointer-events-auto scale-100'
-          }`}
+          className="visit-mobile-fab md:hidden fixed bottom-24 right-4 sm:right-6 z-40 flex items-center gap-2 select-none will-change-transform transition-[transform,opacity] duration-250 ease-[cubic-bezier(0.16,1,0.3,1)] pointer-events-auto"
         >
           {/* Quick Prev / Next Card Navigation Pill with Liquid Glass */}
           {currentObsList.length > 0 && (
@@ -4897,11 +4923,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
       {activeSection === 2 && (
         <div
-          className={`md:hidden fixed bottom-24 right-4 sm:right-6 z-40 flex items-center gap-2.5 select-none will-change-transform transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-            isScrolled
-              ? 'translate-y-28 opacity-0 pointer-events-none scale-90'
-              : 'translate-y-0 opacity-100 pointer-events-auto scale-100'
-          }`}
+          className="visit-mobile-fab md:hidden fixed bottom-24 right-4 sm:right-6 z-40 flex items-center gap-2.5 select-none will-change-transform transition-[transform,opacity] duration-250 ease-[cubic-bezier(0.16,1,0.3,1)] pointer-events-auto"
         >
           {/* Button Icon Gallery with Liquid Glass */}
           <button
@@ -4935,12 +4957,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           {/* Main 3-Tab Bottom Navbar Dock */}
           <div
             onClick={handleResetScale}
-            style={{
-              transform: isScrolled ? 'scale(0.90)' : 'scale(1)',
-            }}
-            className={`w-full max-w-md flex items-center pointer-events-auto dock-transition origin-center relative overflow-hidden select-none p-1.5 rounded-full ${
-              isScrolled ? 'iphone-glass-dock-scrolled' : 'iphone-glass-dock'
-            }`}
+            className="visit-bottom-dock w-full max-w-md flex items-center pointer-events-auto dock-transition origin-center relative overflow-hidden select-none p-1.5 rounded-full iphone-glass-dock"
           >
             {/* Top Specular Hairline Reflection */}
             <div className="pointer-events-none absolute inset-x-8 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/95 to-transparent opacity-90 z-10" />
@@ -5068,10 +5085,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           {activeSection === 2 && (
             <div
               onClick={handleResetScale}
-              style={{
-                transform: isScrolled ? 'scale(0.90)' : 'scale(1)',
-              }}
-              className="hidden md:flex absolute left-[calc(100%+12px)] pointer-events-auto dock-transition origin-left select-none will-change-transform"
+              className="visit-desktop-side-dock hidden md:flex absolute left-[calc(100%+12px)] pointer-events-auto dock-transition origin-left select-none will-change-transform"
             >
               <div className="iphone-glass-mini-dock h-[52px] px-2.5 rounded-full flex items-center gap-1.5 shadow-lg border border-white/80">
                 <button
@@ -5099,10 +5113,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           {activeSection === 3 && (
             <div
               onClick={handleResetScale}
-              style={{
-                transform: isScrolled ? 'scale(0.90)' : 'scale(1)',
-              }}
-              className="hidden md:flex absolute left-[calc(100%+12px)] pointer-events-auto dock-transition origin-left select-none will-change-transform"
+              className="visit-desktop-side-dock hidden md:flex absolute left-[calc(100%+12px)] pointer-events-auto dock-transition origin-left select-none will-change-transform"
             >
               <div className="iphone-glass-mini-dock h-[52px] px-2.5 rounded-full flex items-center gap-1.5 shadow-lg border border-white/80">
                 {currentObsList.length > 0 && (
