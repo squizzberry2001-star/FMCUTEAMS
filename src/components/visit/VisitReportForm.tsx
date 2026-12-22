@@ -81,9 +81,11 @@ import {
   performSilentActualCheckIn,
   performSilentActualCheckOut,
   subscribeSilentGpsUpdates,
+  startStoreGeofenceWatch,
   STRICT_STORE_RADIUS_METERS,
   getTrustedNow,
   formatTimeWib,
+  getTodayWibYmd,
 } from '../../services/actualAttendanceService';
 import {
   fetchVisitReportFromCloud,
@@ -102,6 +104,8 @@ import {
   uploadVisitPhotoToGDrive,
   computeVisitReportRichness,
   findBestLocalVisitReport,
+  buildLightVisitReportStub,
+  computeVisitPhotosBinarySignature,
 } from '../../services/crossDeviceVisitSyncService';
 
 interface VisitReportFormProps {
@@ -860,6 +864,238 @@ const FINDING_PRESETS = [
   }
 ];
 
+// ============================================================================
+// LIGHTWEIGHT MEMOIZED EVIDENCE PHOTO CARD (ZERO LAG / ZERO OOM ON MOBILE)
+// - Native <textarea> with local state + 320ms debounced sync (no contentEditable/IME lag)
+// - Single <img> with loading="lazy" decoding="async" (no duplicate blur-md bitmap layer)
+// - React.memo isolates typing so sibling photo cards never re-render
+// ============================================================================
+function normalizeCaptionPlainText(raw?: string): string {
+  if (!raw) return '';
+  if (!/<[a-z/][\s\S]*>/i.test(raw)) return raw;
+  return raw
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(div|p|li|blockquote)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+interface EvidencePhotoCardProps {
+  photo: EvidencePhoto;
+  index: number;
+  isCa: boolean;
+  isVoiceActive: boolean;
+  onEditPhoto: (photo: EvidencePhoto, index: number, isCa: boolean) => void;
+  onZoomPhoto: (index: number, isCa: boolean) => void;
+  onUpdateCaption: (id: string, caption: string, isCa: boolean) => void;
+  onRemovePhoto: (id: string, isCa: boolean, indexDisplay: number) => void;
+  onToggleVoice: (voiceKey: string, currentVal: string, onAppend: (val: string) => void) => void;
+}
+
+const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
+  ({
+    photo,
+    index,
+    isCa,
+    isVoiceActive,
+    onEditPhoto,
+    onZoomPhoto,
+    onUpdateCaption,
+    onRemovePhoto,
+    onToggleVoice,
+  }) => {
+    const [localCaption, setLocalCaption] = useState<string>(() =>
+      normalizeCaptionPlainText(photo.caption)
+    );
+    const isFocusedRef = useRef(false);
+    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingCaptionRef = useRef<string | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const onUpdateCaptionRef = useRef(onUpdateCaption);
+    onUpdateCaptionRef.current = onUpdateCaption;
+
+    const resizeTextarea = useCallback(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(54, Math.min(el.scrollHeight, 260))}px`;
+    }, []);
+
+    // Sync from external updates (voice dictation, modal edit, cloud sync) when not actively typing
+    useEffect(() => {
+      if (isFocusedRef.current) return;
+      const incoming = normalizeCaptionPlainText(photo.caption);
+      setLocalCaption((prev) => (prev === incoming ? prev : incoming));
+    }, [photo.caption]);
+
+    useLayoutEffect(() => {
+      resizeTextarea();
+    }, [localCaption, resizeTextarea]);
+
+    // Flush any unsaved debounced caption cleanly on unmount (e.g. switching section)
+    useEffect(() => {
+      return () => {
+        if (debounceRef.current) {
+          clearTimeout(debounceRef.current);
+          debounceRef.current = null;
+        }
+        if (pendingCaptionRef.current !== null) {
+          const valToFlush = pendingCaptionRef.current;
+          pendingCaptionRef.current = null;
+          onUpdateCaptionRef.current(photo.id, valToFlush, isCa);
+        }
+      };
+    }, [photo.id, isCa]);
+
+    const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const nextVal = e.target.value;
+      setLocalCaption(nextVal);
+      pendingCaptionRef.current = nextVal;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => {
+        debounceRef.current = null;
+        if (pendingCaptionRef.current !== null) {
+          const valToCommit = pendingCaptionRef.current;
+          pendingCaptionRef.current = null;
+          onUpdateCaptionRef.current(photo.id, valToCommit, isCa);
+        }
+      }, 320);
+    };
+
+    const handleBlur = () => {
+      isFocusedRef.current = false;
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      if (pendingCaptionRef.current !== null) {
+        const valToCommit = pendingCaptionRef.current;
+        pendingCaptionRef.current = null;
+        onUpdateCaptionRef.current(photo.id, valToCommit, isCa);
+      }
+    };
+
+    const handleVoiceClick = () => {
+      onToggleVoice(`ev-${photo.id}`, localCaption, (mergedText) => {
+        setLocalCaption(mergedText);
+        pendingCaptionRef.current = null;
+        if (debounceRef.current) {
+          clearTimeout(debounceRef.current);
+          debounceRef.current = null;
+        }
+        onUpdateCaptionRef.current(photo.id, mergedText, isCa);
+      });
+    };
+
+    return (
+      <div className="border border-slate-200/90 rounded-2xl p-2 sm:p-3 bg-white space-y-2 relative shadow-xs flex flex-col justify-between">
+        <div>
+          {/* Single crisp thumbnail — zero duplicate blur-md bitmap or live GPU backdrop blur */}
+          <div className="h-32 sm:h-40 md:h-48 bg-slate-900 rounded-xl overflow-hidden relative flex items-center justify-center border border-slate-200/90 group">
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onEditPhoto(photo, index, isCa);
+              }}
+              className="absolute top-1.5 left-1.5 z-30 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-900/90 hover:bg-black text-white flex items-center justify-center shadow-md transition active:scale-90 cursor-pointer border border-white/40 touch-manipulation"
+              title="Edit Foto (Potong, Beri Tanda, Putar 90°, Keterangan)"
+            >
+              <Pencil className="w-3.5 h-3.5 text-teal-300 pointer-events-none" />
+            </button>
+
+            <span className="absolute top-1.5 right-1.5 z-20 text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded-full bg-slate-900/85 text-white border border-white/20 pointer-events-none select-none">
+              #{index + 1}
+            </span>
+
+            {photo.photoUrl && photo.photoUrl !== '__IDB__' ? (
+              <img
+                src={photo.photoUrl}
+                alt={`Evidence ${index + 1}`}
+                loading="lazy"
+                decoding="async"
+                className="relative z-10 max-w-full max-h-full object-contain cursor-zoom-in select-none"
+                onClick={() => onZoomPhoto(index, isCa)}
+              />
+            ) : (
+              <div className="flex flex-col items-center justify-center text-slate-400 text-[10px] gap-1">
+                <Camera className="w-5 h-5 opacity-60" />
+                <span>Memuat foto...</span>
+              </div>
+            )}
+
+            <div className="absolute inset-0 z-20 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none select-none">
+              <span className="bg-slate-900/85 text-white text-[9px] font-bold px-2 py-1 rounded-full flex items-center gap-1 shadow-md">
+                <Maximize2 className="w-3 h-3 text-teal-300" />
+                <span>Perbesar</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Keterangan & Actions */}
+          <div className="space-y-1.5 mt-2">
+            <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-bold text-slate-500">
+              <span className="truncate">FOTO #{index + 1}</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleVoiceClick}
+                  className={`px-1.5 py-0.5 rounded-md font-bold transition flex items-center gap-1 cursor-pointer text-[9px] sm:text-[10px] ${
+                    isVoiceActive
+                      ? 'bg-rose-600 text-white animate-pulse'
+                      : 'bg-teal-50 text-teal-800 hover:bg-teal-100'
+                  }`}
+                >
+                  <Mic className="w-2.5 h-2.5 text-rose-500" />
+                  <span>{isVoiceActive ? 'Stop' : 'Dikte'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemovePhoto(photo.id, isCa, index + 1)}
+                  className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 hover:bg-rose-100 transition cursor-pointer text-[9px] sm:text-[10px]"
+                >
+                  Hapus
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              ref={textareaRef}
+              rows={2}
+              value={localCaption}
+              onFocus={() => {
+                isFocusedRef.current = true;
+              }}
+              onBlur={handleBlur}
+              onChange={handleChange}
+              placeholder="Deskripsi temuan foto..."
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-[11px] sm:text-xs text-slate-800 focus:bg-white focus:border-teal-500 outline-none leading-[1.4] resize-none overflow-y-auto"
+            />
+          </div>
+        </div>
+
+        <div className="text-[8.5px] sm:text-[9.5px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200 flex items-center justify-between gap-1 mt-1">
+          <span className="flex items-center gap-1 truncate">
+            <Cloud className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+            <span className="truncate">GDrive (GAS)</span>
+          </span>
+          <span className="text-[8.5px] text-emerald-600 shrink-0">{photo.timestamp}</span>
+        </div>
+      </div>
+    );
+  }
+);
+EvidencePhotoCard.displayName = 'EvidencePhotoCard';
+
 export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   agenda,
   allAgendas = [],
@@ -871,11 +1107,53 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   const matchedLocalDraftKeyRef = useRef<string>(draftKey);
   const skipInitialAutoSaveRef = useRef<boolean>(true);
   const skipNextRemoteHydrationSaveRef = useRef<boolean>(false);
+  const lastSavedIdbPhotoSigRef = useRef<string>('');
 
-  const getCurrentWibTime = () => {
-    const now = new Date();
-    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} WIB`;
-  };
+  const getCurrentWibTime = () => formatTimeWib(getTrustedNow().now);
+
+  // Non-disruptive SW reload guard: prevent background deploy reloads while user is inside Visit Form
+  useEffect(() => {
+    const win = window as any;
+    win.__fmcuActiveFormLock = true;
+    return () => {
+      win.__fmcuActiveFormLock = false;
+      if (win.__fmcuPendingSwReload) {
+        win.__fmcuPendingSwReload = false;
+        window.location.reload();
+      }
+    };
+  }, []);
+
+  // Lightweight localStorage draft helper (NEVER serializes multi-MB Base64 photos into localStorage!)
+  const saveLightDraftToLocalStorage = useCallback(
+    (report: VisitReportData) => {
+      try {
+        const lightStub = buildLightVisitReportStub(report);
+        localStorage.setItem(draftKey, JSON.stringify(lightStub));
+      } catch (err) {
+        console.warn('Light draft localStorage save warning:', err);
+      }
+    },
+    [draftKey]
+  );
+
+  // Write heavy photo binaries to IndexedDB ONLY when photo binaries actually changed (0 IDB writes during typing!)
+  const savePhotosToIdbIfChanged = useCallback(
+    (report: VisitReportData, force = false) => {
+      const sig = computeVisitPhotosBinarySignature(report);
+      if (!force && sig === lastSavedIdbPhotoSigRef.current) return;
+      lastSavedIdbPhotoSigRef.current = sig;
+      savePhotosToIdb(draftKey, {
+        storeFrontPhoto: report.storeFrontPhoto,
+        qscSheetPhoto: report.qscSheetPhoto,
+        qscSheetTop: report.qscSheetTop,
+        qscSheetBottom: report.qscSheetBottom,
+        evidencePhotos: report.evidencePhotos,
+        caPhotos: report.caPhotos,
+      });
+    },
+    [draftKey]
+  );
 
   // Form State
   const [formData, setFormData] = useState<VisitReportData>(() => {
@@ -1196,7 +1474,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   // Active Voice Dictation state
   const [activeVoiceKey, setActiveVoiceKey] = useState<string | null>(null);
+  const activeVoiceKeyRef = useRef<string | null>(null);
   const activeRecognitionRef = useRef<any>(null);
+  useEffect(() => {
+    activeVoiceKeyRef.current = activeVoiceKey;
+  }, [activeVoiceKey]);
 
   // Cross-Device Real-time Sync Timestamp Ref
   const initialTimestamp = (() => {
@@ -1232,7 +1514,39 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       });
     };
 
-    // 1. Instant local restore from IndexedDB (including recovered fallback draftKey if agendaId changed)
+    // Helper to merge IndexedDB photo binaries into existing localStorage draft WITHOUT overwriting newer captions!
+    const mergeIdbPhotosIntoDraft = (
+      draftList: EvidencePhoto[] = [],
+      idbList: EvidencePhoto[] = [],
+      deletedSet: Set<string>
+    ): EvidencePhoto[] => {
+      const cleanIdb = idbList.filter((p) => !deletedSet.has(p.id));
+      if (draftList.length === 0) return cleanIdb;
+      const idbMap = new Map<string, EvidencePhoto>();
+      for (const p of cleanIdb) {
+        if (p.id) idbMap.set(p.id, p);
+      }
+      return draftList
+        .filter((p) => !deletedSet.has(p.id))
+        .map((dp) => {
+          const idbMatch = idbMap.get(dp.id);
+          if (!idbMatch) return dp;
+          return {
+            ...idbMatch,
+            ...dp,
+            photoUrl:
+              dp.photoUrl && dp.photoUrl !== '__IDB__'
+                ? dp.photoUrl
+                : idbMatch.photoUrl || dp.photoUrl,
+            rawPhotoUrl:
+              dp.rawPhotoUrl && dp.rawPhotoUrl !== '__IDB__'
+                ? dp.rawPhotoUrl
+                : idbMatch.rawPhotoUrl || dp.rawPhotoUrl,
+          };
+        });
+    };
+
+    // 1. Instant local restore from IndexedDB (preserving newer captions from localStorage light draft!)
     const idbSourceKey = matchedLocalDraftKeyRef.current || draftKey;
     loadPhotosFromIdb(idbSourceKey).then((cached) => {
       if (mounted && cached) {
@@ -1240,13 +1554,13 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         skipNextRemoteHydrationSaveRef.current = true;
         setFormData((prev) => {
           const restoredEvidence = Array.isArray(cached.evidencePhotos) && cached.evidencePhotos.length > 0
-            ? (cached.evidencePhotos as EvidencePhoto[]).filter((p) => !deletedPhotos.has(p.id))
+            ? mergeIdbPhotosIntoDraft(prev.evidencePhotos, cached.evidencePhotos as EvidencePhoto[], deletedPhotos)
             : prev.evidencePhotos;
           const restoredCa = Array.isArray(cached.caPhotos) && cached.caPhotos.length > 0
-            ? (cached.caPhotos as EvidencePhoto[]).filter((p) => !deletedPhotos.has(p.id))
+            ? mergeIdbPhotosIntoDraft(prev.caPhotos || [], cached.caPhotos as EvidencePhoto[], deletedPhotos)
             : prev.caPhotos;
 
-          return {
+          const nextState: VisitReportData = {
             ...prev,
             storeFrontPhoto:
               cached.storeFrontPhoto && cached.storeFrontPhoto !== '__IDB__'
@@ -1267,6 +1581,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             evidencePhotos: restoredEvidence,
             caPhotos: restoredCa,
           };
+          lastSavedIdbPhotoSigRef.current = computeVisitPhotosBinarySignature(nextState);
+          return nextState;
         });
       }
     });
@@ -1314,16 +1630,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               ? cleanReport.qscSheetBottom
               : prev.qscSheetBottom;
 
-          savePhotosToIdb(draftKey, {
-            storeFrontPhoto: finalStoreFront,
-            qscSheetPhoto: finalQsc,
-            qscSheetTop: finalTop,
-            qscSheetBottom: finalBottom,
-            evidencePhotos: finalEvidence,
-            caPhotos: finalCa,
-          });
-
-          return {
+          const nextState: VisitReportData = {
             ...prev,
             ...cleanReport,
             id: cleanReport.id || prev.id || `report-${agenda.id}`,
@@ -1338,6 +1645,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             qscSheetBottom: finalBottom,
             gasSyncStatus: 'synced',
           };
+          savePhotosToIdbIfChanged(nextState);
+          return nextState;
         });
       }
     });
@@ -1371,16 +1680,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               ? cleanReport.qscSheetBottom
               : prev.qscSheetBottom;
 
-          savePhotosToIdb(draftKey, {
-            storeFrontPhoto: finalStoreFront,
-            qscSheetPhoto: finalQsc,
-            qscSheetTop: finalTop,
-            qscSheetBottom: finalBottom,
-            evidencePhotos: finalEvidence,
-            caPhotos: finalCa,
-          });
-
-          return {
+          const nextState: VisitReportData = {
             ...prev,
             ...cleanReport,
             id: cleanReport.id || prev.id || `report-${agenda.id}`,
@@ -1395,9 +1695,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             qscSheetBottom: finalBottom,
             gasSyncStatus: 'synced',
           };
+          savePhotosToIdbIfChanged(nextState);
+          return nextState;
         });
       },
-      6000,
+      60000,
       lookupHint
     );
 
@@ -1431,13 +1733,31 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     };
   }, []);
 
-  // Automatic System Actual IN Recording (ONLY when user GPS is 1-50m from Store Coordinates)
+  // Automatic System Actual IN & Exit Detection (Battery-Safe Adaptive GPS Lifecycle)
+  // - High-accuracy GNSS runs ONLY while waiting for today's Actual IN (1-50m)
+  // - Immediately switches to 90s low-power monitor once Actual IN is recorded
+  // - Completely shuts down GPS once both Actual IN and Actual OUT are recorded
+  const hasActualInRecorded = Boolean(formData.actualIn || agenda.actualIn);
+  const hasActualOutRecorded = Boolean(formData.actualOut || agenda.actualOut);
+
   useEffect(() => {
+    const todayWib = getTodayWibYmd();
+    if (agenda.date && agenda.date !== todayWib) return;
+    if (hasActualInRecorded && hasActualOutRecorded) return;
+
     let active = true;
     const list = allAgendas.length > 0 ? allAgendas : [agenda];
+    const releaseGpsWatch = startStoreGeofenceWatch({
+      mode: hasActualInRecorded ? 'monitor' : 'checkin',
+    });
 
     const evaluateAutoAttendance = async () => {
-      const res = await performSilentActualCheckIn(agenda, list);
+      const latestAgenda: ScheduleAgenda = {
+        ...agenda,
+        actualIn: formDataRef.current?.actualIn || agenda.actualIn,
+        actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+      };
+      const res = await performSilentActualCheckIn(latestAgenda, list);
       if (!active) return;
 
       if (res.distanceMeters !== undefined) {
@@ -1458,6 +1778,16 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           actualIn: prev.actualIn || res.updatedTarget.actualIn || formatTimeWib(getTrustedNow().now),
           actualInSubmitted: true,
         }));
+      } else if (res.autoCheckedOutTarget) {
+        if (onUpdateAgenda) {
+          onUpdateAgenda(res.autoCheckedOutTarget);
+        }
+        setFormData((prev) => ({
+          ...prev,
+          actualIn: prev.actualIn || res.autoCheckedOutTarget!.actualIn || '',
+          actualOut: prev.actualOut || res.autoCheckedOutTarget!.actualOut || '',
+          actualInSubmitted: true,
+        }));
       }
     };
 
@@ -1470,29 +1800,38 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     return () => {
       active = false;
       unsubscribe();
+      releaseGpsWatch();
     };
-  }, [agenda.id]);
+  }, [agenda.id, agenda.date, hasActualInRecorded, hasActualOutRecorded]);
 
-  // Automatic System Actual OUT Recording when opening PDF Preview / finishing report (ONLY if within 1-50m)
+  // Automatic System Actual OUT Recording when opening PDF Preview / finishing report
   useEffect(() => {
     if (!showPreview) return;
     let active = true;
     const list = allAgendas.length > 0 ? allAgendas : [agenda];
+    const latestAgenda: ScheduleAgenda = {
+      ...agenda,
+      actualIn: formDataRef.current?.actualIn || agenda.actualIn,
+      actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+    };
 
-    performSilentActualCheckOut(agenda, list).then((res) => {
+    performSilentActualCheckOut(latestAgenda, list, {
+      allowAfterSubmit: true,
+      reason: 'PREVIEW',
+    }).then((res) => {
       if (!active) return;
       if (res.distanceMeters !== undefined) {
         setLiveDistanceMeters(res.distanceMeters);
       }
       setIsWithin50mRadius(res.withinRadius50m);
-      if (res.recorded && res.withinRadius50m) {
+      if (res.recorded) {
         if (onUpdateAgenda) {
           onUpdateAgenda(res.updatedTarget);
         }
         setFormData((prev) => ({
           ...prev,
           actualIn: prev.actualIn || res.updatedTarget.actualIn || '',
-          actualOut: res.updatedTarget.actualOut || formatTimeWib(getTrustedNow().now),
+          actualOut: res.updatedTarget.actualOut || prev.actualOut || formatTimeWib(getTrustedNow().now),
           actualInSubmitted: true,
         }));
       }
@@ -1531,101 +1870,56 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   useEffect(() => {
     let ticking = false;
-    let touchStartY = 0;
-
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches && e.touches[0]) {
-        touchStartY = e.touches[0].clientY;
-      }
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (!e.touches || !e.touches[0]) return;
-      const touchCurrentY = e.touches[0].clientY;
-      const touchDelta = touchStartY - touchCurrentY; // > 0 = geser ke atas (scroll ke bawah)
-      const top = getScrollTop();
-
-      if (top <= 15) {
-        setShowTopNavbar(true);
-        setIsScrolled(false);
-        manualExpandedRef.current = false;
-        return;
-      }
-
-      if (touchDelta > 8 && top > 20) {
-        // Scroll ke BAWAH: sembunyikan top navbar & action buttons
-        setShowTopNavbar(false);
-        setIsScrolled(true);
-      } else if (touchDelta < -8) {
-        // Scroll ke ATAS: munculkan kembali top navbar & action buttons
-        setShowTopNavbar(true);
-        setIsScrolled(false);
-      }
-    };
 
     const onScroll = () => {
-      if (!ticking) {
-        window.requestAnimationFrame(() => {
-          const top = getScrollTop();
-          sectionScrollPosRef.current[activeSectionRef.current] = top;
-          const delta = top - lastScrollYRef.current;
-          lastScrollYRef.current = top;
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(() => {
+        const container = formScrollContainerRef.current;
+        const top = container ? container.scrollTop : (window.scrollY || 0);
+        sectionScrollPosRef.current[activeSectionRef.current] = top;
+        const delta = top - lastScrollYRef.current;
+        lastScrollYRef.current = top;
 
-          // 1. Di paling atas halaman (<= 15px): reset
-          if (top <= 15) {
-            setShowTopNavbar(true);
-            setIsScrolled(false);
+        if (top <= 15) {
+          setShowTopNavbar((prev) => (prev ? prev : true));
+          setIsScrolled((prev) => (prev ? false : prev));
+          manualExpandedRef.current = false;
+          ticking = false;
+          return;
+        }
+
+        if (manualExpandedRef.current) {
+          if (top > manualExpandedScrollTopRef.current + 8 || delta > 6) {
             manualExpandedRef.current = false;
-            ticking = false;
-            return;
-          }
-
-          // 2. Manual expanded override jika baru diklik
-          if (manualExpandedRef.current) {
-            if (top > manualExpandedScrollTopRef.current + 8 || delta > 4) {
-              manualExpandedRef.current = false;
-              setShowTopNavbar(false);
-              setIsScrolled(true);
-            }
-          }
-          // 3. Scroll ke ATAS: tampilkan kembali top navbar & action buttons
-          else if (delta < -4) {
-            setShowTopNavbar(true);
-            setIsScrolled(false);
-          }
-          // 4. Scroll ke BAWAH: sembunyikan top navbar & action buttons
-          else if (delta > 4 && top > 20) {
             setShowTopNavbar(false);
             setIsScrolled(true);
           }
+        } else if (delta < -6) {
+          setShowTopNavbar((prev) => (prev ? prev : true));
+          setIsScrolled((prev) => (prev ? false : prev));
+        } else if (delta > 6 && top > 20) {
+          setShowTopNavbar((prev) => (prev ? false : prev));
+          setIsScrolled((prev) => (prev ? prev : true));
+        }
 
-          ticking = false;
-        });
-        ticking = true;
-      }
+        ticking = false;
+      });
     };
 
     const container = formScrollContainerRef.current;
     if (container) {
       container.addEventListener('scroll', onScroll, { passive: true });
+    } else {
+      window.addEventListener('scroll', onScroll, { passive: true });
     }
-    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
-    document.addEventListener('scroll', onScroll, { passive: true, capture: true });
-    window.addEventListener('touchstart', onTouchStart, { passive: true });
-    window.addEventListener('touchmove', onTouchMove, { passive: true });
-    window.addEventListener('wheel', onScroll, { passive: true });
-
-    onScroll();
 
     return () => {
       if (container) {
         container.removeEventListener('scroll', onScroll);
+      } else {
+        window.removeEventListener('scroll', onScroll);
       }
-      window.removeEventListener('scroll', onScroll, true);
-      document.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('touchstart', onTouchStart);
-      window.removeEventListener('touchmove', onTouchMove);
-      window.removeEventListener('wheel', onScroll);
     };
   }, []);
 
@@ -1639,7 +1933,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     formDataRef.current = formData;
   }, [formData]);
 
-  // Immediate flush on tab close / reload / background
+  // Immediate flush on tab close / reload / background (lightweight stub only -> zero main-thread lag!)
   useEffect(() => {
     const handleImmediateFlush = () => {
       const cur = formDataRef.current;
@@ -1654,10 +1948,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         updatedAtMs: now,
       };
 
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(reportToSave));
-      } catch {}
-
+      saveLightDraftToLocalStorage(reportToSave);
       flushVisitReportImmediate(reportToSave);
     };
 
@@ -1675,9 +1966,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       window.removeEventListener('pagehide', handleImmediateFlush);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [agenda.id, draftKey]);
+  }, [agenda.id, draftKey, saveLightDraftToLocalStorage]);
 
-  // Safe Auto-save draft + Real-time Cross-Device Cloud Sync
+  // Lightweight Auto-save draft + Debounced Cross-Device Cloud Sync (ZERO typing jank / ZERO OOM!)
   useEffect(() => {
     // CRITICAL RACE-CONDITION GUARD:
     // 1. On initial mount render, NEVER write an empty form to localStorage or push to Cloud
@@ -1692,7 +1983,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       return;
     }
 
-    // 2. If this state change came from cloud/IDB hydration, persist locally but skip redundant cloud echo-push
+    // 2. If this state change came from cloud/IDB hydration, persist light stub locally but skip cloud echo-push
     const isFromRemoteHydration = skipNextRemoteHydrationSaveRef.current;
     skipNextRemoteHydrationSaveRef.current = false;
 
@@ -1705,47 +1996,21 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       updatedAtMs: now,
     };
 
-    // 1. Save full photos to IndexedDB (unlimited capacity)
-    savePhotosToIdb(draftKey, {
-      storeFrontPhoto: formData.storeFrontPhoto,
-      qscSheetPhoto: formData.qscSheetPhoto,
-      qscSheetTop: formData.qscSheetTop,
-      qscSheetBottom: formData.qscSheetBottom,
-      evidencePhotos: formData.evidencePhotos,
-      caPhotos: formData.caPhotos,
-    });
-
-    // 2. Save formData to localStorage with safe fallback if quota is exceeded
-    try {
-      localStorage.setItem(draftKey, JSON.stringify(reportWithTime));
-    } catch {
-      try {
-        const lightCopy = {
-          ...reportWithTime,
-          storeFrontPhoto: reportWithTime.storeFrontPhoto ? '__IDB__' : '',
-          qscSheetPhoto: reportWithTime.qscSheetPhoto ? '__IDB__' : '',
-          qscSheetTop: reportWithTime.qscSheetTop ? '__IDB__' : '',
-          qscSheetBottom: reportWithTime.qscSheetBottom ? '__IDB__' : '',
-          evidencePhotos: (reportWithTime.evidencePhotos || []).map((p) => ({
-            ...p,
-            photoUrl: p.photoUrl ? '__IDB__' : '',
-          })),
-          caPhotos: (reportWithTime.caPhotos || []).map((p) => ({
-            ...p,
-            photoUrl: p.photoUrl ? '__IDB__' : '',
-          })),
-        };
-        localStorage.setItem(draftKey, JSON.stringify(lightCopy));
-      } catch (innerErr) {
-        console.warn('LocalStorage quota full, using IndexedDB:', innerErr);
-      }
-    }
+    // 1. Save heavy photo binaries to IndexedDB ONLY when photo binaries actually changed!
+    //    (Typing captions/notes triggers 0 IndexedDB writes -> eliminates mobile WebView OOM/force close!)
+    savePhotosToIdbIfChanged(reportWithTime);
 
     if (isFromRemoteHydration) {
+      saveLightDraftToLocalStorage(reportWithTime);
       return;
     }
 
-    // 3. Fast Debounced Cloud Push (500ms) for Cross-Device Continuity (Mobile <-> Desktop)
+    // 2. Debounced lightweight localStorage save (~3 KB stub without Base64 photos)
+    const localDraftTimer = setTimeout(() => {
+      saveLightDraftToLocalStorage(reportWithTime);
+    }, 350);
+
+    // 3. Debounced Cloud Push (2000ms) for Cross-Device Continuity (Mobile <-> Desktop)
     const syncTimer = setTimeout(() => {
       pushVisitReportToCloud(reportWithTime).then((ok) => {
         if (ok) {
@@ -1759,10 +2024,13 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           });
         }
       });
-    }, 500);
+    }, 2000);
 
-    return () => clearTimeout(syncTimer);
-  }, [formData, draftKey, agenda.id]);
+    return () => {
+      clearTimeout(localDraftTimer);
+      clearTimeout(syncTimer);
+    };
+  }, [formData, draftKey, agenda.id, saveLightDraftToLocalStorage, savePhotosToIdbIfChanged]);
 
   // Calculate Form Completion Progress Percentage
   const calculateProgress = (): number => {
@@ -1784,7 +2052,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     setIsGpsRefreshing(true);
     try {
       const list = allAgendas.length > 0 ? allAgendas : [agenda];
-      const res = await performSilentActualCheckIn(agenda, list);
+      const latestAgenda: ScheduleAgenda = {
+        ...agenda,
+        actualIn: formDataRef.current?.actualIn || agenda.actualIn,
+        actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+      };
+      const res = await performSilentActualCheckIn(latestAgenda, list, { forceFreshGps: true });
       if (res.distanceMeters !== undefined) {
         setLiveDistanceMeters(res.distanceMeters);
       }
@@ -1803,6 +2076,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           actualIn: prev.actualIn || res.updatedTarget.actualIn || formatTimeWib(getTrustedNow().now),
           actualInSubmitted: true,
         }));
+      } else if (res.autoCheckedOutTarget) {
+        if (onUpdateAgenda) {
+          onUpdateAgenda(res.autoCheckedOutTarget);
+        }
+        setFormData((prev) => ({
+          ...prev,
+          actualOut: prev.actualOut || res.autoCheckedOutTarget!.actualOut || '',
+        }));
       }
     } finally {
       setIsGpsRefreshing(false);
@@ -1814,7 +2095,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     setSystemDetectedTimeStr(formatTimeWib(getTrustedNow().now));
     try {
       const list = allAgendas.length > 0 ? allAgendas : [agenda];
-      const res = await performSilentActualCheckIn(agenda, list);
+      const latestAgenda: ScheduleAgenda = {
+        ...agenda,
+        actualIn: formDataRef.current?.actualIn || agenda.actualIn,
+        actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+      };
+      const res = await performSilentActualCheckIn(latestAgenda, list, { forceFreshGps: true });
       if (res.distanceMeters !== undefined) {
         setLiveDistanceMeters(res.distanceMeters);
       }
@@ -1832,6 +2118,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           actualIn: prev.actualIn || res.updatedTarget.actualIn || formatTimeWib(getTrustedNow().now),
           actualInSubmitted: true,
           isManualCheckIn: false,
+        }));
+      } else if (res.autoCheckedOutTarget) {
+        if (onUpdateAgenda) {
+          onUpdateAgenda(res.autoCheckedOutTarget);
+        }
+        setFormData((prev) => ({
+          ...prev,
+          actualOut: prev.actualOut || res.autoCheckedOutTarget!.actualOut || '',
         }));
       }
     } catch {
@@ -1879,6 +2173,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
           ctx.drawImage(img, 0, 0, w, h);
           const cleanUrl = canvas.toDataURL('image/jpeg', 0.78);
+          canvas.width = 0;
+          canvas.height = 0;
           cleanup();
           resolve(cleanUrl);
         } catch (err) {
@@ -1924,12 +2220,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
           ctx.drawImage(img, 0, 0, w, h);
 
-          // 1. Timestamp Ringkas (Format: DD Mon YYYY • HH:mm WIB)
-          const now = new Date();
+          // 1. Timestamp Ringkas (Format: DD Mon YYYY • HH:mm WIB) menggunakan real server-calibrated WIB clock
+          const now = getTrustedNow().now;
           const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
           const timeFormatted =
             customTimeStr ||
-            `${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()} • ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} WIB`;
+            `${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()} • ${formatTimeWib(now)}`;
 
           // 2. Format Nama Toko & Kode Toko (Kompak & Dibatasi Maksimal 26 Karakter agar TIDAK memanjang)
           const rawStore = (formData.storeName || 'FamilyMart').trim();
@@ -2002,7 +2298,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
           ctx.restore();
 
-          resolve(canvas.toDataURL('image/jpeg', 0.82));
+          const stampedOut = canvas.toDataURL('image/jpeg', 0.82);
+          canvas.width = 0;
+          canvas.height = 0;
+          resolve(stampedOut);
         } catch (err) {
           console.warn('stampMinimalistTimestamp error:', err);
           resolve(cleanBase64Url);
@@ -2070,6 +2369,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
           const topBase64 = topCanvas.toDataURL('image/jpeg', 0.80);
           const bottomBase64 = bottomCanvas.toDataURL('image/jpeg', 0.80);
+          topCanvas.width = 0;
+          topCanvas.height = 0;
+          bottomCanvas.width = 0;
+          bottomCanvas.height = 0;
 
           resolve({ top: topBase64, bottom: bottomBase64 });
         } catch (err) {
@@ -2110,17 +2413,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       };
       setFormData(nextReport);
       lastSyncTimestampRef.current = now;
-      savePhotosToIdb(draftKey, {
-        storeFrontPhoto: nextReport.storeFrontPhoto,
-        qscSheetPhoto: fullStamped,
-        qscSheetTop: topSplit,
-        qscSheetBottom: bottomSplit,
-        evidencePhotos: nextReport.evidencePhotos,
-        caPhotos: nextReport.caPhotos,
-      });
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(nextReport));
-      } catch {}
+      savePhotosToIdbIfChanged(nextReport, true);
+      saveLightDraftToLocalStorage(nextReport);
       pushVisitReportToCloud(nextReport);
 
       // Async upload full photo to Google Drive
@@ -2170,19 +2464,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           qscBottomDriveUrl: '',
           updatedAtMs: now,
         };
-        try {
-          localStorage.setItem(draftKey, JSON.stringify(nextReport));
-        } catch (e) {
-          console.warn('Draft save error:', e);
-        }
-        savePhotosToIdb(draftKey, {
-          storeFrontPhoto: nextReport.storeFrontPhoto,
-          qscSheetPhoto: '',
-          qscSheetTop: '',
-          qscSheetBottom: '',
-          evidencePhotos: nextReport.evidencePhotos,
-          caPhotos: nextReport.caPhotos,
-        });
+        saveLightDraftToLocalStorage(nextReport);
+        savePhotosToIdbIfChanged(nextReport, true);
         queueMicrotask(() => {
           pushVisitReportToCloud(nextReport);
         });
@@ -2238,11 +2521,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         deletedCrewIds: Array.from(getDeletedCrewIds(agenda.id)),
         updatedAtMs: now,
       };
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(nextReport));
-      } catch (e) {
-        console.warn('Draft save error:', e);
-      }
+      saveLightDraftToLocalStorage(nextReport);
       queueMicrotask(() => {
         pushVisitReportToCloud(nextReport);
       });
@@ -2279,9 +2558,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         updatedAtMs: now,
         observations: updated,
       };
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(nextReport));
-      } catch {}
+      saveLightDraftToLocalStorage(nextReport);
       pushVisitReportToCloud(nextReport);
       const filtered = updated.filter((o) => o.type.toUpperCase() === type);
       setTimeout(() => {
@@ -2330,11 +2607,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         deletedObsIds: Array.from(getDeletedObsIds(agenda.id)),
         updatedAtMs: now,
       };
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(nextReport));
-      } catch (e) {
-        console.warn('Draft save error:', e);
-      }
+      saveLightDraftToLocalStorage(nextReport);
       queueMicrotask(() => {
         pushVisitReportToCloud(nextReport);
       });
@@ -2527,17 +2800,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       };
       setFormData(nextReport);
       lastSyncTimestampRef.current = now;
-      savePhotosToIdb(draftKey, {
-        storeFrontPhoto: nextReport.storeFrontPhoto,
-        qscSheetPhoto: nextReport.qscSheetPhoto,
-        qscSheetTop: nextReport.qscSheetTop,
-        qscSheetBottom: nextReport.qscSheetBottom,
-        evidencePhotos: nextReport.evidencePhotos,
-        caPhotos: nextReport.caPhotos,
-      });
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(nextReport));
-      } catch {}
+      savePhotosToIdbIfChanged(nextReport, true);
+      saveLightDraftToLocalStorage(nextReport);
       pushVisitReportToCloud(nextReport);
 
       setUploadStatusMsg(`${createdPhotos.length} foto berhasil ter-attach ke form visit & tersinkron!`);
@@ -2597,7 +2861,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     }
   };
 
-  const handleUpdateEvidenceCaption = (id: string, caption: string, isCa = false) => {
+  const handleUpdateEvidenceCaption = useCallback((id: string, caption: string, isCa = false) => {
     const now = Date.now();
     lastSyncTimestampRef.current = now;
     if (isCa) {
@@ -2613,7 +2877,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         evidencePhotos: prev.evidencePhotos.map((p) => (p.id === id ? { ...p, caption } : p)),
       }));
     }
-  };
+  }, []);
 
   const executeRemoveEvidencePhoto = (id: string, isCa = false) => {
     markPhotoDeletedLocally(agenda.id, id);
@@ -2628,19 +2892,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         deletedPhotoIds: Array.from(getDeletedPhotoIds(agenda.id)),
         updatedAtMs: now,
       };
-      try {
-        localStorage.setItem(draftKey, JSON.stringify(nextReport));
-      } catch (e) {
-        console.warn('Draft save error:', e);
-      }
-      savePhotosToIdb(draftKey, {
-        storeFrontPhoto: nextReport.storeFrontPhoto,
-        qscSheetPhoto: nextReport.qscSheetPhoto,
-        qscSheetTop: nextReport.qscSheetTop,
-        qscSheetBottom: nextReport.qscSheetBottom,
-        evidencePhotos: nextReport.evidencePhotos,
-        caPhotos: nextReport.caPhotos,
-      });
+      saveLightDraftToLocalStorage(nextReport);
+      savePhotosToIdbIfChanged(nextReport, true);
       queueMicrotask(() => {
         pushVisitReportToCloud(nextReport);
       });
@@ -2648,7 +2901,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     });
   };
 
-  const handleRemoveEvidencePhoto = (id: string, isCa = false, indexDisplay = 1) => {
+  const handleRemoveEvidencePhoto = useCallback((id: string, isCa = false, indexDisplay = 1) => {
     setDeleteConfirmModal({
       isOpen: true,
       type: 'photo',
@@ -2657,7 +2910,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       title: isCa ? 'Hapus Foto Hasil Perbaikan (CA)?' : 'Hapus Foto Bukti Temuan?',
       message: `Apakah Anda yakin ingin menghapus foto #${indexDisplay}? Foto yang telah dihapus tidak dapat dipulihkan.`,
     });
-  };
+  }, []);
 
   // Helper to rotate image base64 on client canvas
   const rotateImageBase64 = (base64Url: string, degrees: number): Promise<string> => {
@@ -2676,14 +2929,17 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         ctx.translate(canvas.width / 2, canvas.height / 2);
         ctx.rotate(rad);
         ctx.drawImage(img, -img.width / 2, -img.height / 2);
-        resolve(canvas.toDataURL('image/jpeg', 0.90));
+        const out = canvas.toDataURL('image/jpeg', 0.90);
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(out);
       };
       img.onerror = () => resolve(base64Url);
       img.src = base64Url;
     });
   };
 
-  const handleOpenEditPhotoModal = (photo: EvidencePhoto, index: number, isCa: boolean) => {
+  const handleOpenEditPhotoModal = useCallback((photo: EvidencePhoto, index: number, isCa: boolean) => {
     setEditingPhotoState({
       photoId: photo.id,
       index,
@@ -2693,7 +2949,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       rotation: 0,
       originalPhoto: photo,
     });
-  };
+  }, []);
 
   const handleRotateEditingPhoto = () => {
     setEditingPhotoState((prev) => {
@@ -2781,15 +3037,16 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     confetti({ particleCount: 30, spread: 50, origin: { y: 0.6 } });
   };
 
-  const handleOpenZoomPhoto = (idx: number, isCa: boolean) => {
-    const list = isCa ? (formData.caPhotos || []) : formData.evidencePhotos;
+  const handleOpenZoomPhoto = useCallback((idx: number, isCa: boolean) => {
+    const cur = formDataRef.current;
+    const list = isCa ? (cur.caPhotos || []) : cur.evidencePhotos;
     setZoomModalState({
       isOpen: true,
       currentIndex: idx,
       photos: list,
       isCa,
     });
-  };
+  }, []);
 
   const handleOpenSinglePhotoZoom = (url: string, title: string) => {
     setZoomModalState({
@@ -2862,9 +3119,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   }, [zoomModalState.isOpen]);
 
   // Functional Voice Dictation Helper (Active Toggle + Indonesian Speech Recognition + Fallback)
-  const handleToggleVoiceDictation = (voiceKey: string, currentVal: string, onAppend: (newText: string) => void) => {
+  const handleToggleVoiceDictation = useCallback((voiceKey: string, currentVal: string, onAppend: (newText: string) => void) => {
     // If already listening on this key, stop it
-    if (activeVoiceKey === voiceKey && activeRecognitionRef.current) {
+    if (activeVoiceKeyRef.current === voiceKey && activeRecognitionRef.current) {
       try {
         activeRecognitionRef.current.stop();
       } catch {
@@ -2941,7 +3198,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     } catch {
       setActiveVoiceKey(null);
     }
-  };
+  }, []);
 
   // If in PDF Preview mode, render VisitPdfPreview
   if (showPreview) {
@@ -2952,11 +3209,35 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           data={formData}
           onBack={() => setShowPreview(false)}
           onSyncGdrive={(syncRes) => {
+            // Ensure real Actual OUT is ALWAYS finalized when submitting / syncing PDF to GDrive
+            const list = allAgendas.length > 0 ? allAgendas : [agenda];
+            const latestAgenda: ScheduleAgenda = {
+              ...agenda,
+              actualIn: formDataRef.current?.actualIn || agenda.actualIn,
+              actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+            };
+            performSilentActualCheckOut(latestAgenda, list, {
+              allowAfterSubmit: true,
+              reason: 'SUBMIT',
+            }).then((outRes) => {
+              if (outRes.recorded) {
+                if (onUpdateAgenda) {
+                  onUpdateAgenda(outRes.updatedTarget);
+                }
+                setFormData((prev) => ({
+                  ...prev,
+                  actualIn: prev.actualIn || outRes.updatedTarget.actualIn || '',
+                  actualOut: outRes.updatedTarget.actualOut || prev.actualOut || '',
+                  actualInSubmitted: true,
+                }));
+              }
+            }).catch(() => {});
+
             setFormData((prev) => ({
               ...prev,
               gasSyncStatus: 'synced',
               status: 'SUBMITTED',
-              submittedAt: prev.submittedAt || new Date().toISOString(),
+              submittedAt: prev.submittedAt || getTrustedNow().now.toISOString(),
               pdfUrl: syncRes?.pdfUrl || prev.pdfUrl,
               qscPdfUrl: syncRes?.qscPdfUrl || prev.qscPdfUrl,
               spreadsheetUrl: syncRes?.caSpreadsheetUrl || prev.spreadsheetUrl,
@@ -3303,9 +3584,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
       <div className="space-y-5">
         {/* ============================================================
-            SECTION 1: GENERAL INFO & QSC (PERSISTENT CONTAINER)
+            SECTION 1: GENERAL INFO & QSC (MOUNTED ONLY WHEN ACTIVE TO SAVE RAM/CPU)
             ============================================================ */}
-        <div className={activeSection === 1 ? 'space-y-5 animate-in fade-in' : 'hidden'}>
+        {activeSection === 1 && (
+        <div className="space-y-5 animate-in fade-in">
           {/* Top Geofence Banner */}
           <div
             style={{
@@ -3844,12 +4126,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* ============================================================
             SECTION 2: EVIDENCE (BUKTI TEMUAN & HASIL PERBAIKAN CA)
-            TANPA BANNER ACTUAL IN/OUT
+            TANPA BANNER ACTUAL IN/OUT — MOUNTED ONLY WHEN ACTIVE
             ============================================================ */}
-        <div className={activeSection === 2 ? 'space-y-5 animate-in fade-in' : 'hidden'}>
+        {activeSection === 2 && (
+        <div className="space-y-5 animate-in fade-in">
           <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-soft-card border border-slate-200/80 space-y-5 min-h-[60vh]">
             {/* Header Section 2 */}
             <div className="border-b border-slate-100 pb-3">
@@ -3913,117 +4197,22 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               className="hidden"
             />
 
-            {/* Evidence Photo Grid Cards: 2 Card Kesamping & Seterusnya Kebawah */}
+            {/* Evidence Photo Grid Cards: Memoized lightweight cards (0 lag / 0 OOM while typing) */}
             <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
               {(evidenceSubTab === 'finding' ? formData.evidencePhotos : formData.caPhotos || []).map(
                 (ev, idx) => (
-                  <div
+                  <EvidencePhotoCard
                     key={ev.id || idx}
-                    className="border border-slate-200/90 rounded-2xl p-2 sm:p-3 bg-white space-y-2 relative shadow-xs flex flex-col justify-between"
-                  >
-                    <div>
-                      {/* Viewfinder Thumbnail with Blurry Ambient Fill & Natural Aspect Ratio */}
-                      <div className="h-32 sm:h-40 md:h-48 bg-slate-950 rounded-xl overflow-hidden relative flex items-center justify-center border border-slate-200/90 group shadow-inner">
-                        {/* Tombol Icon Pencil di Kiri Atas Foto untuk Edit Foto & Keterangan */}
-                        <button
-                          type="button"
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            handleOpenEditPhotoModal(ev, idx, evidenceSubTab === 'ca');
-                          }}
-                          className="absolute top-1.5 left-1.5 z-30 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-900/85 hover:bg-black text-white flex items-center justify-center shadow-lg backdrop-blur-md transition active:scale-90 cursor-pointer border border-white/40 touch-manipulation"
-                          title="Edit Foto (Potong, Beri Tanda, Putar 90°, Keterangan)"
-                        >
-                          <Pencil className="w-3.5 h-3.5 text-teal-300 pointer-events-none" />
-                        </button>
-
-                        {/* Badge Index Foto di Kanan Atas */}
-                        <span className="absolute top-1.5 right-1.5 z-20 text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded-full bg-slate-900/70 backdrop-blur-xs text-white border border-white/20 pointer-events-none select-none">
-                          #{idx + 1}
-                        </span>
-
-                        {/* Blurry Ambient Background Layer */}
-                        <img
-                          src={ev.photoUrl}
-                          alt=""
-                          aria-hidden="true"
-                          className="absolute inset-0 w-full h-full object-cover blur-md scale-110 opacity-55 pointer-events-none select-none"
-                        />
-
-                        {/* Sharp Natural Aspect Ratio Photo Centered */}
-                        <img
-                          src={ev.photoUrl}
-                          alt={`Evidence ${idx + 1}`}
-                          className="relative z-10 max-w-full max-h-full object-contain cursor-zoom-in select-none drop-shadow-md"
-                          onClick={() => handleOpenZoomPhoto(idx, evidenceSubTab === 'ca')}
-                        />
-
-                        {/* Desktop Hover Overlay */}
-                        <div className="absolute inset-0 z-20 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none select-none">
-                          <span className="bg-slate-900/85 text-white text-[9px] font-bold px-2 py-1 rounded-full flex items-center gap-1 shadow-md">
-                            <Maximize2 className="w-3 h-3 text-teal-300" />
-                            <span>Perbesar</span>
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Keterangan & Actions */}
-                      <div className="space-y-1.5 mt-2">
-                        <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-bold text-slate-500">
-                          <span className="truncate">FOTO #{idx + 1}</span>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleToggleVoiceDictation(
-                                  `ev-${ev.id}`,
-                                  ev.caption,
-                                  (val) => handleUpdateEvidenceCaption(ev.id, val, evidenceSubTab === 'ca')
-                                )
-                              }
-                              className={`px-1.5 py-0.5 rounded-md font-bold transition flex items-center gap-1 cursor-pointer text-[9px] sm:text-[10px] ${
-                                activeVoiceKey === `ev-${ev.id}`
-                                  ? 'bg-rose-600 text-white animate-pulse'
-                                  : 'bg-teal-50 text-teal-800 hover:bg-teal-100'
-                              }`}
-                            >
-                              <Mic className="w-2.5 h-2.5 text-rose-500" />
-                              <span>{activeVoiceKey === `ev-${ev.id}` ? 'Stop' : 'Dikte'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveEvidencePhoto(ev.id, evidenceSubTab === 'ca', idx + 1)}
-                              className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 hover:bg-rose-100 transition cursor-pointer text-[9px] sm:text-[10px]"
-                            >
-                              Hapus
-                            </button>
-                          </div>
-                        </div>
-
-                        <AutoResizeTextarea
-                          minRows={2}
-                          value={ev.caption}
-                          onChange={(e) =>
-                            handleUpdateEvidenceCaption(ev.id, e.target.value, evidenceSubTab === 'ca')
-                          }
-                          placeholder="Deskripsi temuan foto..."
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-[11px] sm:text-xs text-slate-800 focus:bg-white focus:border-teal-500 outline-none leading-[1.4]"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="text-[8.5px] sm:text-[9.5px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200 flex items-center justify-between gap-1 mt-1">
-                      <span className="flex items-center gap-1 truncate">
-                        <Cloud className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                        <span className="truncate">GDrive (GAS)</span>
-                      </span>
-                      <span className="text-[8.5px] text-emerald-600 shrink-0">{ev.timestamp}</span>
-                    </div>
-                  </div>
+                    photo={ev}
+                    index={idx}
+                    isCa={evidenceSubTab === 'ca'}
+                    isVoiceActive={activeVoiceKey === `ev-${ev.id}`}
+                    onEditPhoto={handleOpenEditPhotoModal}
+                    onZoomPhoto={handleOpenZoomPhoto}
+                    onUpdateCaption={handleUpdateEvidenceCaption}
+                    onRemovePhoto={handleRemoveEvidencePhoto}
+                    onToggleVoice={handleToggleVoiceDictation}
+                  />
                 )
               )}
             </div>
@@ -4064,11 +4253,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* ============================================================
             SECTION 3: OBSERVATION (OPI PROJECT & QSC OBSERVATION)
+            MOUNTED ONLY WHEN ACTIVE (STOPS HIDDEN MARQUEE/PING GPU WORK)
             ============================================================ */}
-        <div className={activeSection === 3 ? 'space-y-5 animate-in fade-in' : 'hidden'}>
+        {activeSection === 3 && (
+        <div className="space-y-5 animate-in fade-in">
           <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-soft-card border border-slate-200/80 space-y-4">
             {/* Header Section 3 */}
             <div className="border-b border-slate-100 pb-3">
@@ -4552,6 +4744,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* Minimalist Page Footer */}
         <DeveloperFooter className="mt-auto pt-16 pb-8 text-center" />

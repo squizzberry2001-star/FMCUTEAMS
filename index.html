@@ -56,11 +56,13 @@
           navigator.serviceWorker
             .register('/sw.js')
             .then(function (reg) {
-              // Auto check for updates on load & every 60 seconds
+              // Auto check for updates on load & every 5 minutes (only while visible to save mobile battery)
               reg.update();
               setInterval(function () {
-                reg.update();
-              }, 60000);
+                if (!document.hidden) {
+                  reg.update();
+                }
+              }, 300000);
 
               // Auto update when tab gains focus
               document.addEventListener('visibilitychange', function () {
@@ -85,6 +87,11 @@
 
         var isRefreshing = false;
         navigator.serviceWorker.addEventListener('controllerchange', function () {
+          // Non-disruptive update: NEVER force-reload while user is actively filling Visit / NSO Form
+          if (window.__fmcuActiveFormLock) {
+            window.__fmcuPendingSwReload = true;
+            return;
+          }
           if (!isRefreshing) {
             isRefreshing = true;
             window.location.reload();

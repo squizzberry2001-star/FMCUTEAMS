@@ -158,10 +158,10 @@ export function resolveVisitedStoreReportData(params: {
   const fallbackReport: VisitReportData = {
     id: `report-hist-${resolvedCode}-${resolvedDate}`,
     agendaId: agenda?.id || `hist-${resolvedCode}`,
-    actualIn: agenda?.actualIn || '08:30 WIB',
-    actualOut: agenda?.actualOut || '17:30 WIB',
+    actualIn: agenda?.actualIn || '',
+    actualOut: agenda?.actualOut || '',
     liveGps: '-6.2293, 106.8256',
-    actualInSubmitted: true,
+    actualInSubmitted: Boolean(agenda?.actualIn),
     isManualCheckIn: false,
     storeFrontPhoto: '',
     visitorName: resolvedVisitor,

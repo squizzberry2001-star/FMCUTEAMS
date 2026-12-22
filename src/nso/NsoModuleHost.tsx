@@ -111,6 +111,19 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
     }
   }, [user]);
 
+  // 1b. Non-disruptive SW reload guard: prevent silent background deploy reloads while user is inside NSO forms
+  useEffect(() => {
+    const win = window as any;
+    win.__fmcuActiveFormLock = true;
+    return () => {
+      win.__fmcuActiveFormLock = false;
+      if (win.__fmcuPendingSwReload) {
+        win.__fmcuPendingSwReload = false;
+        window.location.reload();
+      }
+    };
+  }, []);
+
   // 2. Mount NSO's exact original stylesheets ONLY while NSO view is active (0% bleed into FMCU Teams!)
   useLayoutEffect(() => {
     let styleEl = document.getElementById(NSO_STYLE_ELEMENT_ID) as HTMLStyleElement | null;

@@ -4,16 +4,27 @@ import { resolvePrimaryAgendaGeoPoint } from '../utils/mapGeoUtils';
 import { pushSingleAgendaToCloud } from './cloudScheduleSyncService';
 
 // ============================================================================
-// AUTOMATIC SYSTEM ATTENDANCE & STRICT 1-50M STORE GEOFENCE ENGINE
-// - 100% Automatic IN/OUT by System (Zero manual time input / zero free-text)
-// - Strict Geofence Rule: Actual IN/OUT ONLY records when GPS is 1-50m from store coordinate
-// - Offline Mode: System auto-detects monotonic clock & sensor state without user free-text
+// AUTOMATIC SYSTEM ATTENDANCE & REAL WIB 1-50M STORE GEOFENCE ENGINE
+// - Real WIB Clock: Uses Date.now() calibrated by server HTTP Date header
+//   (NEVER performance.now(), which freezes when mobile screens sleep!)
+// - Battery-Safe GPS: No 24/7 high-accuracy watchPosition; high-accuracy GPS
+//   activates ONLY while viewing/editing today's Visit agenda and auto-sleeps
+//   when screen locks or check-in/out settles.
+// - Real Actual IN & OUT:
+//   * Immutable Actual IN (only records once on today's visit, never re-spams)
+//   * Tracks lastAtStore timestamp locally so Actual OUT reflects real exit/finish time
+//   * Auto-records Actual OUT on Preview/Submit/Sync or confirmed geofence exit (>180m)
 // ============================================================================
 
-export const STRICT_STORE_RADIUS_METERS = 50; // Wajib berada dalam radius 1-50m dari titik koordinat toko
+export const STRICT_STORE_RADIUS_METERS = 50; // Radius toko target 1-50m
+const MAX_INDOOR_ACCURACY_COMPENSATION_METERS = 30; // Kompensasi GPS indoor (mall/gedung) maks 30m
+const MAX_RAW_DISTANCE_WITH_COMPENSATION_METERS = 80;
+const AUTO_EXIT_RADIUS_METERS = 180; // Jarak keluar toko terkonfirmasi untuk auto-OUT
+const MIN_VISIT_MINUTES_BEFORE_AUTO_EXIT = 3; // Hindari false auto-OUT saat sinyal GPS melompat sesaat
 
 const ATTENDANCE_MAP_STORAGE_KEY = 'fmcu_actual_attendance_map_v2';
 const OFFLINE_SYNC_QUEUE_KEY = 'fmcu_actual_attendance_offline_queue_v2';
+const LAST_AT_STORE_MAP_KEY = 'fmcu_last_at_store_map_v1';
 
 // Invalidate legacy dummy attendance map
 try {
@@ -32,23 +43,63 @@ export interface SilentGpsSnapshot {
   capturedAtMs: number;
 }
 
-// Monotonic clock baseline initialized at module load
-const bootWallTimeMs = Date.now();
-const bootPerfTimeMs = typeof performance !== 'undefined' ? performance.now() : 0;
-let trustedSatelliteOffsetMs = 0;
+interface LastAtStoreEntry {
+  timeWib: string;
+  iso: string;
+  lat: number;
+  lng: number;
+  accuracyMeters: number;
+  distanceMeters: number;
+  recordedAtMs: number;
+}
+
+// Server-calibrated real wall clock offset (Date.now() advances cleanly across mobile sleep!)
+let serverClockOffsetMs = 0;
+let hasServerClockCalibration = false;
 
 let latestSilentGps: SilentGpsSnapshot | null = null;
 let watchId: number | null = null;
+let lowPowerMonitorTimerId: ReturnType<typeof setInterval> | null = null;
+let activeHighAccuracyWatchConsumers = 0;
+let activeLowPowerMonitorConsumers = 0;
+let lastSubscriberNotifyMs = 0;
+let lastNotifiedCoords: { lat: number; lng: number } | null = null;
 const gpsSubscribers = new Set<(snapshot: SilentGpsSnapshot) => void>();
 
 /**
- * Subscribe to real-time silent GPS updates for automatic 1-50m geofence triggers
+ * Calibrate local wall-clock against an authoritative HTTP Date response header
+ * (e.g. Cloudflare D1 / Edge API). Unlike performance.now(), Date.now() stays real
+ * across iOS/Android background sleep & screen lock.
+ */
+export function calibrateServerClockFromHeader(dateHeader: string | null | undefined): void {
+  if (!dateHeader) return;
+  const serverMs = Date.parse(dateHeader);
+  if (!Number.isFinite(serverMs) || serverMs < 1_700_000_000_000) return;
+  const offset = serverMs - Date.now();
+  // Smooth update; ignore absurdly corrupted headers (> 7 days off)
+  if (Math.abs(offset) < 7 * 86_400_000) {
+    serverClockOffsetMs = offset;
+    hasServerClockCalibration = true;
+  }
+}
+
+/**
+ * Return latest cached GPS snapshot without waking up hardware GNSS chip
+ */
+export function getLatestSilentGpsSnapshot(maxAgeMs = 120_000): SilentGpsSnapshot | null {
+  if (!latestSilentGps) return null;
+  if (Date.now() - latestSilentGps.capturedAtMs > maxAgeMs) return null;
+  return latestSilentGps;
+}
+
+/**
+ * Subscribe to throttled silent GPS updates for automatic geofence triggers
  */
 export function subscribeSilentGpsUpdates(
   cb: (snapshot: SilentGpsSnapshot) => void
 ): () => void {
   gpsSubscribers.add(cb);
-  if (latestSilentGps) {
+  if (latestSilentGps && Date.now() - latestSilentGps.capturedAtMs < 60_000) {
     cb(latestSilentGps);
   }
   return () => {
@@ -57,35 +108,62 @@ export function subscribeSilentGpsUpdates(
 }
 
 /**
- * Returns trusted current timestamp using monotonic clock to prevent offline manual time tampering
+ * Returns real current wall-clock timestamp (calibrated with server Date header when available).
+ * NEVER uses performance.now() across mobile sleep (which caused frozen 06:25 / 08:19 timestamps!).
  */
 export function getTrustedNow(): { now: Date; clockTamperDetected: boolean } {
-  const wallNow = Date.now();
-  if (typeof performance === 'undefined') {
-    return { now: new Date(wallNow), clockTamperDetected: false };
-  }
-
-  const elapsedMs = performance.now() - bootPerfTimeMs;
-  const monotonicNowMs = bootWallTimeMs + elapsedMs + trustedSatelliteOffsetMs;
-  const driftMinutes = Math.abs(wallNow - monotonicNowMs) / 60000;
-
-  if (driftMinutes > 5) {
-    return {
-      now: new Date(monotonicNowMs),
-      clockTamperDetected: true,
-    };
-  }
-
+  const calibratedMs = Date.now() + (hasServerClockCalibration ? serverClockOffsetMs : 0);
+  const clockTamperDetected =
+    hasServerClockCalibration && Math.abs(serverClockOffsetMs) > 5 * 60_000;
   return {
-    now: new Date(wallNow),
-    clockTamperDetected: false,
+    now: new Date(calibratedMs),
+    clockTamperDetected,
   };
 }
 
+/**
+ * Format exact HH:mm WIB strictly in Asia/Jakarta timezone regardless of phone timezone setting
+ */
 export function formatTimeWib(date: Date): string {
-  const hh = String(date.getHours()).padStart(2, '0');
-  const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm} WIB`;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const hh = parts.find((p) => p.type === 'hour')?.value || '00';
+    const mm = parts.find((p) => p.type === 'minute')?.value || '00';
+    return `${hh === '24' ? '00' : hh}:${mm} WIB`;
+  } catch {
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm} WIB`;
+  }
+}
+
+/**
+ * Format exact YYYY-MM-DD strictly in Asia/Jakarta (WIB) timezone
+ */
+export function getTodayWibYmd(date: Date = getTrustedNow().now): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback below
+  }
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function parseTimeWibToMinutes(timeStr?: string): number | null {
@@ -123,37 +201,54 @@ export function computeDistanceMeters(
 }
 
 /**
- * Starts silent background geolocation listener
+ * Evaluates whether GPS fix is inside store geofence (1-50m strict, with bounded indoor accuracy allowance)
  */
-let visibilityListenerAttached = false;
+function isWithinStoreGeofence(distanceMeters: number, accuracyMeters?: number): boolean {
+  if (!Number.isFinite(distanceMeters) || distanceMeters < 0) return false;
+  if (distanceMeters <= STRICT_STORE_RADIUS_METERS) return true;
+  // Indoor mall/office towers often report 30-90m GPS accuracy while standing right inside the store.
+  // Allow modest compensation ONLY when raw distance <= 80m and accuracy <= 100m.
+  if (
+    accuracyMeters !== undefined &&
+    accuracyMeters > 15 &&
+    accuracyMeters <= 100 &&
+    distanceMeters <= MAX_RAW_DISTANCE_WITH_COMPENSATION_METERS
+  ) {
+    const compensation = Math.min(accuracyMeters * 0.4, MAX_INDOOR_ACCURACY_COMPENSATION_METERS);
+    return distanceMeters - compensation <= STRICT_STORE_RADIUS_METERS;
+  }
+  return false;
+}
 
-export function initSilentBackgroundPositioning(): void {
-  if (typeof window === 'undefined' || !('geolocation' in navigator)) return;
+function publishGpsSnapshot(pos: GeolocationPosition, forceNotify = false): SilentGpsSnapshot {
+  const snap: SilentGpsSnapshot = {
+    lat: pos.coords.latitude,
+    lng: pos.coords.longitude,
+    accuracyMeters: Math.round(pos.coords.accuracy || 15),
+    capturedAtMs: Date.now(),
+  };
+  latestSilentGps = snap;
 
-  const handlePosition = (pos: GeolocationPosition) => {
-    const snap: SilentGpsSnapshot = {
-      lat: pos.coords.latitude,
-      lng: pos.coords.longitude,
-      accuracyMeters: Math.round(pos.coords.accuracy || 15),
-      capturedAtMs: Date.now(),
-    };
-    latestSilentGps = snap;
+  try {
+    localStorage.setItem(
+      'fmcu_live_gps',
+      `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`
+    );
+    localStorage.setItem('fmcu_live_gps_timestamp', String(snap.capturedAtMs));
+    sessionStorage.setItem('fmcu_gps_verified', 'true');
+  } catch {
+    // ignore storage errors
+  }
 
-    if (pos.timestamp && Math.abs(pos.timestamp - Date.now()) < 3600000) {
-      const expectedMonotonic = bootWallTimeMs + (performance.now() - bootPerfTimeMs);
-      trustedSatelliteOffsetMs = pos.timestamp - expectedMonotonic;
-    }
+  // Throttle subscriber notifications (min 12s OR moved >= 15m) to save mobile CPU & battery
+  const nowMs = Date.now();
+  const movedMeters = lastNotifiedCoords
+    ? computeDistanceMeters(lastNotifiedCoords.lat, lastNotifiedCoords.lng, snap.lat, snap.lng)
+    : 999;
 
-    try {
-      localStorage.setItem(
-        'fmcu_live_gps',
-        `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`
-      );
-      sessionStorage.setItem('fmcu_gps_verified', 'true');
-    } catch {
-      // ignore storage errors
-    }
-
+  if (forceNotify || nowMs - lastSubscriberNotifyMs >= 12_000 || movedMeters >= 15) {
+    lastSubscriberNotifyMs = nowMs;
+    lastNotifiedCoords = { lat: snap.lat, lng: snap.lng };
     gpsSubscribers.forEach((cb) => {
       try {
         cb(snap);
@@ -161,48 +256,194 @@ export function initSilentBackgroundPositioning(): void {
         // ignore subscriber error
       }
     });
-  };
+  }
+
+  return snap;
+}
+
+function stopHardwareGpsWatch(): void {
+  if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+    try {
+      navigator.geolocation.clearWatch(watchId);
+    } catch {
+      // ignore
+    }
+    watchId = null;
+  }
+}
+
+function stopLowPowerMonitorTimer(): void {
+  if (lowPowerMonitorTimerId !== null) {
+    clearInterval(lowPowerMonitorTimerId);
+    lowPowerMonitorTimerId = null;
+  }
+}
+
+function ensureHardwareGpsWatch(): void {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    document.hidden ||
+    !('geolocation' in navigator) ||
+    activeHighAccuracyWatchConsumers <= 0 ||
+    watchId !== null
+  ) {
+    return;
+  }
+
+  try {
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => publishGpsSnapshot(pos, false),
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 20_000, timeout: 12_000 }
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function ensureLowPowerMonitorTimer(): void {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    document.hidden ||
+    !('geolocation' in navigator) ||
+    activeLowPowerMonitorConsumers <= 0 ||
+    activeHighAccuracyWatchConsumers > 0 ||
+    lowPowerMonitorTimerId !== null
+  ) {
+    return;
+  }
+
+  // Low-power A-GPS/Wi-Fi poll every 90s while already checked-in (zero continuous GNSS radio heat!)
+  lowPowerMonitorTimerId = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (activeHighAccuracyWatchConsumers > 0) return;
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => publishGpsSnapshot(pos, false),
+        () => {},
+        { enableHighAccuracy: false, maximumAge: 45_000, timeout: 6_000 }
+      );
+    } catch {
+      // ignore
+    }
+  }, 90_000);
+}
+
+let visibilityListenerAttached = false;
+
+function attachVisibilityBatteryGuard(): void {
+  if (typeof document === 'undefined' || visibilityListenerAttached) return;
+  visibilityListenerAttached = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      // BATTERY SAVER: Immediately power down GNSS hardware & timers when phone locks or tab backgrounds
+      stopHardwareGpsWatch();
+      stopLowPowerMonitorTimer();
+    } else {
+      if (activeHighAccuracyWatchConsumers > 0) {
+        ensureHardwareGpsWatch();
+      } else if (activeLowPowerMonitorConsumers > 0) {
+        ensureLowPowerMonitorTimer();
+      }
+    }
+  });
+}
+
+/**
+ * Battery-safe boot positioning: performs ONE low-power A-GPS/Wi-Fi fix (no continuous watchPosition!).
+ * High-accuracy GNSS only activates on demand via startStoreGeofenceWatch({ mode: 'checkin' }).
+ */
+export function initSilentBackgroundPositioning(): void {
+  if (typeof window === 'undefined' || !('geolocation' in navigator)) return;
+  attachVisibilityBatteryGuard();
+
+  // Skip if we already have a fresh fix (< 60s, guarding against backwards clock jump)
+  const bootCacheAge = latestSilentGps ? Date.now() - latestSilentGps.capturedAtMs : Infinity;
+  if (bootCacheAge >= 0 && bootCacheAge < 60_000) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
 
   try {
     navigator.geolocation.getCurrentPosition(
-      handlePosition,
+      (pos) => publishGpsSnapshot(pos, false),
       () => {},
-      { enableHighAccuracy: true, timeout: 6000, maximumAge: 25000 }
+      { enableHighAccuracy: false, timeout: 6000, maximumAge: 60_000 }
     );
-
-    if (watchId === null) {
-      watchId = navigator.geolocation.watchPosition(
-        handlePosition,
-        () => {},
-        { enableHighAccuracy: true, maximumAge: 25000, timeout: 12000 }
-      );
-    }
-
-    // BATTERY SAVER: Automatically sleep GPS hardware when phone screen is locked or tab is hidden
-    if (typeof document !== 'undefined' && !visibilityListenerAttached) {
-      visibilityListenerAttached = true;
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) {
-          if (watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-            navigator.geolocation.clearWatch(watchId);
-            watchId = null;
-          }
-        } else {
-          // Re-activate GPS smoothly when user returns to app
-          initSilentBackgroundPositioning();
-        }
-      });
-    }
   } catch {
     // Silent fail
   }
 }
 
 /**
- * Attempt a fast silent GPS read (max 1500ms) or return recent cached snapshot
+ * Reference-counted adaptive store geofence watcher:
+ * - mode 'checkin' (default): High-accuracy GNSS watch while waiting to stamp Actual IN (1-50m).
+ * - mode 'monitor': Immediately powers down continuous GNSS watch and switches to a 90s low-power
+ *   A-GPS/Wi-Fi check to track lastAtStore & detect physical departure (>180m) with near-zero battery use!
  */
-export async function acquireSilentGpsSnapshot(): Promise<SilentGpsSnapshot | null> {
-  if (latestSilentGps && Date.now() - latestSilentGps.capturedAtMs < 45000) {
+export function startStoreGeofenceWatch(
+  options: { mode?: 'checkin' | 'monitor' } = {}
+): () => void {
+  if (typeof window === 'undefined' || !('geolocation' in navigator)) {
+    return () => {};
+  }
+  const mode = options.mode === 'monitor' ? 'monitor' : 'checkin';
+  attachVisibilityBatteryGuard();
+
+  if (mode === 'checkin') {
+    activeHighAccuracyWatchConsumers++;
+    stopLowPowerMonitorTimer();
+    if (typeof document === 'undefined' || !document.hidden) {
+      const watchCacheAge = latestSilentGps ? Date.now() - latestSilentGps.capturedAtMs : Infinity;
+      if (watchCacheAge < 0 || watchCacheAge > 20_000) {
+        try {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => publishGpsSnapshot(pos, true),
+            () => {},
+            { enableHighAccuracy: true, timeout: 6000, maximumAge: 20_000 }
+          );
+        } catch {
+          // ignore
+        }
+      }
+      ensureHardwareGpsWatch();
+    }
+  } else {
+    activeLowPowerMonitorConsumers++;
+    if (typeof document === 'undefined' || !document.hidden) {
+      ensureLowPowerMonitorTimer();
+    }
+  }
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (mode === 'checkin') {
+      activeHighAccuracyWatchConsumers = Math.max(0, activeHighAccuracyWatchConsumers - 1);
+      if (activeHighAccuracyWatchConsumers === 0) {
+        stopHardwareGpsWatch();
+        if (activeLowPowerMonitorConsumers > 0) {
+          ensureLowPowerMonitorTimer();
+        }
+      }
+    } else {
+      activeLowPowerMonitorConsumers = Math.max(0, activeLowPowerMonitorConsumers - 1);
+      if (activeLowPowerMonitorConsumers === 0) {
+        stopLowPowerMonitorTimer();
+      }
+    }
+  };
+}
+
+/**
+ * Attempt a fast silent GPS read (max 2500ms) or return recent cached snapshot
+ */
+export async function acquireSilentGpsSnapshot(
+  options: { forceFresh?: boolean; highAccuracy?: boolean } = {}
+): Promise<SilentGpsSnapshot | null> {
+  const cacheAgeMs = latestSilentGps ? Date.now() - latestSilentGps.capturedAtMs : Infinity;
+  if (!options.forceFresh && cacheAgeMs >= 0 && cacheAgeMs < 35_000) {
     return latestSilentGps;
   }
   if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
@@ -216,21 +457,16 @@ export async function acquireSilentGpsSnapshot(): Promise<SilentGpsSnapshot | nu
         settled = true;
         resolve(latestSilentGps);
       }
-    }, 1500);
+    }, 2500);
 
     try {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           clearTimeout(timer);
-          latestSilentGps = {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracyMeters: Math.round(pos.coords.accuracy || 15),
-            capturedAtMs: Date.now(),
-          };
+          const snap = publishGpsSnapshot(pos, false);
           if (!settled) {
             settled = true;
-            resolve(latestSilentGps);
+            resolve(snap);
           }
         },
         () => {
@@ -240,7 +476,11 @@ export async function acquireSilentGpsSnapshot(): Promise<SilentGpsSnapshot | nu
             resolve(latestSilentGps);
           }
         },
-        { enableHighAccuracy: true, timeout: 1400, maximumAge: 30000 }
+        {
+          enableHighAccuracy: options.highAccuracy !== false,
+          timeout: 2400,
+          maximumAge: options.forceFresh ? 0 : 25_000,
+        }
       );
     } catch {
       clearTimeout(timer);
@@ -250,6 +490,57 @@ export async function acquireSilentGpsSnapshot(): Promise<SilentGpsSnapshot | nu
       }
     }
   });
+}
+
+/**
+ * Track the real last time the user was confirmed inside the store geofence (local-only, zero cloud spam)
+ */
+function loadLastAtStoreMap(): Record<string, LastAtStoreEntry> {
+  try {
+    const raw = localStorage.getItem(LAST_AT_STORE_MAP_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function getLastSeenAtStore(agendaId: string): LastAtStoreEntry | null {
+  const map = loadLastAtStoreMap();
+  return map[agendaId] || null;
+}
+
+export function recordLastSeenAtStore(
+  targetAgenda: ScheduleAgenda,
+  gps: SilentGpsSnapshot,
+  distanceMeters: number
+): void {
+  if (!targetAgenda?.id) return;
+  try {
+    const map = loadLastAtStoreMap();
+    const prev = map[targetAgenda.id];
+    const nowMs = Date.now();
+    // Throttle local writes to once per 60s
+    if (prev && nowMs - prev.recordedAtMs < 60_000) return;
+    const { now } = getTrustedNow();
+    map[targetAgenda.id] = {
+      timeWib: formatTimeWib(now),
+      iso: now.toISOString(),
+      lat: gps.lat,
+      lng: gps.lng,
+      accuracyMeters: gps.accuracyMeters,
+      distanceMeters,
+      recordedAtMs: nowMs,
+    };
+    // Prune entries older than 7 days to keep localStorage tiny
+    const cutoff = nowMs - 7 * 86_400_000;
+    for (const k of Object.keys(map)) {
+      if ((map[k]?.recordedAtMs || 0) < cutoff) delete map[k];
+    }
+    localStorage.setItem(LAST_AT_STORE_MAP_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
 }
 
 /**
@@ -280,7 +571,7 @@ export async function checkStoreGeofence50m(targetAgenda: ScheduleAgenda): Promi
     storePoint.lng
   );
   return {
-    withinRadius50m: distanceMeters >= 0 && distanceMeters <= STRICT_STORE_RADIUS_METERS,
+    withinRadius50m: isWithinStoreGeofence(distanceMeters, gps.accuracyMeters),
     distanceMeters,
     storeLat: storePoint.lat,
     storeLng: storePoint.lng,
@@ -456,16 +747,18 @@ export function getDailyStoreSequenceInfo(
 
 /**
  * AUTOMATIC SYSTEM ACTUAL IN:
- * - Strictly requires user GPS to be within 1-50m (0..50m) of the store's coordinate!
- * - Zero manual free-text time input: always uses trusted monotonic system clock.
- * - If user is outside 50m radius, Actual IN is NOT recorded (`recorded: false`).
+ * - Strictly requires today's date (Asia/Jakarta WIB) and GPS within store radius!
+ * - Immutable once recorded: never overwrites original actualIn/lateMinutes/inLat or re-spams cloud!
+ * - While already checked IN, quietly tracks lastAtStore and detects real geofence exit (>180m) for Auto-OUT!
  */
 export async function performSilentActualCheckIn(
   targetAgenda: ScheduleAgenda,
-  allAgendas: ScheduleAgenda[]
+  allAgendas: ScheduleAgenda[],
+  options: { forceFreshGps?: boolean } = {}
 ): Promise<{
   updatedTarget: ScheduleAgenda;
   autoClosedPrevStore?: ScheduleAgenda;
+  autoCheckedOutTarget?: ScheduleAgenda;
   recorded: boolean;
   withinRadius50m: boolean;
   distanceMeters?: number;
@@ -473,10 +766,16 @@ export async function performSilentActualCheckIn(
   const { now, clockTamperDetected } = getTrustedNow();
   const timeWib = formatTimeWib(now);
   const nowIso = now.toISOString();
+  const todayWib = getTodayWibYmd(now);
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
 
-  // 1. Silent GPS acquisition & strict 1-50m distance check
-  const gps = await acquireSilentGpsSnapshot();
+  const localEntry = loadLocalAttendanceMap()[targetAgenda.id];
+  const existingActualIn = targetAgenda.actualIn || localEntry?.actualIn;
+  const existingActualInIso = targetAgenda.actualInIso || localEntry?.actualInIso;
+  const existingActualOut = targetAgenda.actualOut || localEntry?.actualOut;
+
+  // 1. Silent GPS acquisition & store distance check
+  const gps = await acquireSilentGpsSnapshot({ forceFresh: options.forceFreshGps });
   const storePoint = resolvePrimaryAgendaGeoPoint(targetAgenda);
   let distanceToStore: number | undefined;
 
@@ -491,10 +790,70 @@ export async function performSilentActualCheckIn(
 
   const withinRadius50m =
     distanceToStore !== undefined &&
-    distanceToStore >= 0 &&
-    distanceToStore <= STRICT_STORE_RADIUS_METERS;
+    isWithinStoreGeofence(distanceToStore, gps?.accuracyMeters);
 
-  // STRICT RULE: Record Actual IN ONLY if GPS radius is 1-50m (0..50m) from store coordinate!
+  // 2. IMMUTABILITY GUARD: If Actual IN is already recorded, NEVER overwrite IN or spam cloud!
+  if (existingActualIn) {
+    if (withinRadius50m && gps && distanceToStore !== undefined && !existingActualOut) {
+      // Quietly update real last-seen-at-store timestamp locally (zero cloud writes)
+      recordLastSeenAtStore(targetAgenda, gps, distanceToStore);
+    } else if (
+      !existingActualOut &&
+      targetAgenda.date === todayWib &&
+      gps &&
+      distanceToStore !== undefined &&
+      distanceToStore >= AUTO_EXIT_RADIUS_METERS &&
+      gps.accuracyMeters <= 65
+    ) {
+      // Confirmed physical departure from store (>180m with good GPS accuracy) -> Auto-record real OUT!
+      const inMs = existingActualInIso ? Date.parse(existingActualInIso) : 0;
+      const elapsedMin = inMs > 0 ? (now.getTime() - inMs) / 60_000 : MIN_VISIT_MINUTES_BEFORE_AUTO_EXIT;
+      if (elapsedMin >= MIN_VISIT_MINUTES_BEFORE_AUTO_EXIT) {
+        const exitRes = await performSilentActualCheckOut(
+          {
+            ...targetAgenda,
+            actualIn: existingActualIn,
+            actualInIso: existingActualInIso,
+          },
+          allAgendas,
+          { allowAfterSubmit: true, reason: 'GEOFENCE_EXIT' }
+        );
+        if (exitRes.recorded) {
+          return {
+            updatedTarget: exitRes.updatedTarget,
+            autoCheckedOutTarget: exitRes.updatedTarget,
+            recorded: false,
+            withinRadius50m: false,
+            distanceMeters: distanceToStore,
+          };
+        }
+      }
+    }
+
+    return {
+      updatedTarget: {
+        ...targetAgenda,
+        actualIn: existingActualIn,
+        actualInIso: existingActualInIso,
+        actualOut: existingActualOut || targetAgenda.actualOut,
+      },
+      recorded: false,
+      withinRadius50m,
+      distanceMeters: distanceToStore,
+    };
+  }
+
+  // 3. DATE GUARD: Never stamp today's live clock as Actual IN on past or future dates
+  if (targetAgenda.date && targetAgenda.date !== todayWib) {
+    return {
+      updatedTarget: targetAgenda,
+      recorded: false,
+      withinRadius50m,
+      distanceMeters: distanceToStore,
+    };
+  }
+
+  // 4. STRICT RULE: Record Actual IN ONLY if GPS is verified within store radius!
   if (!withinRadius50m) {
     const blockedAudit: ActualAttendanceSilentAudit = {
       ...(targetAgenda.silentAudit || {}),
@@ -515,9 +874,14 @@ export async function performSilentActualCheckIn(
     };
   }
 
+  // Store initial last-seen-at-store timestamp immediately upon verified arrival
+  if (gps && distanceToStore !== undefined) {
+    recordLastSeenAtStore(targetAgenda, gps, distanceToStore);
+  }
+
   const locationStatus: ActualAttendanceSilentAudit['inLocationStatus'] = 'VERIFIED_AT_STORE';
 
-  // 2. Multi-store daily sequence analysis (08:30 - 17:30 & 1 Day 2 Stores)
+  // 5. Multi-store daily sequence analysis (supports 1 day 2-4+ stores)
   const { storeOrderIndex, totalStoresToday, previousStoreAgenda } =
     getDailyStoreSequenceInfo(targetAgenda, allAgendas);
 
@@ -525,11 +889,18 @@ export async function performSilentActualCheckIn(
   let transitMinutesFromPrevStore: number | undefined;
 
   if (previousStoreAgenda && previousStoreAgenda.actualIn && !previousStoreAgenda.actualOut) {
+    // Prefer previous store's real last-seen-at-store time rather than falsely stamping next store's arrival time!
+    const prevLastSeen = getLastSeenAtStore(previousStoreAgenda.id);
+    const prevOutWib = prevLastSeen?.timeWib || timeWib;
+    const prevOutIso = prevLastSeen?.iso || nowIso;
+
     const prevAudit: ActualAttendanceSilentAudit = {
       ...(previousStoreAgenda.silentAudit || {}),
-      outLat: gps?.lat,
-      outLng: gps?.lng,
-      outAccuracyMeters: gps?.accuracyMeters,
+      outLat: prevLastSeen?.lat ?? gps?.lat,
+      outLng: prevLastSeen?.lng ?? gps?.lng,
+      outAccuracyMeters: prevLastSeen?.accuracyMeters ?? gps?.accuracyMeters,
+      outDistanceToStoreMeters: prevLastSeen?.distanceMeters,
+      outLocationStatus: prevLastSeen ? 'VERIFIED_AT_STORE' : 'OUTSIDE_STORE_RADIUS',
       outTimingStatus: 'TRANSIT_TO_NEXT_STORE',
       recordedOfflineOut: isOffline,
       syncStatus: isOffline ? 'OFFLINE_QUEUED' : 'SYNCED',
@@ -537,8 +908,8 @@ export async function performSilentActualCheckIn(
     };
     autoClosedPrevStore = {
       ...previousStoreAgenda,
-      actualOut: timeWib,
-      actualOutIso: nowIso,
+      actualOut: prevOutWib,
+      actualOutIso: prevOutIso,
       completed: true,
       silentAudit: prevAudit,
     };
@@ -555,7 +926,12 @@ export async function performSilentActualCheckIn(
     } else {
       pushSingleAgendaToCloud(autoClosedPrevStore);
     }
-    transitMinutesFromPrevStore = 0;
+
+    const prevOutMin = parseTimeWibToMinutes(prevOutWib);
+    const currInMin = parseTimeWibToMinutes(timeWib);
+    if (prevOutMin !== null && currInMin !== null && currInMin >= prevOutMin) {
+      transitMinutesFromPrevStore = currInMin - prevOutMin;
+    }
   } else if (previousStoreAgenda?.actualOut) {
     const prevOutMin = parseTimeWibToMinutes(previousStoreAgenda.actualOut);
     const currInMin = parseTimeWibToMinutes(timeWib);
@@ -564,9 +940,9 @@ export async function performSilentActualCheckIn(
     }
   }
 
-  // 3. Evaluate 08:30 Working Hours Rule
+  // 6. Evaluate 08:30 Working Hours Rule using real WIB arrival time
   const inMinutes = parseTimeWibToMinutes(timeWib) ?? 8 * 60 + 30;
-  const targetStartMinutes = 8 * 60 + 30; // 08:30
+  const targetStartMinutes = 8 * 60 + 30; // 08:30 WIB
   let inTimingStatus: ActualAttendanceSilentAudit['inTimingStatus'] = 'ON_TIME';
   let lateMinutes = 0;
 
@@ -597,8 +973,8 @@ export async function performSilentActualCheckIn(
 
   const updatedTarget: ScheduleAgenda = {
     ...targetAgenda,
-    actualIn: targetAgenda.actualIn || timeWib,
-    actualInIso: targetAgenda.actualInIso || nowIso,
+    actualIn: timeWib,
+    actualInIso: nowIso,
     silentAudit: nextAudit,
   };
 
@@ -625,12 +1001,16 @@ export async function performSilentActualCheckIn(
 
 /**
  * AUTOMATIC SYSTEM ACTUAL OUT:
- * - Strictly requires user GPS to be within 1-50m (0..50m) of the store's coordinate!
- * - Zero manual free-text time input: always uses trusted monotonic system clock.
+ * - Uses real WIB wall clock (never frozen sleep-drifted performance.now()).
+ * - When inside store radius: records real current WIB time.
+ * - When `allowAfterSubmit` is true (e.g. Preview/Submit/Sync or confirmed geofence exit) and user
+ *   already has a verified Actual IN: uses real `lastSeenAtStore` timestamp if already left store,
+ *   or current real WIB time, ensuring Actual OUT is real and never left blank!
  */
 export async function performSilentActualCheckOut(
   targetAgenda: ScheduleAgenda,
-  allAgendas: ScheduleAgenda[]
+  allAgendas: ScheduleAgenda[],
+  options: { allowAfterSubmit?: boolean; reason?: 'PREVIEW' | 'SUBMIT' | 'GEOFENCE_EXIT' } = {}
 ): Promise<{
   updatedTarget: ScheduleAgenda;
   recorded: boolean;
@@ -640,7 +1020,36 @@ export async function performSilentActualCheckOut(
   const { now, clockTamperDetected } = getTrustedNow();
   const timeWib = formatTimeWib(now);
   const nowIso = now.toISOString();
+  const todayWib = getTodayWibYmd(now);
   const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+
+  const localEntry = loadLocalAttendanceMap()[targetAgenda.id];
+  const existingActualIn = targetAgenda.actualIn || localEntry?.actualIn;
+  const existingActualInIso = targetAgenda.actualInIso || localEntry?.actualInIso;
+  const existingActualOut = targetAgenda.actualOut || localEntry?.actualOut;
+
+  // Never overwrite OUT on past/future dates if not today (unless already has today's IN)
+  if (targetAgenda.date && targetAgenda.date !== todayWib && !existingActualIn) {
+    return {
+      updatedTarget: targetAgenda,
+      recorded: false,
+      withinRadius50m: false,
+    };
+  }
+
+  // Avoid redundant re-writes if already checked out on non-submit calls
+  if (existingActualOut && options.reason === 'GEOFENCE_EXIT') {
+    return {
+      updatedTarget: {
+        ...targetAgenda,
+        actualIn: existingActualIn || targetAgenda.actualIn,
+        actualInIso: existingActualInIso || targetAgenda.actualInIso,
+        actualOut: existingActualOut,
+      },
+      recorded: false,
+      withinRadius50m: false,
+    };
+  }
 
   const gps = await acquireSilentGpsSnapshot();
   const storePoint = resolvePrimaryAgendaGeoPoint(targetAgenda);
@@ -657,11 +1066,10 @@ export async function performSilentActualCheckOut(
 
   const withinRadius50m =
     distanceToStore !== undefined &&
-    distanceToStore >= 0 &&
-    distanceToStore <= STRICT_STORE_RADIUS_METERS;
+    isWithinStoreGeofence(distanceToStore, gps?.accuracyMeters);
 
-  // STRICT RULE: Record Actual OUT ONLY if GPS radius is 1-50m from store coordinate!
-  if (!withinRadius50m) {
+  // If outside store radius, allow OUT ONLY if caller explicitly finished/exited AND Actual IN was already verified!
+  if (!withinRadius50m && !(options.allowAfterSubmit && existingActualIn)) {
     return {
       updatedTarget: targetAgenda,
       recorded: false,
@@ -670,15 +1078,46 @@ export async function performSilentActualCheckOut(
     };
   }
 
-  const locationStatus: ActualAttendanceSilentAudit['outLocationStatus'] = 'VERIFIED_AT_STORE';
+  // Pick the most accurate real OUT timestamp:
+  // - If still inside store radius -> real current WIB time
+  // - If already stepped outside before Preview/Submit or triggered by geofence exit ->
+  //   use last verified time at store ONLY when it is genuinely after IN (>= 2 min), else real current WIB time!
+  const lastAtStore = getLastSeenAtStore(targetAgenda.id);
+  const lastAtStoreMs = lastAtStore ? Date.parse(lastAtStore.iso) : 0;
+  const existingInMs = existingActualInIso ? Date.parse(existingActualInIso) : 0;
+  const hasDistinctLastAtStore =
+    Boolean(lastAtStore) &&
+    Number.isFinite(lastAtStoreMs) &&
+    (existingInMs <= 0 || lastAtStoreMs - existingInMs >= 2 * 60_000);
+  const useLastAtStore = !withinRadius50m && hasDistinctLastAtStore;
+
+  const finalOutWib = useLastAtStore ? lastAtStore!.timeWib : timeWib;
+  const finalOutIso = useLastAtStore ? lastAtStore!.iso : nowIso;
+  const locationStatus: ActualAttendanceSilentAudit['outLocationStatus'] =
+    withinRadius50m || useLastAtStore ? 'VERIFIED_AT_STORE' : 'OUTSIDE_STORE_RADIUS';
+
+  // If we were inside store and have no prior OUT (or user updated on final Submit while still at store), persist cleanly
+  if (existingActualOut && options.reason === 'PREVIEW' && !withinRadius50m) {
+    return {
+      updatedTarget: {
+        ...targetAgenda,
+        actualIn: existingActualIn || targetAgenda.actualIn,
+        actualInIso: existingActualInIso || targetAgenda.actualInIso,
+        actualOut: existingActualOut,
+      },
+      recorded: false,
+      withinRadius50m,
+      distanceMeters: distanceToStore,
+    };
+  }
 
   const { storeOrderIndex, totalStoresToday } = getDailyStoreSequenceInfo(
     targetAgenda,
     allAgendas
   );
 
-  const outMinutes = parseTimeWibToMinutes(timeWib) ?? 17 * 60 + 30;
-  const targetEndMinutes = 17 * 60 + 30; // 17:30
+  const outMinutes = parseTimeWibToMinutes(finalOutWib) ?? 17 * 60 + 30;
+  const targetEndMinutes = 17 * 60 + 30; // 17:30 WIB
   let outTimingStatus: ActualAttendanceSilentAudit['outTimingStatus'] = 'FULL_DAY_COMPLETE';
   let earlyOutMinutes = 0;
 
@@ -693,10 +1132,10 @@ export async function performSilentActualCheckOut(
     ...(targetAgenda.silentAudit || {}),
     storeOrderIndex,
     totalStoresToday,
-    outLat: gps?.lat,
-    outLng: gps?.lng,
-    outAccuracyMeters: gps?.accuracyMeters,
-    outDistanceToStoreMeters: distanceToStore,
+    outLat: useLastAtStore ? lastAtStore!.lat : gps?.lat,
+    outLng: useLastAtStore ? lastAtStore!.lng : gps?.lng,
+    outAccuracyMeters: useLastAtStore ? lastAtStore!.accuracyMeters : gps?.accuracyMeters,
+    outDistanceToStoreMeters: useLastAtStore ? lastAtStore!.distanceMeters : distanceToStore,
     outLocationStatus: locationStatus,
     outTimingStatus,
     earlyOutMinutes: earlyOutMinutes > 0 ? earlyOutMinutes : undefined,
@@ -708,9 +1147,10 @@ export async function performSilentActualCheckOut(
 
   const updatedTarget: ScheduleAgenda = {
     ...targetAgenda,
-    actualIn: targetAgenda.actualIn || timeWib,
-    actualOut: timeWib,
-    actualOutIso: nowIso,
+    actualIn: existingActualIn || finalOutWib,
+    actualInIso: existingActualInIso || finalOutIso,
+    actualOut: finalOutWib,
+    actualOutIso: finalOutIso,
     completed: true,
     silentAudit: nextAudit,
   };
@@ -733,7 +1173,7 @@ export async function performSilentActualCheckOut(
   return {
     updatedTarget,
     recorded: true,
-    withinRadius50m: true,
+    withinRadius50m,
     distanceMeters: distanceToStore,
   };
 }

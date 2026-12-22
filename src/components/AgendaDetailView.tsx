@@ -37,7 +37,9 @@ import {
 import { isSamePersonName } from '../data/masterStoresData';
 import {
   getDailyStoreSequenceInfo,
+  getTodayWibYmd,
   performSilentActualCheckIn,
+  startStoreGeofenceWatch,
   subscribeSilentGpsUpdates,
   STRICT_STORE_RADIUS_METERS,
 } from '../services/actualAttendanceService';
@@ -84,10 +86,18 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
     [agenda, allAgendas]
   );
 
-  // Automatic System Check-In when user GPS enters 1-50m store radius
+  // Automatic System Check-In & Exit Detection ONLY on today's Visit agenda (battery-safe GPS lifecycle)
   useEffect(() => {
     if (!isVisitAgenda) return;
+    const todayWib = getTodayWibYmd();
+    if (agenda.date && agenda.date !== todayWib) return;
+    // If both IN and OUT are already finalized, no need to power up high-accuracy GPS hardware
+    if (agenda.actualIn && agenda.actualOut) return;
+
     let active = true;
+    const releaseGpsWatch = startStoreGeofenceWatch({
+      mode: agenda.actualIn ? 'monitor' : 'checkin',
+    });
 
     const triggerAutoCheckInIfInRadius = async () => {
       const res = await performSilentActualCheckIn(
@@ -105,22 +115,23 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.updatedTarget);
         }
+      } else if (res.autoCheckedOutTarget && onUpdateAgenda) {
+        onUpdateAgenda(res.autoCheckedOutTarget);
       }
     };
 
     triggerAutoCheckInIfInRadius();
 
     const unsubscribe = subscribeSilentGpsUpdates(() => {
-      if (!agenda.actualIn) {
-        triggerAutoCheckInIfInRadius();
-      }
+      triggerAutoCheckInIfInRadius();
     });
 
     return () => {
       active = false;
       unsubscribe();
+      releaseGpsWatch();
     };
-  }, [isVisitAgenda, agenda.id, agenda.actualIn]);
+  }, [isVisitAgenda, agenda.id, agenda.date, agenda.actualIn, agenda.actualOut]);
 
   // Tanggal Hari Ini (Actual)
   const todayYmd = useMemo(() => {

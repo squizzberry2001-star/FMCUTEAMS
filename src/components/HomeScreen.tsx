@@ -36,6 +36,67 @@ interface HomeScreenProps {
   setActiveNavTab?: (tab: string) => void;
 }
 
+const MONTH_NAMES_ID = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+const getTimeGreeting = (date: Date) => {
+  const hours = date.getHours();
+  if (hours >= 4 && hours < 11) return 'Selamat Pagi';
+  if (hours >= 11 && hours < 15) return 'Selamat Siang';
+  if (hours >= 15 && hours < 18) return 'Selamat Sore';
+  return 'Selamat Malam';
+};
+
+/**
+ * Isolated 1-second clock leaf so ONLY this tiny subtitle re-renders per second
+ * (instead of re-rendering the entire HomeScreen, Stories, CalendarStrip & all cards 60x/min!).
+ * Automatically pauses when tab/screen is hidden to save mobile battery.
+ */
+const LiveHeaderClockSubtitle: React.FC = React.memo(() => {
+  const [liveNow, setLiveNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setLiveNow(new Date());
+    };
+    const timer = setInterval(tick, 1000);
+    const onVis = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setLiveNow(new Date());
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVis);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVis);
+      }
+    };
+  }, []);
+
+  const actualDateNum = liveNow.getDate();
+  const actualMonthName = MONTH_NAMES_ID[liveNow.getMonth()];
+  const actualYear = liveNow.getFullYear();
+  const digitalClock = `${String(liveNow.getHours()).padStart(2, '0')}:${String(
+    liveNow.getMinutes()
+  ).padStart(2, '0')}:${String(liveNow.getSeconds()).padStart(2, '0')}`;
+
+  return (
+    <p className="text-xs font-semibold text-slate-500 mt-0.5 tracking-wide flex items-center gap-1.5">
+      <span className="text-teal-700 font-extrabold">{getTimeGreeting(liveNow)}</span>
+      <span>•</span>
+      <span className="tabular-nums">{actualDateNum} {actualMonthName} {actualYear}</span>
+      <span>•</span>
+      <span className="tabular-nums text-slate-400">{digitalClock}</span>
+    </p>
+  );
+});
+
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   user,
   agendas,
@@ -79,20 +140,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   // Nama lengkap akun yang login
   const fullName = user?.name || 'Sarah Jenkins';
 
-  // Live Digital Clock & Tanggal Aktual untuk Header
-  const [liveNow, setLiveNow] = useState<Date>(() => new Date());
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setLiveNow(new Date());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   // Bulan dan tahun aktual untuk pojok kanan atas kalender strip & header
-  const monthNames = [
-    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
-    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-  ];
   const shortMonthNames = [
     'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
     'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'
@@ -107,22 +155,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     const mon = shortMonthNames[dt.getMonth()];
     return `${dayLabel}, ${dd} ${mon}`;
   };
-  const currentMonthYear = `${monthNames[liveNow.getMonth()]} ${liveNow.getFullYear()}`;
-  const actualDateNum = liveNow.getDate();
-  const actualMonthName = monthNames[liveNow.getMonth()];
-  const actualYear = liveNow.getFullYear();
-  const digitalClock = `${String(liveNow.getHours()).padStart(2, '0')}:${String(
-    liveNow.getMinutes()
-  ).padStart(2, '0')}:${String(liveNow.getSeconds()).padStart(2, '0')}`;
-
-  // Ucapan salam berdasarkan jam aktual (Pagi, Siang, Sore, Malam)
-  const getTimeGreeting = (date: Date) => {
-    const hours = date.getHours();
-    if (hours >= 4 && hours < 11) return 'Selamat Pagi';
-    if (hours >= 11 && hours < 15) return 'Selamat Siang';
-    if (hours >= 15 && hours < 18) return 'Selamat Sore';
-    return 'Selamat Malam';
-  };
+  const nowInitial = new Date();
+  const currentMonthYear = `${MONTH_NAMES_ID[nowInitial.getMonth()]} ${nowInitial.getFullYear()}`;
 
   // Handler klik tab "Hari Ini", "Minggu Ini", "Semua Tim"
   const handleSelectPeriodTab = (period: 'Today' | 'Week' | 'AllTeam') => {
@@ -289,69 +323,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     manualExpandedScrollTopRef.current = getScrollTop();
   };
 
+  const scrollTickingRef = useRef(false);
   const checkScroll = () => {
-    const top = getScrollTop();
-    const delta = top - lastScrollTopRef.current;
-    lastScrollTopRef.current = top;
-    if (top <= 10 || delta < -4) {
-      setIsScrolled(false);
-      manualExpandedRef.current = false;
-    } else if (delta > 4 && top > 20) {
-      setIsScrolled(true);
-    }
+    if (scrollTickingRef.current) return;
+    scrollTickingRef.current = true;
+    window.requestAnimationFrame(() => {
+      const top = getScrollTop();
+      const delta = top - lastScrollTopRef.current;
+      lastScrollTopRef.current = top;
+
+      if (top <= 10) {
+        setIsScrolled((prev) => (prev ? false : prev));
+        manualExpandedRef.current = false;
+      } else if (manualExpandedRef.current) {
+        if (top > manualExpandedScrollTopRef.current + 8 || delta > 4) {
+          manualExpandedRef.current = false;
+          setIsScrolled((prev) => (!prev ? true : prev));
+        }
+      } else if (delta < -4) {
+        setIsScrolled((prev) => (prev ? false : prev));
+      } else if (delta > 4 && top > 20) {
+        setIsScrolled((prev) => (!prev ? true : prev));
+      }
+
+      scrollTickingRef.current = false;
+    });
   };
-
-  useEffect(() => {
-    let ticking = false;
-
-    const onScroll = () => {
-      if (!ticking) {
-        window.requestAnimationFrame(() => {
-          const top = getScrollTop();
-          const delta = top - lastScrollTopRef.current;
-          lastScrollTopRef.current = top;
-
-          if (top <= 10) {
-            setIsScrolled(false);
-            manualExpandedRef.current = false;
-          } else if (manualExpandedRef.current) {
-            if (top > manualExpandedScrollTopRef.current + 8 || delta > 4) {
-              manualExpandedRef.current = false;
-              setIsScrolled(true);
-            }
-          } else if (delta < -4) {
-            setIsScrolled(false);
-          } else if (delta > 4 && top > 20) {
-            setIsScrolled(true);
-          }
-
-          ticking = false;
-        });
-        ticking = true;
-      }
-    };
-
-    const container = scrollContainerRef.current;
-    if (container) {
-      container.addEventListener('scroll', onScroll, { passive: true });
-    }
-    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
-    document.addEventListener('scroll', onScroll, { passive: true, capture: true });
-    window.addEventListener('touchmove', onScroll, { passive: true });
-    window.addEventListener('wheel', onScroll, { passive: true });
-
-    onScroll();
-
-    return () => {
-      if (container) {
-        container.removeEventListener('scroll', onScroll);
-      }
-      window.removeEventListener('scroll', onScroll, true);
-      document.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('touchmove', onScroll);
-      window.removeEventListener('wheel', onScroll);
-    };
-  }, []);
 
   return (
     <div
@@ -365,13 +362,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 leading-tight tracking-tight">
             Welcome back!, {fullName}
           </h1>
-          <p className="text-xs font-semibold text-slate-500 mt-0.5 tracking-wide flex items-center gap-1.5">
-            <span className="text-teal-700 font-extrabold">{getTimeGreeting(liveNow)}</span>
-            <span>•</span>
-            <span className="tabular-nums">{actualDateNum} {actualMonthName} {actualYear}</span>
-            <span>•</span>
-            <span className="tabular-nums text-slate-400">{digitalClock}</span>
-          </p>
+          <LiveHeaderClockSubtitle />
         </div>
 
         {/* ICON MAPS DI POJOK KANAN ATAS (SEJAJAR DENGAN TITLE) */}

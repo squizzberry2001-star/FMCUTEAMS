@@ -6,6 +6,7 @@ import {
   inspectD1ErrorPayload,
   clearD1QuotaCooldown,
 } from './cloudScheduleSyncService';
+import { calibrateServerClockFromHeader } from './actualAttendanceService';
 
 // ============================================================================
 // CROSS-DEVICE REAL-TIME VISIT REPORT SYNC SERVICE
@@ -525,10 +526,12 @@ try {
 export function broadcastVisitUpdateLocally(report: VisitReportData & { updatedAtMs?: number }): void {
   if (visitSyncBroadcastChannel) {
     try {
+      // Broadcast lightweight stub (~3 KB) instead of structured-cloning multi-MB base64 photos!
+      const lightStub = buildLightVisitReportStub(report);
       visitSyncBroadcastChannel.postMessage({
         type: 'VISIT_REPORT_UPDATED',
         agendaId: report.agendaId,
-        report,
+        report: lightStub,
         updatedAtMs: report.updatedAtMs || Date.now(),
       });
     } catch {
@@ -563,7 +566,7 @@ function isHeavyInlinePhoto(val?: string | null): boolean {
   return val.length > 2000 && (val.startsWith('data:image') || val.startsWith('data:application'));
 }
 
-function buildLightVisitReportStub(
+export function buildLightVisitReportStub(
   report: VisitReportData & { updatedAtMs?: number }
 ): VisitReportData & { updatedAtMs?: number } {
   return {
@@ -589,12 +592,35 @@ function buildLightVisitReportStub(
   };
 }
 
+const lastSavedIdbPhotoSigByKey = new Map<string, string>();
+
+export function computeVisitPhotosBinarySignature(report: Partial<VisitReportData>): string {
+  const sigStr = (s?: string | null) =>
+    !s ? '' : `${s.length}:${s.slice(0, 16)}:${s.slice(-16)}`;
+  const evSig = Array.isArray(report.evidencePhotos)
+    ? report.evidencePhotos.map((p) => `${p.id}|${sigStr(p.photoUrl)}`).join(',')
+    : '';
+  const caSig = Array.isArray(report.caPhotos)
+    ? report.caPhotos.map((p) => `${p.id}|${sigStr(p.photoUrl)}`).join(',')
+    : '';
+  return [
+    sigStr(report.storeFrontPhoto),
+    sigStr(report.qscSheetPhoto),
+    sigStr(report.qscSheetTop),
+    sigStr(report.qscSheetBottom),
+    evSig,
+    caSig,
+  ].join('||');
+}
+
 /**
  * Safely cache a visit report locally without ever blowing up the browser's 5 MB localStorage quota.
- * Heavy base64 photos are stored in IndexedDB while localStorage keeps only a lightweight (~2 KB) stub.
+ * Heavy base64 photos are stored in IndexedDB ONLY when photo binaries actually change (never on caption typing!),
+ * while localStorage keeps only a lightweight (~2 KB) stub.
  */
 export function cacheVisitReportSafelyToLocal(
-  report: VisitReportData & { updatedAtMs?: number }
+  report: VisitReportData & { updatedAtMs?: number },
+  options: { skipPhotoIdbWrite?: boolean } = {}
 ): void {
   if (!report || !(report.agendaId || report.id) || typeof localStorage === 'undefined') return;
   const repKey = `${LOCAL_STORAGE_PREFIX}${report.agendaId || report.id}`;
@@ -611,24 +637,30 @@ export function cacheVisitReportSafelyToLocal(
     // ignore parse error
   }
 
-  // Persist heavy base64 photos in IndexedDB (unlimited quota)
-  const hasAnyHeavyPhoto =
-    isHeavyInlinePhoto(report.storeFrontPhoto) ||
-    isHeavyInlinePhoto(report.qscSheetPhoto) ||
-    isHeavyInlinePhoto(report.qscSheetTop) ||
-    isHeavyInlinePhoto(report.qscSheetBottom) ||
-    (Array.isArray(report.evidencePhotos) && report.evidencePhotos.some((p) => isHeavyInlinePhoto(p.photoUrl))) ||
-    (Array.isArray(report.caPhotos) && report.caPhotos.some((p) => isHeavyInlinePhoto(p.photoUrl)));
+  // Persist heavy base64 photos in IndexedDB ONLY when photo binaries actually changed
+  if (!options.skipPhotoIdbWrite) {
+    const hasAnyHeavyPhoto =
+      isHeavyInlinePhoto(report.storeFrontPhoto) ||
+      isHeavyInlinePhoto(report.qscSheetPhoto) ||
+      isHeavyInlinePhoto(report.qscSheetTop) ||
+      isHeavyInlinePhoto(report.qscSheetBottom) ||
+      (Array.isArray(report.evidencePhotos) && report.evidencePhotos.some((p) => isHeavyInlinePhoto(p.photoUrl))) ||
+      (Array.isArray(report.caPhotos) && report.caPhotos.some((p) => isHeavyInlinePhoto(p.photoUrl)));
 
-  if (hasAnyHeavyPhoto) {
-    saveVisitPhotosToIdb(repKey, {
-      storeFrontPhoto: report.storeFrontPhoto,
-      qscSheetPhoto: report.qscSheetPhoto,
-      qscSheetTop: report.qscSheetTop,
-      qscSheetBottom: report.qscSheetBottom,
-      evidencePhotos: report.evidencePhotos,
-      caPhotos: report.caPhotos,
-    });
+    if (hasAnyHeavyPhoto) {
+      const nextSig = computeVisitPhotosBinarySignature(report);
+      if (lastSavedIdbPhotoSigByKey.get(repKey) !== nextSig) {
+        lastSavedIdbPhotoSigByKey.set(repKey, nextSig);
+        saveVisitPhotosToIdb(repKey, {
+          storeFrontPhoto: report.storeFrontPhoto,
+          qscSheetPhoto: report.qscSheetPhoto,
+          qscSheetTop: report.qscSheetTop,
+          qscSheetBottom: report.qscSheetBottom,
+          evidencePhotos: report.evidencePhotos,
+          caPhotos: report.caPhotos,
+        });
+      }
+    }
   }
 
   // Always save ONLY the lightweight metadata stub to localStorage so schedules never hit QuotaExceededError
@@ -1079,6 +1111,7 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
         15_000
       );
       if (res.ok) {
+        calibrateServerClockFromHeader(res.headers.get('date'));
         const json = await res.json().catch(() => null);
         if (json && json.status === 'ERROR') {
           inspectD1ErrorPayload(500, String(json.message || ''), {
@@ -1299,8 +1332,8 @@ export function subscribeToCrossDeviceVisit(
     }
   };
 
-  // 3. Periodic interval (minimum 30s to protect D1 & mobile bandwidth)
-  const safePollMs = Math.max(30_000, pollIntervalMs);
+  // 3. Periodic interval (minimum 60s to protect D1 & mobile battery/radio)
+  const safePollMs = Math.max(60_000, pollIntervalMs);
   const intervalId = setInterval(checkCloudOnce, safePollMs);
 
   // 4. Trigger on tab focus and online

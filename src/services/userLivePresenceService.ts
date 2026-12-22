@@ -1,5 +1,6 @@
 import { User } from '../types';
 import { isSamePersonName } from '../data/masterStoresData';
+import { getLatestSilentGpsSnapshot } from './actualAttendanceService';
 import { GAS_VAULT_API_URL } from './cloudScheduleSyncService';
 
 // ============================================================================
@@ -349,6 +350,26 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
       return;
     }
 
+    // Battery Saver: Reuse fresh cached GPS snapshot (<90s) instead of waking GNSS hardware twice
+    const cachedSnap = getLatestSilentGpsSnapshot(90_000);
+    if (cachedSnap) {
+      const presence: UserLivePresence = {
+        userName: user.name,
+        userEmail: user.email,
+        lat: cachedSnap.lat,
+        lng: cachedSnap.lng,
+        accuracyMeters: cachedSnap.accuracyMeters,
+        lastSeenMs: Date.now(),
+        lastOpenedMs: sessionOpened,
+        lastLeftMs: undefined,
+        isWebActive: true,
+        isGpsActive: true,
+      };
+      saveLocalActivePresence(presence);
+      pushUserPresenceToCloud(presence);
+      return;
+    }
+
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         // GPS MENYALA & AKSES WEB AKTIF
@@ -398,8 +419,8 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
         saveLocalActivePresence(presenceWithoutGps);
         pushUserPresenceToCloud(presenceWithoutGps);
       },
-      // Battery Optimization: enableHighAccuracy false & maximumAge 45s memanfaatkan A-GPS/Wi-Fi & cache
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 45000 }
+      // Battery Optimization: enableHighAccuracy false & maximumAge 90s memanfaatkan A-GPS/Wi-Fi & cache
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 90_000 }
     );
   };
 
@@ -407,8 +428,8 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
   performCheck();
 
   if (heartbeatTimer) clearInterval(heartbeatTimer);
-  // Interval setiap 60 detik selama user aktif membuka web (hemat baterai)
-  heartbeatTimer = setInterval(performCheck, 60000);
+  // Interval setiap 120 detik (2 menit) selama tab aktif — tetap jauh di bawah batas 5 menit online, 2x lebih hemat baterai
+  heartbeatTimer = setInterval(performCheck, 120_000);
 
   // Pasang listener saat tab/window ditutup (hindari duplikat listener)
   if (activeUnloadHandler) {
