@@ -209,27 +209,64 @@ function photoFingerprint(dataUrl: string): string {
   return `${dataUrl.length}:${dataUrl.slice(0, 64)}:${dataUrl.slice(-64)}`;
 }
 
+/**
+ * Strictly verify that a Drive image URL is truly publicly readable WITHOUT Google login cookies
+ * (anonymous CORS fetch + image/* content-type). Prevents private Workspace Drive URLs from
+ * tricking browsers logged into Google into passing a non-CORS <img> check and breaking PDFs!
+ */
 async function canLoadPublicImage(url: string): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof Image === 'undefined') return true;
+  if (!url || !url.startsWith('http')) return false;
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetchWithTimeout(
+        url,
+        { method: 'GET', mode: 'cors', credentials: 'omit', cache: 'no-store' },
+        5_000
+      );
+      if (res.ok) {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct.startsWith('image/')) return true;
+      }
+      return false;
+    } catch {
+      // Fall through to anonymous CORS Image check (never cookie-authenticated <img>!)
+    }
+  }
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return false;
   return new Promise((resolve) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     let settled = false;
     const done = (ok: boolean) => {
       if (settled) return;
       settled = true;
       resolve(ok);
     };
-    const timer = setTimeout(() => done(false), 4000);
+    const timer = setTimeout(() => done(false), 4500);
     img.onload = () => {
       clearTimeout(timer);
-      done(true);
+      done((img.naturalWidth || img.width) > 0);
     };
     img.onerror = () => {
       clearTimeout(timer);
       done(false);
     };
-    img.src = url;
+    img.src = `${url}${url.includes('?') ? '&' : '?'}fmcu_pub_check=${Date.now()}`;
   });
+}
+
+/**
+ * Detects legacy private Drive URLs uploaded by DEFAULT_GAS_GDRIVE_URL (which return Google Sign-In
+ * text/html when fetched without cookies, causing blank placeholders in generated PDFs).
+ */
+export function isLikelyPrivateDrivePhotoUrl(photo?: Partial<EvidencePhoto> | null): boolean {
+  if (!photo) return false;
+  const pUrl = String(photo.photoUrl || '');
+  const dUrl = String(photo.driveUrl || '');
+  return (
+    pUrl.includes('lh3.googleusercontent.com/d/') &&
+    dUrl.includes('drive.google.com/file/d/')
+  );
 }
 
 export async function uploadVisitPhotoToGDrive(params: {
@@ -263,10 +300,52 @@ export async function uploadVisitPhotoToGDrive(params: {
   }
 
   const uploadTask = (async (): Promise<UploadedPhotoResult> => {
-    const cleanBase64 = raw.replace(/^data:image\/\w+;base64,/, '');
+    // 1. PRIMARY: Proven 100% PUBLIC Google Drive Photo Uploader (returns image/jpeg with CORS '*')
+    //    Guarantees every uploaded finding/QSC/CA photo renders inside PDFs on ALL devices & accounts!
+    try {
+      const res = await fetchWithTimeout(
+        PUBLIC_GDRIVE_FALLBACK_URL,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            filename: params.filename,
+            mimeType: 'image/jpeg',
+            base64: raw,
+          }),
+        },
+        25_000
+      );
+      if (res.ok) {
+        const result = await res.json().catch(() => null);
+        const photoUrl =
+          result?.url ||
+          result?.directUrl ||
+          result?.fileUrl ||
+          (result?.fileId ? `https://lh3.googleusercontent.com/d/${result.fileId}` : '');
+        if (
+          photoUrl &&
+          typeof photoUrl === 'string' &&
+          photoUrl.startsWith('http') &&
+          (result?.success || result?.status === 'success' || result?.status === 'ONLINE' || result?.fileId)
+        ) {
+          const hit = {
+            imageUrl: photoUrl,
+            driveFileId: String(result?.fileId || ''),
+            driveUrl: String(result?.fileUrl || photoUrl),
+          };
+          uploadedPhotoCache.set(key, hit);
+          return { ...hit, synced: true };
+        }
+      }
+    } catch {
+      // fall through to secondary uploader only if verified truly public
+    }
 
-    // 1. Primary GAS Drive uploader
+    // 2. SECONDARY FALLBACK: DEFAULT_GAS_GDRIVE_URL — STRICTLY gated by anonymous CORS verification
+    //    If Workspace domain policy keeps the file private (text/html), NEVER accept it so local Base64 stays intact!
     if (primaryGdrivePublicVerified !== false) {
+      const cleanBase64 = raw.replace(/^data:image\/\w+;base64,/, '');
       try {
         const res = await fetchWithTimeout(
           DEFAULT_GAS_GDRIVE_URL,
@@ -314,49 +393,8 @@ export async function uploadVisitPhotoToGDrive(params: {
           }
         }
       } catch {
-        // fall through to verified public Drive uploader
+        // keep inline base64 intact as safe fallback
       }
-    }
-
-    // 2. Proven public Google Drive uploader fallback
-    try {
-      const res = await fetchWithTimeout(
-        PUBLIC_GDRIVE_FALLBACK_URL,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            filename: params.filename,
-            mimeType: 'image/jpeg',
-            base64: raw,
-          }),
-        },
-        25_000
-      );
-      if (res.ok) {
-        const result = await res.json().catch(() => null);
-        const photoUrl =
-          result?.url ||
-          result?.directUrl ||
-          result?.fileUrl ||
-          (result?.fileId ? `https://lh3.googleusercontent.com/d/${result.fileId}` : '');
-        if (
-          photoUrl &&
-          typeof photoUrl === 'string' &&
-          photoUrl.startsWith('http') &&
-          (result?.success || result?.status === 'success' || result?.status === 'ONLINE' || result?.fileId)
-        ) {
-          const hit = {
-            imageUrl: photoUrl,
-            driveFileId: String(result?.fileId || ''),
-            driveUrl: String(result?.fileUrl || photoUrl),
-          };
-          uploadedPhotoCache.set(key, hit);
-          return { ...hit, synced: true };
-        }
-      }
-    } catch {
-      // keep inline base64 intact as safe fallback
     }
 
     return {

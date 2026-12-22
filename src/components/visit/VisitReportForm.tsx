@@ -108,6 +108,7 @@ import {
   findBestLocalVisitReport,
   buildLightVisitReportStub,
   computeVisitPhotosBinarySignature,
+  isLikelyPrivateDrivePhotoUrl,
 } from '../../services/crossDeviceVisitSyncService';
 
 interface VisitReportFormProps {
@@ -1544,16 +1545,28 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     let mounted = true;
 
     // Helper to safely merge remote photos without losing local base64/IDB URLs
+    // or overwriting valid local Base64 with legacy private (text/html) Drive links!
     const mergePhotosSafely = (
       remoteList?: EvidencePhoto[],
       localList: EvidencePhoto[] = []
     ): EvidencePhoto[] => {
       if (!Array.isArray(remoteList) || remoteList.length === 0) return localList;
       return remoteList.map((rp) => {
-        if (!rp.photoUrl || rp.photoUrl === '__IDB__') {
-          const localMatch = localList.find((lp) => lp.id === rp.id);
+        const localMatch = localList.find((lp) => lp.id === rp.id);
+        const localHasInlineData = Boolean(
+          localMatch?.photoUrl && localMatch.photoUrl.startsWith('data:image')
+        );
+        if (
+          !rp.photoUrl ||
+          rp.photoUrl === '__IDB__' ||
+          (isLikelyPrivateDrivePhotoUrl(rp) && localHasInlineData)
+        ) {
           if (localMatch?.photoUrl && localMatch.photoUrl !== '__IDB__') {
-            return { ...rp, photoUrl: localMatch.photoUrl };
+            return {
+              ...rp,
+              photoUrl: localMatch.photoUrl,
+              driveUrl: isLikelyPrivateDrivePhotoUrl(rp) ? undefined : rp.driveUrl,
+            };
           }
         }
         return rp;
@@ -1577,13 +1590,18 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         .map((dp) => {
           const idbMatch = idbMap.get(dp.id);
           if (!idbMatch) return dp;
+          const idbHasInline = Boolean(
+            idbMatch.photoUrl && idbMatch.photoUrl.startsWith('data:image')
+          );
+          const preferIdb = isLikelyPrivateDrivePhotoUrl(dp) && idbHasInline;
           return {
             ...idbMatch,
             ...dp,
             photoUrl:
-              dp.photoUrl && dp.photoUrl !== '__IDB__'
+              !preferIdb && dp.photoUrl && dp.photoUrl !== '__IDB__'
                 ? dp.photoUrl
                 : idbMatch.photoUrl || dp.photoUrl,
+            driveUrl: preferIdb ? undefined : dp.driveUrl,
             rawPhotoUrl:
               dp.rawPhotoUrl && dp.rawPhotoUrl !== '__IDB__'
                 ? dp.rawPhotoUrl

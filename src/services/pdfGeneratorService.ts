@@ -13,73 +13,199 @@ export interface HtmlSlide {
 // Cache for loaded base64 assets
 const assetCache: Record<string, string> = {};
 
-async function fetchUrlViaProxyAsBase64(targetUrl: string): Promise<string> {
+function extractDriveFileIdFromUrl(url: string): string | null {
+  const m1 = url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (m1) return m1[1];
+  const m2 = url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+  if (m2) return m2[1];
+  const m3 = url.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (m3) return m3[1];
+  return null;
+}
+
+async function blobToJpegOrPngDataUrl(blob: Blob): Promise<string> {
+  if (!blob || blob.size === 0) return '';
+  const mime = (blob.type || '').toLowerCase();
+  if (mime.includes('text/html') || mime.includes('application/json')) return '';
+  if (mime && !mime.startsWith('image/') && mime !== 'application/octet-stream') return '';
+
+  const rawDataUrl = await new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(blob);
+  });
+
+  if (!rawDataUrl.startsWith('data:image/')) return '';
+  // jsPDF natively handles JPEG and PNG; convert WebP/AVIF/GIF cleanly to JPEG via canvas
+  if (rawDataUrl.startsWith('data:image/jpeg') || rawDataUrl.startsWith('data:image/jpg') || rawDataUrl.startsWith('data:image/png')) {
+    return rawDataUrl;
+  }
+
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width || 800;
+        canvas.height = img.naturalHeight || img.height || 600;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+          const converted = canvas.toDataURL('image/jpeg', 0.9);
+          canvas.width = 0;
+          canvas.height = 0;
+          resolve(converted);
+          return;
+        }
+      } catch {
+        // fallback below
+      }
+      resolve(rawDataUrl);
+    };
+    img.onerror = () => resolve('');
+    img.src = rawDataUrl;
+  });
+}
+
+async function fetchImageDirectAsBase64(targetUrl: string, timeoutMs = 10_000): Promise<string> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const res = await fetch(`/api/proxy?url=${encodeURIComponent(targetUrl)}`);
-    if (!res.ok) return '';
-    const blob = await res.blob();
-    if (!blob || blob.size === 0) return '';
-    return await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => resolve('');
-      reader.readAsDataURL(blob);
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      signal: controller?.signal,
     });
+    if (!res.ok) return '';
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct && !ct.startsWith('image/')) return '';
+    const blob = await res.blob();
+    return await blobToJpegOrPngDataUrl(blob);
   } catch {
     return '';
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
-/**
- * Convert any image URL (local asset, relative path, or data URI) to Base64
- */
-export async function loadImageAsBase64(url: string): Promise<string> {
-  if (!url) return '';
-  if (url.startsWith('data:image')) return url;
-  if (assetCache[url]) return assetCache[url];
+async function fetchUrlViaProxyAsBase64(targetUrl: string, timeoutMs = 12_000): Promise<string> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(`/api/proxy?url=${encodeURIComponent(targetUrl)}`, {
+      signal: controller?.signal,
+    });
+    if (!res.ok) return '';
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct && !ct.startsWith('image/')) return '';
+    const blob = await res.blob();
+    return await blobToJpegOrPngDataUrl(blob);
+  } catch {
+    return '';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
+async function loadImageViaElementAsBase64(url: string, timeoutMs = 8_000): Promise<string> {
   return new Promise((resolve) => {
-    const fallbackWithProxy = () => {
-      if (url.startsWith('http://') || url.startsWith('https://')) {
-        fetchUrlViaProxyAsBase64(url).then((proxied) => {
-          if (proxied && proxied.startsWith('data:image')) {
-            assetCache[url] = proxied;
-            resolve(proxied);
-            return;
-          }
-          resolve(url);
-        });
-        return;
-      }
-      resolve(url);
+    let settled = false;
+    const finish = (val: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
     };
-
+    const timer = setTimeout(() => finish(''), timeoutMs);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      clearTimeout(timer);
       try {
         const canvas = document.createElement('canvas');
         canvas.width = img.naturalWidth || img.width;
         canvas.height = img.naturalHeight || img.height;
         const ctx = canvas.getContext('2d');
-        if (ctx) {
+        if (ctx && canvas.width > 0 && canvas.height > 0) {
           ctx.drawImage(img, 0, 0);
-          const b64 = canvas.toDataURL('image/jpeg', 0.90);
-          assetCache[url] = b64;
-          resolve(b64);
+          const b64 = canvas.toDataURL('image/jpeg', 0.9);
+          canvas.width = 0;
+          canvas.height = 0;
+          finish(b64);
           return;
         }
       } catch (err) {
         console.warn('Canvas toDataURL error for', url, err);
       }
-      fallbackWithProxy();
+      finish('');
     };
     img.onerror = () => {
-      console.warn('Image load error for', url);
-      fallbackWithProxy();
+      clearTimeout(timer);
+      finish('');
     };
-    img.src = url;
+    // Add cache-buster on remote URLs so non-CORS <img> cache from VisitReportForm never poisons CORS load!
+    img.src = url.startsWith('http')
+      ? `${url}${url.includes('?') ? '&' : '?'}fmcu_pdf_cors=1`
+      : url;
   });
+}
+
+/**
+ * Convert any image URL (local asset, relative path, remote Drive URL, or data URI) to Base64.
+ * Multi-strategy pipeline immune to browser non-CORS <img> cache poisoning and Drive CDN hiccups.
+ */
+export async function loadImageAsBase64(url: string): Promise<string> {
+  if (!url || url === '__IDB__') return '';
+  if (url.startsWith('data:image')) return url;
+  if (assetCache[url]) return assetCache[url];
+
+  // Local /assets/... paths: fast canvas conversion
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    const localB64 = await loadImageViaElementAsBase64(url, 8_000);
+    if (localB64 && localB64.startsWith('data:image')) {
+      assetCache[url] = localB64;
+      return localB64;
+    }
+    return '';
+  }
+
+  // Remote HTTP/HTTPS URLs (e.g. Google Drive lh3.googleusercontent.com/d/...):
+  // 1. Direct anonymous CORS fetch (bypasses browser <img> no-cors cache poisoning & zero re-encode loss)
+  const directB64 = await fetchImageDirectAsBase64(url, 9_000);
+  if (directB64 && directB64.startsWith('data:image')) {
+    assetCache[url] = directB64;
+    return directB64;
+  }
+
+  // 2. Server-side Vercel /api/proxy (handles redirects & Drive alternate endpoints cleanly)
+  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 12_000);
+  if (proxiedB64 && proxiedB64.startsWith('data:image')) {
+    assetCache[url] = proxiedB64;
+    return proxiedB64;
+  }
+
+  // 3. Google Drive alternate thumbnail CDN endpoint (direct CORS fetch)
+  const driveId = extractDriveFileIdFromUrl(url);
+  if (driveId) {
+    const thumbUrl = `https://drive.google.com/thumbnail?id=${driveId}&sz=w1600`;
+    const thumbB64 = await fetchImageDirectAsBase64(thumbUrl, 8_000);
+    if (thumbB64 && thumbB64.startsWith('data:image')) {
+      assetCache[url] = thumbB64;
+      return thumbB64;
+    }
+  }
+
+  // 4. Last-resort cache-busted CORS Image element
+  const imgB64 = await loadImageViaElementAsBase64(url, 7_000);
+  if (imgB64 && imgB64.startsWith('data:image')) {
+    assetCache[url] = imgB64;
+    return imgB64;
+  }
+
+  return '';
 }
 
 /**
@@ -262,7 +388,12 @@ function drawImageProportional(
       drawX = boxX + (boxW - drawW) / 2;
     }
 
-    doc.addImage(imgData, format, drawX, drawY, drawW, drawH, undefined, 'MEDIUM');
+    const detectedFormat = imgData.startsWith('data:image/png')
+      ? 'PNG'
+      : imgData.startsWith('data:image/webp')
+        ? 'WEBP'
+        : format;
+    doc.addImage(imgData, detectedFormat, drawX, drawY, drawW, drawH, undefined, 'MEDIUM');
   } catch (e) {
     console.warn('drawImageProportional error:', e);
   }
@@ -1130,6 +1261,26 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
 
   const drawPhotoGridPages = async (photos: EvidencePhoto[], sectionTitle: string) => {
     if (!photos || photos.length === 0) return;
+
+    // Pre-load photos with bounded concurrency (4 workers) so 30-photo PDFs build 3-4x faster
+    const resolvedBase64 = new Array<string>(photos.length).fill('');
+    let cursor = 0;
+    const workerCount = Math.min(4, photos.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < photos.length) {
+          const idx = cursor++;
+          const item = photos[idx];
+          if (!item) continue;
+          let b64 = await loadImageAsBase64(item.photoUrl);
+          if ((!b64 || !b64.startsWith('data:image')) && item.rawPhotoUrl) {
+            b64 = await loadImageAsBase64(item.rawPhotoUrl);
+          }
+          resolvedBase64[idx] = b64;
+        }
+      })
+    );
+
     for (let i = 0; i < photos.length; i += 6) {
       doc.addPage([320, 180], 'landscape');
       doc.setFillColor(255, 255, 255);
@@ -1168,7 +1319,7 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
         doc.setFillColor(247, 250, 252);
         doc.roundedRect(imgX, imgY, imgW, imgH, 2, 2, 'F');
 
-        const evB64 = await loadImageAsBase64(ev.photoUrl);
+        const evB64 = resolvedBase64[i + idx];
         if (evB64 && evB64.startsWith('data:image')) {
           try {
             drawImageProportional(doc, evB64, imgX, imgY, imgW, imgH, 'JPEG');

@@ -234,7 +234,13 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
       data.observations?.length || 0,
       (data.observations || []).map((o) => `${o.type || 'QSC'}:${(o.auditFinding || '').length}`).join(','),
       data.evidencePhotos?.length || 0,
+      (data.evidencePhotos || [])
+        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
+        .join(','),
       data.caPhotos?.length || 0,
+      (data.caPhotos || [])
+        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
+        .join(','),
       data.qscSheetPhoto ? 1 : 0,
       data.qscSheetTop ? 1 : 0,
       data.qscSheetBottom ? 1 : 0,
