@@ -260,10 +260,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   }, [refreshCloudReports]);
 
   // 3. Realtime User Live GPS Presence (45s poll when active + BroadcastChannel)
-  const refreshLivePresences = useCallback(async () => {
+  const refreshLivePresences = useCallback(async (force = false) => {
     setIsRefreshingLive(true);
     try {
-      const list = await fetchLiveUserPresencesFromCloud();
+      const list = await fetchLiveUserPresencesFromCloud(force);
       if (Array.isArray(list)) setLivePresences(list);
     } catch {
       // keep existing
@@ -697,7 +697,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               todayClassifiedAgendas={todayClassifiedAgendas}
               todayYmd={todayYmd}
               isRefreshing={isRefreshingLive}
-              onRefresh={refreshLivePresences}
+              onRefresh={() => refreshLivePresences(true)}
               onOpenLiveMaps={onOpenLiveMaps}
               onPreviewReport={handlePreviewVisitReport}
               onAddUser={onAddUser}

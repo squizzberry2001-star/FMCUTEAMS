@@ -19,6 +19,7 @@ import {
 import { ScheduleAgenda, ScheduleCategory, User, VisitReportData } from '../../types';
 import { StoreWithOwnership, isSamePersonName } from '../../data/masterStoresData';
 import {
+  PRESENCE_TTL_MS,
   UserLivePresence,
   getUserPresenceDetailedStatus,
 } from '../../services/userLivePresenceService';
@@ -97,8 +98,12 @@ export const ExecutiveTeamView: React.FC<ExecutiveTeamViewProps> = ({
 
     fieldUsers.forEach((u) => {
       const uNameNorm = u.name.toLowerCase().trim();
-      const p = presenceMap.get(uNameNorm);
-      const isOnline = Boolean(p && p.isWebActive && p.isGpsActive && now - p.lastSeenMs < 3 * 60 * 1000);
+      const p =
+        presenceMap.get(uNameNorm) ||
+        livePresences.find((item) => isSamePersonName(item.userName, u.name));
+      const isOnline = Boolean(
+        p && p.isWebActive && p.isGpsActive && now - p.lastSeenMs < PRESENCE_TTL_MS
+      );
 
       const monthVisits = agendas.filter(
         (a) =>

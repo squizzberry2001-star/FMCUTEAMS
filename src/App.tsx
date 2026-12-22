@@ -774,17 +774,20 @@ export const App: React.FC = () => {
     }
   }, [user]);
 
-  // Realtime Live Presence & GPS Heartbeat (Hanya aktif saat user sedang membuka web)
+  // Realtime Live Presence & GPS Heartbeat (Stabilized by user identity so background syncs never emit false 'Keluar')
+  const activePresenceIdentity = user ? `${user.id || ''}|${user.name}|${user.email || ''}` : '';
   useEffect(() => {
-    if (user) {
+    if (showSplash) return;
+    if (user && activePresenceIdentity) {
       startLivePresenceHeartbeat(user);
     } else {
-      stopLivePresenceHeartbeat();
+      stopLivePresenceHeartbeat(false);
     }
     return () => {
-      stopLivePresenceHeartbeat();
+      stopLivePresenceHeartbeat(false);
     };
-  }, [user]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePresenceIdentity, showSplash]);
 
   // Handlers for User & Profile Management
   const handleLogin = (loggedInUser: User) => {
@@ -802,6 +805,7 @@ export const App: React.FC = () => {
   };
 
   const handleLogout = () => {
+    stopLivePresenceHeartbeat(true);
     setUser(null);
     setSelectedAgenda(null);
     setAdminPreviewMode(false);

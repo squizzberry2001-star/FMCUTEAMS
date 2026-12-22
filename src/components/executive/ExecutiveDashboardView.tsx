@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { ScheduleAgenda, ScheduleCategory, User, VisitReportData } from '../../types';
 import { StoreWithOwnership, isSamePersonName } from '../../data/masterStoresData';
-import { UserLivePresence, formatTimeWibStr } from '../../services/userLivePresenceService';
+import { PRESENCE_TTL_MS, UserLivePresence, formatTimeWibStr } from '../../services/userLivePresenceService';
 import { resolveVisitedStoreReportData } from '../HistoryView';
 import { getLocalDateYmd } from '../../utils/mapGeoUtils';
 import { getMondayOfWeek, getFullWeekDays } from '../../services/scheduleExcelService';
@@ -104,7 +104,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
   const now = Date.now();
   const activeRadarUsers = useMemo(() => {
     return livePresences.filter(
-      (p) => p.isWebActive && p.isGpsActive && now - p.lastSeenMs < 3 * 60 * 1000
+      (p) => p.isWebActive && p.isGpsActive && now - p.lastSeenMs < PRESENCE_TTL_MS
     );
   }, [livePresences, now]);
 

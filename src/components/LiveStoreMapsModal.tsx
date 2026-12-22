@@ -97,7 +97,7 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
   agendas,
   selectedDate,
 }) => {
-  const isAdmin = Boolean(currentUser?.isAdmin);
+  const isAdmin = Boolean(currentUser?.isAdmin || currentUser?.isExecutiveViewer);
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<any>(null);
   const tileLayerRef = useRef<any>(null);
@@ -131,8 +131,8 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
-    // 1. Initial fetch from cloud
-    fetchLiveUserPresencesFromCloud().then((res) => {
+    // 1. Initial fetch from cloud (force fresh on modal open)
+    fetchLiveUserPresencesFromCloud(true).then((res) => {
       if (Array.isArray(res)) setLivePresences(res);
     });
 
@@ -141,13 +141,13 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
       setLivePresences(updated);
     });
 
-    // 3. Periodic cloud polling every 45s (only when tab visible)
+    // 3. Periodic cloud polling every 30s (1 single Firestore read per poll, only when tab visible)
     const pollInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       fetchLiveUserPresencesFromCloud().then((res) => {
         if (Array.isArray(res)) setLivePresences(res);
       });
-    }, 45_000);
+    }, 30_000);
 
     return () => {
       unsubscribe();
@@ -834,6 +834,14 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
                 <span className="text-[11px] font-extrabold text-slate-900 whitespace-nowrap">
                   {displayedStorePoints.length} Toko Terjadwal
                 </span>
+                {isAdmin && (
+                  <>
+                    <span className="text-slate-300">•</span>
+                    <span className="text-[11px] font-extrabold text-emerald-700 whitespace-nowrap">
+                      {adminUserPinpoints.length} Online GPS
+                    </span>
+                  </>
+                )}
                 {routesByPic.length > 0 ? (
                   <>
                     <span className="text-slate-300 hidden sm:inline">•</span>

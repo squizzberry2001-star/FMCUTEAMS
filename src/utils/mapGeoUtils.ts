@@ -1,7 +1,11 @@
 import { MasterStore, getMasterStores, findMasterStoreByCodeOrName, isSamePersonName } from '../data/masterStoresData';
 import { ScheduleAgenda, User } from '../types';
 import { matchStoreFromLocationPart } from '../services/scheduleExcelService';
-import { UserLivePresence, getLocalActivePresences } from '../services/userLivePresenceService';
+import {
+  PRESENCE_TTL_MS,
+  UserLivePresence,
+  getLocalActivePresences,
+} from '../services/userLivePresenceService';
 
 // Singleton promise to load Leaflet 1.9.4 from CDN without bloating bundle
 let leafletLoadPromise: Promise<any> | null = null;
@@ -444,9 +448,10 @@ export function buildAdminUserPinpoints(
   activePresences: UserLivePresence[] = getLocalActivePresences()
 ): UserPinpoint[] {
   const result: UserPinpoint[] = [];
-  const nonAdminUsers = users.filter((u) => !u.isAdmin);
+  const nonAdminUsers = users.filter((u) => !u.isAdmin && !u.isExecutiveViewer);
+  const adminOrExecUsers = users.filter((u) => u.isAdmin || u.isExecutiveViewer);
   const now = Date.now();
-  const MAX_ONLINE_WINDOW_MS = 3 * 60 * 1000; // Maksimal 3 menit toleransi heartbeat akses web
+  const MAX_ONLINE_WINDOW_MS = PRESENCE_TTL_MS;
 
   // 1. Cek koordinat GPS perangkat sesi aktif saat ini
   let localGpsStr: string | null = null;
@@ -466,20 +471,28 @@ export function buildAdminUserPinpoints(
     // ignore
   }
 
-  // 2. Map presensi live user yang masih segar (< 3 menit & GPS aktif)
-  const presenceMap = new Map<string, UserLivePresence>();
-  activePresences.forEach((p) => {
-    if (
+  // 2. Daftar presensi live user yang masih segar (< PRESENCE_TTL_MS & GPS aktif)
+  const freshActivePresences = activePresences.filter(
+    (p) =>
+      p &&
       p.isWebActive === true &&
       p.isGpsActive === true &&
       now - p.lastSeenMs < MAX_ONLINE_WINDOW_MS &&
       (p.lat !== 0 || p.lng !== 0)
-    ) {
-      presenceMap.set(p.userName.toLowerCase().trim(), p);
+  );
+
+  // Gabungkan staff terdaftar + personel aktif baru dari cloud presence yang belum masuk master users lokal
+  const candidateUsers: { name: string; role?: string }[] = [...nonAdminUsers];
+  freshActivePresences.forEach((p) => {
+    const isAdminOrExec = adminOrExecUsers.some((au) => isSamePersonName(au.name, p.userName));
+    if (isAdminOrExec) return;
+    const alreadyListed = candidateUsers.some((cu) => isSamePersonName(cu.name, p.userName));
+    if (!alreadyListed) {
+      candidateUsers.push({ name: p.userName, role: 'FMCU Field Specialist' });
     }
   });
 
-  nonAdminUsers.forEach((u) => {
+  candidateUsers.forEach((u) => {
     let realCoords: { lat: number; lng: number } | null = null;
     let gpsAccuracy: number | undefined = 15;
     let capturedAt: string | undefined;
@@ -503,7 +516,7 @@ export function buildAdminUserPinpoints(
 
     // B. Pengguna Lain yang Sedang Membuka Web di Perangkat Lain (Live Heartbeat Cloud / Local)
     if (!realCoords) {
-      const activeP = presenceMap.get(u.name.toLowerCase().trim());
+      const activeP = freshActivePresences.find((p) => isSamePersonName(p.userName, u.name));
       if (activeP) {
         realCoords = { lat: activeP.lat, lng: activeP.lng };
         gpsAccuracy = activeP.accuracyMeters || 15;

@@ -1,14 +1,20 @@
 import { User } from '../types';
 import { isSamePersonName } from '../data/masterStoresData';
-import { getLatestSilentGpsSnapshot } from './actualAttendanceService';
-import { GAS_VAULT_API_URL } from './cloudScheduleSyncService';
+import {
+  calibrateServerClockFromHeader,
+  computeDistanceMeters,
+  getLatestSilentGpsSnapshot,
+  getTrustedNow,
+  subscribeSilentGpsUpdates,
+} from './actualAttendanceService';
 
 // ============================================================================
 // REALTIME USER WEB ACCESS & LIVE GPS PRESENCE SERVICE
-// ATURAN MUTLAK:
-// Pinpoint user HANYA muncul di peta jika user sedang aktif mengakses web
-// DAN GPS perangkat dalam keadaan menyala (active live coordinates).
-// Jika user menutup web atau GPS mati, pinpoint tidak akan ditampilkan sama sekali.
+// Storage Engine : Firebase Firestore REST API (Single-Doc Atomic Map Field-Mask)
+// - Atomic per-user PATCH (updateMask.fieldPaths=users.<key>) -> ZERO overwrite race!
+// - 1 SINGLE HTTP GET reads ALL users (~100ms, 1 Firestore read per poll -> quota-safe!)
+// - Eliminates broken GAS Vault db_save_item fallthrough (which never saved since Dec 6!)
+// - Server-calibrated timestamps prevent phone clock drift from hiding online users
 // ============================================================================
 
 export interface UserLivePresence {
@@ -17,7 +23,7 @@ export interface UserLivePresence {
   lat: number;
   lng: number;
   accuracyMeters?: number;
-  lastSeenMs: number; // Timestamp Date.now() heartbeat
+  lastSeenMs: number; // Server-calibrated timestamp heartbeat
   lastOpenedMs?: number; // Timestamp saat pertama kali membuka web / login sesi ini
   lastLeftMs?: number; // Timestamp saat keluar aplikasi / menutup web / logout
   isWebActive: boolean; // True jika halaman web sedang terbuka
@@ -25,7 +31,14 @@ export interface UserLivePresence {
 }
 
 const LOCAL_PRESENCE_KEY = 'fmcu_active_user_presences_v3';
-export const PRESENCE_TTL_MS = 3 * 60 * 1000; // 3 menit toleransi heartbeat
+const FIRESTORE_PRESENCE_DOC_URL =
+  'https://firestore.googleapis.com/v1/projects/nso-system/databases/(default)/documents/live_presence/users_v1';
+
+// 5 menit toleransi agar user tidak hilang saat sempat pindah ke Kamera / WhatsApp di toko
+export const PRESENCE_TTL_MS = 5 * 60 * 1000;
+const HEARTBEAT_INTERVAL_MS = 60_000; // 60 detik (+ jitter 0-8s) selama tab aktif
+const INDOOR_GPS_GRACE_MS = 10 * 60 * 1000; // Tahan koordinat valid terakhir hingga 10 mnt jika GPS timeout di dalam mall
+const FETCH_DEDUPE_MS = 4_000; // Coalesce simultaneous polls from AdminPortal + LiveStoreMapsModal
 
 // Multi-tab BroadcastChannel for 0ms same-device sync
 let presenceBroadcastChannel: BroadcastChannel | null = null;
@@ -66,6 +79,107 @@ if (presenceBroadcastChannel) {
   };
 }
 
+function getRealNowMs(): number {
+  return getTrustedNow().now.getTime();
+}
+
+function toPresenceFieldKey(userName: string): string {
+  const slug = String(userName || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-z0-9]/g, '');
+  return `u_${slug || 'unknown'}`;
+}
+
+function toFirestorePresenceMapValue(p: UserLivePresence): Record<string, any> {
+  const fields: Record<string, any> = {
+    userName: { stringValue: String(p.userName || '') },
+    lat: { doubleValue: Number.isFinite(p.lat) ? p.lat : 0 },
+    lng: { doubleValue: Number.isFinite(p.lng) ? p.lng : 0 },
+    accuracyMeters: { integerValue: String(Math.round(p.accuracyMeters || 15)) },
+    lastSeenMs: { integerValue: String(Math.round(p.lastSeenMs || getRealNowMs())) },
+    isWebActive: { booleanValue: Boolean(p.isWebActive) },
+    isGpsActive: { booleanValue: Boolean(p.isGpsActive) },
+    updatedAt: { stringValue: new Date(p.lastSeenMs || getRealNowMs()).toISOString() },
+  };
+  if (p.userEmail) {
+    fields.userEmail = { stringValue: String(p.userEmail) };
+  }
+  if (p.lastOpenedMs && p.lastOpenedMs > 0) {
+    fields.lastOpenedMs = { integerValue: String(Math.round(p.lastOpenedMs)) };
+  }
+  if (p.lastLeftMs && p.lastLeftMs > 0) {
+    fields.lastLeftMs = { integerValue: String(Math.round(p.lastLeftMs)) };
+  }
+  return { mapValue: { fields } };
+}
+
+function readFsStr(fields: any, key: string): string {
+  const v = fields?.[key];
+  if (!v) return '';
+  if (typeof v.stringValue === 'string') return v.stringValue;
+  return '';
+}
+
+function readFsNum(fields: any, key: string): number {
+  const v = fields?.[key];
+  if (!v) return 0;
+  if (typeof v.doubleValue === 'number') return v.doubleValue;
+  if (v.integerValue !== undefined) return Number(v.integerValue) || 0;
+  return 0;
+}
+
+function readFsBool(fields: any, key: string): boolean {
+  const v = fields?.[key];
+  return Boolean(v && v.booleanValue === true);
+}
+
+async function patchFirestoreUserPresence(
+  presence: UserLivePresence,
+  options: { keepalive?: boolean } = {}
+): Promise<boolean> {
+  const fieldKey = toPresenceFieldKey(presence.userName);
+  const url = `${FIRESTORE_PRESENCE_DOC_URL}?updateMask.fieldPaths=${encodeURIComponent(`users.${fieldKey}`)}`;
+  const body = JSON.stringify({
+    fields: {
+      users: {
+        mapValue: {
+          fields: {
+            [fieldKey]: toFirestorePresenceMapValue(presence),
+          },
+        },
+      },
+    },
+  });
+
+  const maxAttempts = options.keepalive ? 1 : 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: Boolean(options.keepalive),
+      });
+      calibrateServerClockFromHeader(res.headers.get('date'));
+      if (res.ok) return true;
+      // Retry once on transient contention/rate-limit/5xx
+      if (attempt < maxAttempts && (res.status === 409 || res.status === 429 || res.status >= 500)) {
+        await new Promise((r) => setTimeout(r, 350 + Math.random() * 650));
+        continue;
+      }
+      return false;
+    } catch {
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 400 + Math.random() * 500));
+        continue;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
  * Baca seluruh riwayat presensi user (aktif maupun yang sudah keluar) dari localStorage
  */
@@ -82,19 +196,18 @@ export function getAllLocalPresences(): UserLivePresence[] {
 }
 
 /**
- * Baca daftar presensi aktif dari localStorage yang masih valid (< 3 menit & GPS aktif)
+ * Baca daftar presensi aktif dari localStorage yang masih valid (< 5 menit & GPS aktif)
  */
 export function getLocalActivePresences(): UserLivePresence[] {
   const list = getAllLocalPresences();
-  const now = Date.now();
+  const now = getRealNowMs();
   return list.filter(
     (p) =>
       p &&
       p.isWebActive === true &&
       p.isGpsActive === true &&
       now - p.lastSeenMs < PRESENCE_TTL_MS &&
-      p.lat !== 0 &&
-      p.lng !== 0
+      (p.lat !== 0 || p.lng !== 0)
   );
 }
 
@@ -128,38 +241,12 @@ export function saveLocalActivePresence(presence: UserLivePresence): void {
   }
 }
 
-async function postCloudPresence(payload: Record<string, any>): Promise<any> {
-  try {
-    const sep = GAS_VAULT_API_URL.includes('?') ? '&' : '?';
-    const res = await fetch(`${GAS_VAULT_API_URL}${sep}t=${Date.now()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) return await res.json();
-  } catch {
-    // ignore network errors
-  }
-  return null;
-}
-
 /**
- * Kirim heartbeat live GPS ke cloud edge
+ * Kirim heartbeat live GPS secara atomik ke Firestore cloud
  */
 export async function pushUserPresenceToCloud(presence: UserLivePresence): Promise<void> {
   saveLocalActivePresence(presence);
-
-  const payloadItem = {
-    ...presence,
-    id: `presence-${presence.userName.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
-    updatedAt: new Date().toISOString(),
-  };
-
-  await postCloudPresence({
-    action: 'db_save_item',
-    collection: 'user_live_presence',
-    item: payloadItem,
-  });
+  await patchFirestoreUserPresence(presence);
 }
 
 /**
@@ -169,7 +256,7 @@ export async function pushUserPresenceToCloud(presence: UserLivePresence): Promi
 export async function clearUserPresence(userName: string): Promise<void> {
   if (typeof window === 'undefined' || !userName) return;
   try {
-    const now = Date.now();
+    const now = getRealNowMs();
     const existing = getAllLocalPresences();
     const prev = existing.find((p) => isSamePersonName(p.userName, userName));
 
@@ -195,114 +282,176 @@ export async function clearUserPresence(userName: string): Promise<void> {
     }
     notifySubscribers(updated);
 
-    const inactivePayload = {
-      ...inactivePresence,
-      id: `presence-${userName.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
-      updatedAt: new Date().toISOString(),
-    };
-
-    // Gunakan sendBeacon jika sedang unload agar request selesai tanpa terpotong
-    if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
-      const blob = new Blob(
-        [
-          JSON.stringify({
-            action: 'db_save_item',
-            collection: 'user_live_presence',
-            item: inactivePayload,
-          }),
-        ],
-        { type: 'text/plain;charset=utf-8' }
-      );
-      navigator.sendBeacon(GAS_VAULT_API_URL, blob);
-    } else {
-      postCloudPresence({
-        action: 'db_save_item',
-        collection: 'user_live_presence',
-        item: inactivePayload,
-      });
-    }
+    // Gunakan fetch keepalive agar PATCH selesai meski tab sedang unload
+    await patchFirestoreUserPresence(inactivePresence, { keepalive: true });
   } catch {
     // ignore
   }
 }
 
+let inFlightPresenceFetch: Promise<UserLivePresence[]> | null = null;
+let lastCloudPresenceFetchMs = 0;
+let lastCloudPresenceResult: UserLivePresence[] | null = null;
+
 /**
- * Ambil seluruh presensi user dari cloud (aktif maupun offline) dengan metadata waktu buka & keluar
+ * Ambil seluruh presensi user dari cloud (aktif maupun offline) dalam 1 HTTP GET (1 Firestore read)
  */
-export async function fetchLiveUserPresencesFromCloud(): Promise<UserLivePresence[]> {
-  const localList = getAllLocalPresences();
+export async function fetchLiveUserPresencesFromCloud(force = false): Promise<UserLivePresence[]> {
+  const nowLocal = Date.now();
+  if (!force && lastCloudPresenceResult && nowLocal - lastCloudPresenceFetchMs < FETCH_DEDUPE_MS) {
+    return lastCloudPresenceResult;
+  }
+  if (inFlightPresenceFetch) return inFlightPresenceFetch;
+
+  inFlightPresenceFetch = (async () => {
+    const localList = getAllLocalPresences();
+
+    try {
+      const res = await fetch(`${FIRESTORE_PRESENCE_DOC_URL}?t=${Date.now()}`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      calibrateServerClockFromHeader(res.headers.get('date'));
+
+      if (res.status === 404) {
+        // Dokumen belum pernah dibuat -> belum ada heartbeat baru
+        lastCloudPresenceFetchMs = Date.now();
+        lastCloudPresenceResult = localList;
+        return localList;
+      }
+
+      if (res.ok) {
+        const doc = await res.json().catch(() => null);
+        const usersFields = doc?.fields?.users?.mapValue?.fields || {};
+        const now = getRealNowMs();
+        const cloudList: UserLivePresence[] = [];
+
+        Object.values(usersFields).forEach((entry: any) => {
+          const f = entry?.mapValue?.fields;
+          if (!f) return;
+          const userName = readFsStr(f, 'userName').trim();
+          if (!userName) return;
+
+          const lastSeen = readFsNum(f, 'lastSeenMs');
+          const lastOpened = readFsNum(f, 'lastOpenedMs') || undefined;
+          const lastLeft = readFsNum(f, 'lastLeftMs') || undefined;
+          const isWeb = readFsBool(f, 'isWebActive');
+          const isGps = readFsBool(f, 'isGpsActive');
+          const lat = readFsNum(f, 'lat');
+          const lng = readFsNum(f, 'lng');
+          const accuracyMeters = readFsNum(f, 'accuracyMeters') || 15;
+
+          const isStale = lastSeen <= 0 || now - lastSeen > PRESENCE_TTL_MS;
+          const effectiveWeb = isWeb && !isStale;
+          const effectiveGps = isGps && !isStale && (lat !== 0 || lng !== 0);
+          const effectiveLeft = lastLeft || (isStale && lastSeen > 0 ? lastSeen : undefined);
+
+          cloudList.push({
+            userName,
+            userEmail: readFsStr(f, 'userEmail') || undefined,
+            lat,
+            lng,
+            accuracyMeters,
+            lastSeenMs: lastSeen,
+            lastOpenedMs: lastOpened,
+            lastLeftMs: effectiveLeft,
+            isWebActive: effectiveWeb,
+            isGpsActive: effectiveGps,
+          });
+        });
+
+        // Gabungkan data cloud dengan data lokal menggunakan normalized key
+        const mergedMap = new Map<string, UserLivePresence>();
+        cloudList.forEach((p) => mergedMap.set(toPresenceFieldKey(p.userName), p));
+        localList.forEach((p) => {
+          if (!p?.userName) return;
+          const key = toPresenceFieldKey(p.userName);
+          const existing = mergedMap.get(key);
+          const isLocalStale = !p.lastSeenMs || now - p.lastSeenMs > PRESENCE_TTL_MS;
+          const normalizedLocal: UserLivePresence = {
+            ...p,
+            isWebActive: Boolean(p.isWebActive) && !isLocalStale,
+            isGpsActive: Boolean(p.isGpsActive) && !isLocalStale && (p.lat !== 0 || p.lng !== 0),
+          };
+          if (!existing || (p.lastSeenMs || 0) > (existing.lastSeenMs || 0)) {
+            mergedMap.set(key, {
+              ...existing,
+              ...normalizedLocal,
+              lastOpenedMs: normalizedLocal.lastOpenedMs || existing?.lastOpenedMs,
+              lastLeftMs: normalizedLocal.lastLeftMs ?? existing?.lastLeftMs,
+            });
+          }
+        });
+
+        const result = Array.from(mergedMap.values());
+        try {
+          localStorage.setItem(LOCAL_PRESENCE_KEY, JSON.stringify(result));
+        } catch {
+          // ignore
+        }
+        lastCloudPresenceFetchMs = Date.now();
+        lastCloudPresenceResult = result;
+        notifySubscribers(result);
+        return result;
+      }
+    } catch {
+      // ignore network error, fallback ke local
+    }
+
+    return localList;
+  })();
 
   try {
-    const resp = await postCloudPresence({
-      action: 'db_get_collection',
-      collection: 'user_live_presence',
-    });
-
-    if (resp && resp.status === 'SUCCESS' && Array.isArray(resp.data)) {
-      const now = Date.now();
-      const cloudList: UserLivePresence[] = [];
-
-      resp.data.forEach((item: any) => {
-        if (!item || !item.userName) return;
-        const lastSeen = Number(item.lastSeenMs || 0);
-        const lastOpened = item.lastOpenedMs ? Number(item.lastOpenedMs) : undefined;
-        const lastLeft = item.lastLeftMs ? Number(item.lastLeftMs) : undefined;
-        const isWeb = Boolean(item.isWebActive);
-        const isGps = Boolean(item.isGpsActive);
-        const lat = Number(item.lat || 0);
-        const lng = Number(item.lng || 0);
-
-        // Jika heartbeat sudah lebih dari TTL (3 menit), tandai web nonaktif otomatis
-        const isStale = now - lastSeen > PRESENCE_TTL_MS;
-        const effectiveWeb = isWeb && !isStale;
-        const effectiveGps = isGps && !isStale;
-        const effectiveLeft = lastLeft || (isStale ? lastSeen : undefined);
-
-        cloudList.push({
-          userName: String(item.userName),
-          userEmail: item.userEmail ? String(item.userEmail) : undefined,
-          lat,
-          lng,
-          accuracyMeters: item.accuracyMeters ? Number(item.accuracyMeters) : 15,
-          lastSeenMs: lastSeen,
-          lastOpenedMs: lastOpened,
-          lastLeftMs: effectiveLeft,
-          isWebActive: effectiveWeb,
-          isGpsActive: effectiveGps,
-        });
-      });
-
-      // Gabungkan data cloud dengan data lokal
-      const mergedMap = new Map<string, UserLivePresence>();
-      cloudList.forEach((p) => mergedMap.set(p.userName.toLowerCase(), p));
-      localList.forEach((p) => {
-        const existing = mergedMap.get(p.userName.toLowerCase());
-        if (!existing || p.lastSeenMs > existing.lastSeenMs) {
-          mergedMap.set(p.userName.toLowerCase(), {
-            ...existing,
-            ...p,
-            lastOpenedMs: p.lastOpenedMs || existing?.lastOpenedMs,
-            lastLeftMs: p.lastLeftMs || existing?.lastLeftMs,
-          });
-        }
-      });
-
-      const result = Array.from(mergedMap.values());
-      localStorage.setItem(LOCAL_PRESENCE_KEY, JSON.stringify(result));
-      notifySubscribers(result);
-      return result;
-    }
-  } catch {
-    // ignore cloud fetch error, fallback ke local
+    return await inFlightPresenceFetch;
+  } finally {
+    inFlightPresenceFetch = null;
   }
-
-  return localList;
 }
 
 // Background Heartbeat Interval Tracker
-let heartbeatTimer: any = null;
+let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 let currentTrackingUser: User | null = null;
-let activeUnloadHandler: (() => void) | null = null;
+let activeBeforeUnloadHandler: (() => void) | null = null;
+let activePageHideHandler: ((evt: PageTransitionEvent) => void) | null = null;
+let activeVisibilityHandler: (() => void) | null = null;
+let activePageShowHandler: (() => void) | null = null;
+let activeOnlineHandler: (() => void) | null = null;
+let unsubscribeSilentGps: (() => void) | null = null;
+let lastCloudPushAtMs = 0;
+let lastPushedCoords: { lat: number; lng: number } | null = null;
+
+function detachHeartbeatListeners(): void {
+  if (heartbeatTimer) {
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+  if (unsubscribeSilentGps) {
+    unsubscribeSilentGps();
+    unsubscribeSilentGps = null;
+  }
+  if (typeof window !== 'undefined') {
+    if (activeBeforeUnloadHandler) {
+      window.removeEventListener('beforeunload', activeBeforeUnloadHandler);
+      activeBeforeUnloadHandler = null;
+    }
+    if (activePageHideHandler) {
+      window.removeEventListener('pagehide', activePageHideHandler);
+      activePageHideHandler = null;
+    }
+    if (activePageShowHandler) {
+      window.removeEventListener('pageshow', activePageShowHandler);
+      activePageShowHandler = null;
+    }
+    if (activeOnlineHandler) {
+      window.removeEventListener('online', activeOnlineHandler);
+      activeOnlineHandler = null;
+    }
+  }
+  if (typeof document !== 'undefined' && activeVisibilityHandler) {
+    document.removeEventListener('visibilitychange', activeVisibilityHandler);
+    activeVisibilityHandler = null;
+  }
+}
 
 /**
  * Memulai pengiriman heartbeat berkala ketika user membuka web.
@@ -310,6 +459,9 @@ let activeUnloadHandler: (() => void) | null = null;
  */
 export function startLivePresenceHeartbeat(user: User | null | undefined): void {
   if (typeof window === 'undefined' || !user || !user.name) return;
+
+  // Detach old listeners without falsely marking the user offline
+  detachHeartbeatListeners();
   currentTrackingUser = user;
 
   // Catat waktu pertama kali membuka web sesi ini
@@ -319,149 +471,193 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
     if (stored) {
       sessionOpened = Number(stored);
     } else {
-      sessionOpened = Date.now();
+      sessionOpened = getRealNowMs();
       sessionStorage.setItem('fmcu_session_opened_at', String(sessionOpened));
     }
   } catch {
-    sessionOpened = Date.now();
+    sessionOpened = getRealNowMs();
   }
 
-  const performCheck = () => {
+  const pushCoords = (lat: number, lng: number, accuracyMeters: number) => {
+    const now = getRealNowMs();
+    lastCloudPushAtMs = Date.now();
+    lastPushedCoords = { lat, lng };
+
+    try {
+      localStorage.setItem('fmcu_live_gps', `${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+      localStorage.setItem('fmcu_live_gps_timestamp', String(now));
+      sessionStorage.setItem('fmcu_gps_verified', 'true');
+    } catch {
+      // ignore
+    }
+
+    const presence: UserLivePresence = {
+      userName: user.name,
+      userEmail: user.email,
+      lat,
+      lng,
+      accuracyMeters: Math.round(accuracyMeters || 15),
+      lastSeenMs: now,
+      lastOpenedMs: sessionOpened,
+      lastLeftMs: undefined,
+      isWebActive: true,
+      isGpsActive: true,
+    };
+    void pushUserPresenceToCloud(presence);
+  };
+
+  const performCheck = (forceFresh = false) => {
     // Battery Saver: Jangan polling GPS jika ponsel terkunci atau tab di latar belakang
     if (typeof document !== 'undefined' && document.hidden) {
       return;
     }
 
     if (!navigator.geolocation) {
-      // Browser tidak support geolocation tapi web sedang dibuka
       const fallbackPresence: UserLivePresence = {
         userName: user.name,
         userEmail: user.email,
         lat: 0,
         lng: 0,
         accuracyMeters: 0,
-        lastSeenMs: Date.now(),
+        lastSeenMs: getRealNowMs(),
         lastOpenedMs: sessionOpened,
         isWebActive: true,
         isGpsActive: false,
       };
-      saveLocalActivePresence(fallbackPresence);
-      pushUserPresenceToCloud(fallbackPresence);
+      void pushUserPresenceToCloud(fallbackPresence);
       return;
     }
 
     // Battery Saver: Reuse fresh cached GPS snapshot (<90s) instead of waking GNSS hardware twice
-    const cachedSnap = getLatestSilentGpsSnapshot(90_000);
-    if (cachedSnap) {
-      const presence: UserLivePresence = {
-        userName: user.name,
-        userEmail: user.email,
-        lat: cachedSnap.lat,
-        lng: cachedSnap.lng,
-        accuracyMeters: cachedSnap.accuracyMeters,
-        lastSeenMs: Date.now(),
-        lastOpenedMs: sessionOpened,
-        lastLeftMs: undefined,
-        isWebActive: true,
-        isGpsActive: true,
-      };
-      saveLocalActivePresence(presence);
-      pushUserPresenceToCloud(presence);
+    const cachedSnap = getLatestSilentGpsSnapshot(forceFresh ? 30_000 : 90_000);
+    if (cachedSnap && (cachedSnap.lat !== 0 || cachedSnap.lng !== 0)) {
+      pushCoords(cachedSnap.lat, cachedSnap.lng, cachedSnap.accuracyMeters);
       return;
     }
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        // GPS MENYALA & AKSES WEB AKTIF
-        const presence: UserLivePresence = {
-          userName: user.name,
-          userEmail: user.email,
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracyMeters: Math.round(pos.coords.accuracy || 15),
-          lastSeenMs: Date.now(),
-          lastOpenedMs: sessionOpened,
-          lastLeftMs: undefined,
-          isWebActive: true,
-          isGpsActive: true,
-        };
-
-        try {
-          localStorage.setItem(
-            'fmcu_live_gps',
-            `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`
-          );
-          localStorage.setItem('fmcu_live_gps_timestamp', String(Date.now()));
-          sessionStorage.setItem('fmcu_gps_verified', 'true');
-        } catch {
-          // ignore
-        }
-
-        pushUserPresenceToCloud(presence);
+        pushCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 15);
       },
-      () => {
-        // GPS MATI ATAU DITOLAK -> Web tetap aktif namun GPS mati
+      (err) => {
+        const now = getRealNowMs();
         const existing = getAllLocalPresences();
         const prev = existing.find((p) => isSamePersonName(p.userName, user.name));
+        const recentSnap = getLatestSilentGpsSnapshot(INDOOR_GPS_GRACE_MS);
 
+        // Jika BUKAN ditolak izin (mis. timeout sesaat di dalam gedung/mall) & ada koordinat valid <10 mnt,
+        // pertahankan status GPS aktif agar user tidak hilang dari Live Maps!
+        const isPermissionDenied = err && err.code === 1;
+        if (!isPermissionDenied) {
+          if (recentSnap && (recentSnap.lat !== 0 || recentSnap.lng !== 0)) {
+            pushCoords(recentSnap.lat, recentSnap.lng, recentSnap.accuracyMeters);
+            return;
+          }
+          if (
+            prev &&
+            (prev.lat !== 0 || prev.lng !== 0) &&
+            prev.lastSeenMs &&
+            now - prev.lastSeenMs < INDOOR_GPS_GRACE_MS
+          ) {
+            pushCoords(prev.lat, prev.lng, prev.accuracyMeters || 25);
+            return;
+          }
+        }
+
+        // GPS benar-benar mati / izin ditolak -> Web aktif namun GPS mati
         const presenceWithoutGps: UserLivePresence = {
           userName: user.name,
           userEmail: user.email,
           lat: prev?.lat || 0,
           lng: prev?.lng || 0,
           accuracyMeters: prev?.accuracyMeters,
-          lastSeenMs: Date.now(),
+          lastSeenMs: now,
           lastOpenedMs: sessionOpened,
           lastLeftMs: undefined,
           isWebActive: true,
           isGpsActive: false,
         };
-        saveLocalActivePresence(presenceWithoutGps);
-        pushUserPresenceToCloud(presenceWithoutGps);
+        void pushUserPresenceToCloud(presenceWithoutGps);
       },
-      // Battery Optimization: enableHighAccuracy false & maximumAge 90s memanfaatkan A-GPS/Wi-Fi & cache
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 90_000 }
+      // A-GPS / Wi-Fi positioning dengan timeout cukup longgar untuk indoor mall/store
+      { enableHighAccuracy: false, timeout: 12_000, maximumAge: 90_000 }
     );
   };
 
-  // Jalankan segera sekali
-  performCheck();
+  const scheduleNextBeat = () => {
+    if (heartbeatTimer) clearTimeout(heartbeatTimer);
+    // 60s + 0-8s jitter agar puluhan user tidak menulis di milidetik yang sama
+    const delayMs = HEARTBEAT_INTERVAL_MS + Math.floor(Math.random() * 8_000);
+    heartbeatTimer = setTimeout(() => {
+      performCheck(false);
+      scheduleNextBeat();
+    }, delayMs);
+  };
 
-  if (heartbeatTimer) clearInterval(heartbeatTimer);
-  // Interval setiap 120 detik (2 menit) selama tab aktif — tetap jauh di bawah batas 5 menit online, 2x lebih hemat baterai
-  heartbeatTimer = setInterval(performCheck, 120_000);
+  // Jalankan segera sekali + jadwalkan heartbeat berkala
+  performCheck(false);
+  scheduleNextBeat();
 
-  // Pasang listener saat tab/window ditutup (hindari duplikat listener)
-  if (activeUnloadHandler) {
-    window.removeEventListener('beforeunload', activeUnloadHandler);
-    window.removeEventListener('pagehide', activeUnloadHandler);
-  }
-  activeUnloadHandler = () => {
-    if (currentTrackingUser?.name) {
-      clearUserPresence(currentTrackingUser.name);
+  // Piggyback pada GPS geofence check-in/out: kirim otomatis bila pindah >50m atau >45s tanpa extra GPS wake!
+  unsubscribeSilentGps = subscribeSilentGpsUpdates((snap) => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (snap.lat === 0 && snap.lng === 0) return;
+    const elapsedMs = Date.now() - lastCloudPushAtMs;
+    const movedMeters = lastPushedCoords
+      ? computeDistanceMeters(lastPushedCoords.lat, lastPushedCoords.lng, snap.lat, snap.lng)
+      : 999;
+    if (elapsedMs >= 45_000 || (movedMeters >= 50 && elapsedMs >= 15_000)) {
+      pushCoords(snap.lat, snap.lng, snap.accuracyMeters);
+    }
+  });
+
+  // Segera kirim ulang heartbeat saat user kembali dari Kamera / WhatsApp / buka kunci layar
+  activeVisibilityHandler = () => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      if (Date.now() - lastCloudPushAtMs >= 15_000) {
+        performCheck(true);
+      }
+      scheduleNextBeat();
     }
   };
-  window.addEventListener('beforeunload', activeUnloadHandler);
-  window.addEventListener('pagehide', activeUnloadHandler);
+  document.addEventListener('visibilitychange', activeVisibilityHandler);
+
+  activePageShowHandler = () => {
+    performCheck(true);
+    scheduleNextBeat();
+  };
+  window.addEventListener('pageshow', activePageShowHandler);
+
+  activeOnlineHandler = () => {
+    performCheck(true);
+  };
+  window.addEventListener('online', activeOnlineHandler);
+
+  // Hanya tandai keluar saat tab benar-benar ditutup (bukan bfcache / switch app di HP)
+  activeBeforeUnloadHandler = () => {
+    if (currentTrackingUser?.name) {
+      void clearUserPresence(currentTrackingUser.name);
+    }
+  };
+  activePageHideHandler = (evt: PageTransitionEvent) => {
+    if (!evt.persisted && currentTrackingUser?.name) {
+      void clearUserPresence(currentTrackingUser.name);
+    }
+  };
+  window.addEventListener('beforeunload', activeBeforeUnloadHandler);
+  window.addEventListener('pagehide', activePageHideHandler);
 }
 
 /**
- * Hentikan heartbeat ketika user logout
+ * Hentikan heartbeat ketika user logout atau unmount.
+ * Pass markOffline = false saat React effect cleanup agar re-render tidak menandai user 'Keluar'.
  */
-export function stopLivePresenceHeartbeat(): void {
-  if (heartbeatTimer) {
-    clearInterval(heartbeatTimer);
-    heartbeatTimer = null;
+export function stopLivePresenceHeartbeat(markOffline = true): void {
+  detachHeartbeatListeners();
+  if (markOffline && currentTrackingUser?.name) {
+    void clearUserPresence(currentTrackingUser.name);
   }
-  if (typeof window !== 'undefined' && activeUnloadHandler) {
-    window.removeEventListener('beforeunload', activeUnloadHandler);
-    window.removeEventListener('pagehide', activeUnloadHandler);
-    activeUnloadHandler = null;
-  }
-  if (currentTrackingUser?.name) {
-    clearUserPresence(currentTrackingUser.name);
-    currentTrackingUser = null;
-  }
+  currentTrackingUser = null;
 }
 
 // ============================================================================
@@ -474,7 +670,6 @@ export function stopLivePresenceHeartbeat(): void {
 export function formatTimeWibStr(ms?: number | null): string {
   if (!ms || ms <= 0) return '-';
   const d = new Date(ms);
-  // Normalisasi timezone WIB (UTC+7)
   const utc = d.getTime() + d.getTimezoneOffset() * 60000;
   const wibDate = new Date(utc + 7 * 3600000);
   const hh = String(wibDate.getHours()).padStart(2, '0');
@@ -485,7 +680,7 @@ export function formatTimeWibStr(ms?: number | null): string {
 /**
  * Format selisih waktu relatif dalam bahasa Indonesia
  */
-export function formatRelativeTimeStr(ms?: number | null, now = Date.now()): string {
+export function formatRelativeTimeStr(ms?: number | null, now = getRealNowMs()): string {
   if (!ms || ms <= 0) return '';
   const diffMs = Math.max(0, now - ms);
   const diffMinutes = Math.floor(diffMs / 60000);
@@ -516,7 +711,7 @@ export interface UserPresenceDetailedStatus {
  */
 export function getUserPresenceDetailedStatus(
   presence?: UserLivePresence | null,
-  now = Date.now()
+  now = getRealNowMs()
 ): UserPresenceDetailedStatus {
   if (!presence || !presence.lastSeenMs) {
     return {
@@ -533,7 +728,12 @@ export function getUserPresenceDetailedStatus(
   }
 
   const isRecent = now - presence.lastSeenMs < PRESENCE_TTL_MS;
-  const isOnline = Boolean(presence.isWebActive && presence.isGpsActive && isRecent);
+  const isOnline = Boolean(
+    presence.isWebActive &&
+      presence.isGpsActive &&
+      isRecent &&
+      (presence.lat !== 0 || presence.lng !== 0)
+  );
 
   // KONDISI 1: USER SEDANG ONLINE AKTIF DENGAN GPS
   if (isOnline) {
@@ -596,13 +796,16 @@ export function getUserPresenceDetailedStatus(
 }
 
 /**
- * Filter personel yang sedang aktif di lapangan (GPS & Web aktif < 3 mnt)
+ * Filter personel yang sedang aktif di lapangan (GPS & Web aktif < 5 mnt)
  */
-export function filterActiveRadarUsers(
-  presences: UserLivePresence[],
-  now = Date.now()
-): UserLivePresence[] {
+export function filterActiveRadarUsers(presences: UserLivePresence[]): UserLivePresence[] {
+  const now = getRealNowMs();
   return presences.filter(
-    (p) => p && p.isWebActive && p.isGpsActive && now - p.lastSeenMs < PRESENCE_TTL_MS
+    (p) =>
+      p &&
+      p.isWebActive &&
+      p.isGpsActive &&
+      now - p.lastSeenMs < PRESENCE_TTL_MS &&
+      (p.lat !== 0 || p.lng !== 0)
   );
 }
