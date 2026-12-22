@@ -1,5 +1,6 @@
 import type { VisitReportData } from '../types/visitReport';
 import type { ReportData as NsoReportData } from '../nso/lib/types';
+import type { ScheduleAgenda } from '../types';
 
 // ============================================================================
 // REALTIME MONITORING SPREADSHEET WEBHOOK CLIENT
@@ -43,17 +44,18 @@ export function setMonitoringSheetWebhookUrl(url: string): void {
 }
 
 async function postMonitoringWebhook(payload: Record<string, any>): Promise<boolean> {
-  const url = getMonitoringSheetWebhookUrl();
-  if (!url) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const directUrl = getMonitoringSheetWebhookUrl();
+  const targetUrl = directUrl || (typeof window !== 'undefined' ? '/api/sheets/sync' : '');
+  if (!targetUrl) return false;
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 12_000) : null;
   try {
     const bodyStr = JSON.stringify(payload);
-    const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, {
+    const res = await fetch(`${targetUrl}${targetUrl.includes('?') ? '&' : '?'}t=${Date.now()}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      headers: { 'Content-Type': directUrl ? 'text/plain;charset=utf-8' : 'application/json' },
       body: bodyStr,
       keepalive: bodyStr.length < 48_000,
       signal: controller ? controller.signal : undefined,
@@ -65,6 +67,26 @@ async function postMonitoringWebhook(payload: Record<string, any>): Promise<bool
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/**
+ * Fire-and-forget notification when Actual IN or Actual OUT is recorded/edited on a Visit agenda.
+ */
+export function notifyMonitoringSheetAttendance(agenda: ScheduleAgenda): void {
+  if (!agenda || agenda.category !== 'VISIT') return;
+  if (!agenda.actualIn && !agenda.actualOut) return;
+  const payload = {
+    event: 'visit_attendance',
+    agendaId: agenda.id || '',
+    visitDate: agenda.date || new Date().toISOString().slice(0, 10),
+    visitorName: agenda.pic || '',
+    storeCode: agenda.storeCode || '',
+    storeName: agenda.storeName || agenda.location || agenda.title || '',
+    actualIn: agenda.actualIn || '',
+    actualOut: agenda.actualOut || '',
+    sentAtIso: new Date().toISOString(),
+  };
+  void postMonitoringWebhook(payload);
 }
 
 /**

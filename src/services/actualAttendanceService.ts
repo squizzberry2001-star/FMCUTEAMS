@@ -2,6 +2,7 @@ import { ActualAttendanceSilentAudit, ScheduleAgenda } from '../types';
 import { isSamePersonName } from '../data/masterStoresData';
 import { resolvePrimaryAgendaGeoPoint } from '../utils/mapGeoUtils';
 import { pushSingleAgendaToCloud } from './cloudScheduleSyncService';
+import { notifyMonitoringSheetAttendance } from './monitoringSheetSyncService';
 
 // ============================================================================
 // AUTOMATIC SYSTEM ATTENDANCE & REAL WIB 1-50M STORE GEOFENCE ENGINE
@@ -988,6 +989,7 @@ export async function performSilentActualCheckIn(
     enqueueOfflineAttendanceSync(updatedTarget);
   } else {
     pushSingleAgendaToCloud(updatedTarget);
+    notifyMonitoringSheetAttendance(updatedTarget);
   }
 
   return {
@@ -1185,6 +1187,7 @@ export async function performSilentActualCheckOut(
     enqueueOfflineAttendanceSync(updatedTarget);
   } else {
     pushSingleAgendaToCloud(updatedTarget);
+    notifyMonitoringSheetAttendance(updatedTarget);
   }
 
   return {
@@ -1370,6 +1373,7 @@ export function saveManualActualAttendanceOverride(
     enqueueOfflineAttendanceSync(updatedTarget);
   } else {
     pushSingleAgendaToCloud(updatedTarget);
+    notifyMonitoringSheetAttendance(updatedTarget);
   }
 
   return updatedTarget;

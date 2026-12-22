@@ -12,19 +12,24 @@ export default async function handler(req: any, res: any) {
     return;
   }
 
-  const webhook = process.env.GOOGLE_SHEETS_WEBHOOK_URL;
+  const webhook =
+    process.env.MONITORING_SHEET_WEBHOOK_URL ||
+    process.env.VITE_MONITORING_SHEET_WEBHOOK_URL ||
+    process.env.GOOGLE_SHEETS_WEBHOOK_URL;
   const secret = process.env.GOOGLE_SHEETS_WEBHOOK_SECRET;
   if (!webhook) {
-    res.status(200).json({ ok: false, message: 'GOOGLE_SHEETS_WEBHOOK_URL is not configured.' });
+    res.status(200).json({ ok: false, message: 'MONITORING_SHEET_WEBHOOK_URL is not configured.' });
     return;
   }
 
   try {
     const payload = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
-    const response = await fetch(webhook, {
+    const isMonitoringEvent = Boolean(payload && typeof payload.event === 'string');
+    const forwardBody = isMonitoringEvent ? payload : { secret, payload };
+    const response = await fetch(`${webhook}${webhook.includes('?') ? '&' : '?'}t=${Date.now()}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ secret, payload }),
+      headers: { 'content-type': isMonitoringEvent ? 'text/plain;charset=utf-8' : 'application/json' },
+      body: JSON.stringify(forwardBody),
     });
 
     if (!response.ok) {

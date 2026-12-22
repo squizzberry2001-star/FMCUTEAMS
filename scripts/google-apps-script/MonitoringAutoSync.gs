@@ -6,8 +6,8 @@
  * Akun Eksekusi      : regional.bestie@familymartindonesia.com
  *
  * FITUR UTAMA:
- * 1. Auto-Sync 24/7 (Time-Driven Trigger tiap 15 menit / 1 jam):
- *    - Menarik jadwal live dari GAS Vault ('schedules')
+ * 1. Auto-Sync 24/7 (Time-Driven Trigger tiap 5 menit / 15 menit / 1 jam):
+ *    - Menarik jadwal live & Actual IN/OUT dari Cloudflare D1 ('schedules') PRIMARY + fallback GAS Vault
  *    - Menarik laporan Visit live dari Cloudflare D1 ('reports') + fallback GAS ('visit_reports')
  *    - Menarik laporan NSO live dari Firebase Firestore ('nso-system/stores')
  *    - Memindai Google Drive untuk link PDF terbaru (Hasil Kunjungan, QSC, Regional Bestie NSO Report)
@@ -15,24 +15,23 @@
  *    - Membaca catatan manual ('Tidak Visit', izin sakit, ganti off) dari tab asli 'Agenda Visit' & 'Summary Visit Bestie'
  *      secara READ-ONLY (TIDAK PERNAH mengubah 3 tab asli!)
  *    - Mempertahankan centang 'Verifikasi Admin' yang sudah dicentang manual
- *    - Menulis hyperlink native yang 100% bisa langsung diklik
+ *    - Menulis hyperlink native yang 100% bisa langsung diklik + update timestamp WIB live di Row 2
  *
  * 2. Instant Webhook (doPost):
- *    - Menerima notifikasi langsung dari Web App FMCU Teams saat user klik Submit / Sync GDrive Visit
+ *    - Menerima notifikasi langsung dari Web App FMCU Teams saat user Check-IN/OUT, Submit / Sync GDrive Visit,
  *      atau Download PDF NSO — langsung memperbarui baris terkait dalam <1 detik!
  *
- * CARA PASANG (3 MENIT):
+ * CARA PASANG (2 MENIT):
  * 1. Buka Spreadsheet "Visit Store Bestie" menggunakan akun regional.bestie@familymartindonesia.com
  * 2. Klik menu: Extensions -> Apps Script
  * 3. Hapus isi default Code.gs, lalu tempel SEMUA kode ini -> klik Simpan (Ctrl+S)
  * 4. Refresh Spreadsheet -> akan muncul menu baru "🔄 FMCU Sync Realtime" di toolbar atas
- * 5. Klik "🔄 FMCU Sync Realtime" -> "▶ Sync Semua Data Sekarang" (izinkan akses Sheets, Drive, Gmail, URLFetch)
- * 6. Klik "🔄 FMCU Sync Realtime" -> "⏰ Aktifkan Auto-Sync Tiap 15 Menit"
- * 7. (Untuk Webhook Instant dari Web App):
+ * 5. Klik "🔄 FMCU Sync Realtime" -> "⚡ Aktifkan Auto-Sync Tiap 5 Menit (Recommended)" (izinkan akses Sheets, Drive, Gmail, URLFetch)
+ * 6. (Untuk Webhook Instant <1 detik dari Web App):
  *    - Di Apps Script klik Deploy -> New deployment -> pilih "Web app"
  *    - Execute as: Me (regional.bestie@familymartindonesia.com)
  *    - Who has access: Anyone
- *    - Klik Deploy -> Salin Web App URL (akhiran /exec) -> masukkan ke Vercel env VITE_MONITORING_SHEET_WEBHOOK_URL
+ *    - Klik Deploy -> Salin Web App URL (akhiran /exec) -> masukkan ke Vercel env MONITORING_SHEET_WEBHOOK_URL (atau VITE_MONITORING_SHEET_WEBHOOK_URL)
  * ============================================================================
  */
 
@@ -67,12 +66,23 @@ const CONFIG = {
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🔄 FMCU Sync Realtime')
-    .addItem('▶ Sync Semua Data Sekarang (Jadwal + App + Drive + Gmail)', 'syncAllMonitoringRealtime')
+    .addItem('▶ Sync Semua Data Sekarang (D1 + App + Drive + Gmail)', 'syncAllMonitoringRealtime')
     .addSeparator()
+    .addItem('⚡ Aktifkan Auto-Sync Tiap 5 Menit (Recommended)', 'setupAutoSyncTrigger5Min')
     .addItem('⏰ Aktifkan Auto-Sync Tiap 15 Menit', 'setupAutoSyncTrigger15Min')
     .addItem('⏰ Aktifkan Auto-Sync Tiap 1 Jam', 'setupAutoSyncTrigger1Hour')
     .addItem('⏹ Matikan Auto-Sync', 'removeAutoSyncTriggers')
     .addToUi();
+}
+
+function setupAutoSyncTrigger5Min() {
+  removeAutoSyncTriggers_(true);
+  ScriptApp.newTrigger('syncAllMonitoringRealtime')
+    .timeBased()
+    .everyMinutes(5)
+    .create();
+  syncAllMonitoringRealtime();
+  safeAlert_('✅ Auto-Sync Realtime aktif setiap 5 menit (24/7)! Seluruh jadwal D1, Actual IN/OUT, Form Visit, NSO, PDF Drive, dan Gmail akan selalu update otomatis.');
 }
 
 function setupAutoSyncTrigger15Min() {
@@ -145,6 +155,11 @@ function doPost(e) {
       return jsonResponse_({ status: 'SUCCESS', event: 'trigger_full_sync', summary: summary });
     }
 
+    if (eventType === 'visit_attendance') {
+      const result = handleInstantAttendanceWebhook_(body);
+      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+    }
+
     if (eventType === 'visit_submitted' || eventType === 'visit_updated') {
       const result = handleInstantVisitWebhook_(body);
       return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
@@ -167,6 +182,89 @@ function doPost(e) {
 
 function jsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * Upsert 1 baris Visit Attendance (Actual IN / Actual OUT) secara instant (<1 detik)
+ */
+function handleInstantAttendanceWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  if (!visitSheet || !combinedSheet) {
+    return { skipped: true, reason: 'Target tabs not found' };
+  }
+
+  const date = toYmd_(payload.visitDate || payload.date) || todayYmd_();
+  const pic = String(payload.visitorName || payload.pic || '').trim() || '-';
+  const storeCode = cleanStoreCode_(payload.storeCode);
+  const storeName = String(payload.storeName || '-').trim();
+  const actualIn = String(payload.actualIn || '').trim();
+  const actualOut = String(payload.actualOut || '').trim();
+  if (!actualIn && !actualOut) return { skipped: true, reason: 'No actualIn/actualOut' };
+
+  const lastRow = Math.max(4, visitSheet.getLastRow());
+  let matchRow = -1;
+  let existingRow = null;
+  if (lastRow >= 5) {
+    const existing = visitSheet.getRange(5, 1, lastRow - 4, 15).getDisplayValues();
+    for (let i = 0; i < existing.length; i++) {
+      const rDate = toYmd_(existing[i][1]);
+      const rPic = existing[i][2];
+      const rCode = cleanStoreCode_(existing[i][3]);
+      const rStore = existing[i][4];
+      if (
+        rDate === date &&
+        picsMatch_(rPic, pic) &&
+        ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))
+      ) {
+        matchRow = 5 + i;
+        existingRow = existing[i];
+        break;
+      }
+    }
+  }
+
+  const finalIn = actualIn || (existingRow && existingRow[6]) || '-';
+  const finalOut = actualOut || (existingRow && existingRow[7]) || '-';
+
+  if (matchRow !== -1) {
+    visitSheet.getRange(matchRow, 6, 1, 3).setValues([['Visit Terlaksana', finalIn, finalOut]]);
+  } else {
+    const targetRow = lastRow + 1;
+    visitSheet.getRange(targetRow, 1, 1, 11).setValues([
+      [targetRow - 4, date, pic, storeCode, storeName, 'Visit Terlaksana', finalIn, finalOut, 'Belum Isi di App', 'Belum Email', '-'],
+    ]);
+    visitSheet.getRange(targetRow, 4).setNumberFormat('@').setValue(storeCode);
+    visitSheet.getRange(targetRow, 12, 1, 2).setValues([['Belum di Drive', '-']]);
+    visitSheet.getRange(targetRow, 14).insertCheckboxes().setValue(false);
+    visitSheet.getRange(targetRow, 15).setValue('Check-in/out realtime dari Web App');
+    matchRow = targetRow;
+  }
+
+  const detParts = [];
+  if (finalIn !== '-') detParts.push('IN ' + finalIn);
+  if (finalOut !== '-') detParts.push('OUT ' + finalOut);
+  const existingForm = (existingRow && existingRow[8]) || '';
+  if (existingForm && !/belum isi|akan datang|-/i.test(existingForm)) detParts.push(existingForm);
+
+  upsertCombinedRow_(combinedSheet, {
+    date: date,
+    pic: pic,
+    kategori: 'Visit Store',
+    storeCode: storeCode,
+    storeName: storeName,
+    statusAktual: 'Visit Terlaksana',
+    detailAktual: detParts.join(' | ') || 'Sedang Visit di Lokasi',
+    statusRingkas: existingRow && /sudah/i.test(existingRow[9]) ? 'Sudah Report / PDF' : 'Belum Report / Pending',
+    pdfUrl: '',
+    keterangan: 'Update IN/OUT realtime (' + nowWibLabel_() + ')',
+  });
+
+  stampRealtimeHeader_(visitSheet, 'visit');
+  stampRealtimeHeader_(combinedSheet, 'combined');
+  ensureUserInDashboard_(ss, pic);
+  return { action: 'updated_attendance', row: matchRow, storeName: storeName, actualIn: finalIn, actualOut: finalOut };
 }
 
 /**
@@ -251,6 +349,8 @@ function handleInstantVisitWebhook_(payload) {
     keterangan: ket,
   });
 
+  stampRealtimeHeader_(visitSheet, 'visit');
+  stampRealtimeHeader_(combinedSheet, 'combined');
   ensureUserInDashboard_(ss, pic);
   return { action: matchRow !== -1 ? 'updated' : 'inserted', row: targetRow, storeName: storeName };
 }
@@ -338,6 +438,8 @@ function handleInstantNsoWebhook_(payload) {
     ensureUserInDashboard_(ss, p);
   });
 
+  stampRealtimeHeader_(nsoSheet, 'nso');
+  stampRealtimeHeader_(combinedSheet, 'combined');
   return { action: matchRow !== -1 ? 'updated' : 'inserted', row: targetRow, storeName: storeName };
 }
 
@@ -351,8 +453,8 @@ function syncAllMonitoringRealtime() {
     const ss = getTargetSpreadsheet_();
     const today = todayYmd_();
 
-    // 1. Baca semua sumber live
-    const liveSchedules = fetchGasCollection_('schedules');
+    // 1. Baca semua sumber live (Cloudflare D1 PRIMARY + GAS fallback!)
+    const liveSchedules = fetchMergedSchedules_();
     const appVisitReports = fetchMergedVisitReports_();
     const nsoFirestore = fetchFirestoreNsoDocs_();
     const driveIndex = scanGoogleDrivePdfs_();
@@ -378,6 +480,9 @@ function syncAllMonitoringRealtime() {
     writeVisitSheet_(ss.getSheetByName(CONFIG.TABS.VISIT), visitRows, visitChecks);
     writeNsoSheet_(ss.getSheetByName(CONFIG.TABS.NSO), nsoRows, nsoChecks);
     writeCombinedSheet_(ss.getSheetByName(CONFIG.TABS.COMBINED), combinedRows);
+    stampRealtimeHeader_(ss.getSheetByName(CONFIG.TABS.VISIT), 'visit');
+    stampRealtimeHeader_(ss.getSheetByName(CONFIG.TABS.NSO), 'nso');
+    stampRealtimeHeader_(ss.getSheetByName(CONFIG.TABS.COMBINED), 'combined');
 
     // 6. Perbarui daftar User unik & Dropdown Filter di Dashboard Interaktif jika ada user baru
     const allUsers = collectAllUsers_(visitRows, nsoPerUser);
@@ -418,6 +523,66 @@ function fetchGasCollection_(collection) {
     Logger.log('fetchGasCollection_ error (' + collection + '): ' + e);
   }
   return [];
+}
+
+function fetchMergedSchedules_() {
+  const byId = {};
+  const gasList = fetchGasCollection_('schedules');
+  gasList.forEach(function (s) {
+    if (s && s.id) byId[String(s.id)] = s;
+  });
+
+  // PRIMARY: Cloudflare D1 'schedules' (berisi seluruh jadwal live + multi-store + Actual IN/OUT terbaru!)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = UrlFetchApp.fetch(CONFIG.D1_API_URL + '?t=' + Date.now(), {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify({ action: 'db_get_collection', collection: 'schedules' }),
+        muteHttpExceptions: true,
+      });
+      if (res.getResponseCode() === 200) {
+        const json = JSON.parse(res.getContentText());
+        if (json && Array.isArray(json.data) && json.data.length > 0) {
+          json.data.forEach(function (s) {
+            if (s && s.id) byId[String(s.id)] = s;
+          });
+          break;
+        }
+      }
+    } catch (e) {
+      Logger.log('D1 schedules attempt ' + attempt + ' warn: ' + e);
+    }
+    Utilities.sleep(800);
+  }
+  return Object.keys(byId).map(function (k) { return byId[k]; });
+}
+
+function nowWibLabel_() {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  const d = new Date(Date.now() + 7 * 3600 * 1000);
+  return (
+    d.getUTCDate() + ' ' + months[d.getUTCMonth()] + ' ' + d.getUTCFullYear() + ' ' +
+    pad2_(d.getUTCHours()) + ':' + pad2_(d.getUTCMinutes()) + ' WIB'
+  );
+}
+
+function stampRealtimeHeader_(sheet, kind) {
+  if (!sheet) return;
+  const label = nowWibLabel_();
+  if (kind === 'visit') {
+    sheet.getRange('A2').setValue(
+      'Periode: 2 Nov - 27 Des 2026 | Update Realtime: ' + label + ' | Sumber: D1 Live + App + Drive + Gmail | Klik "Buka PDF Laporan" / "Buka PDF QSC"'
+    );
+  } else if (kind === 'nso') {
+    sheet.getRange('A2').setValue(
+      'Periode: 3 Nov - 27 Des 2026 | Update Realtime: ' + label + ' | Sumber: Jadwal D1 Live + Firebase Firestore NSO + Google Drive'
+    );
+  } else if (kind === 'combined') {
+    sheet.getRange('A2').setValue(
+      'Periode: 2 Nov - 27 Des 2026 | Update Realtime: ' + label + ' | Urutan terbaru di atas | Sumber Engine Dashboard Interaktif'
+    );
+  }
 }
 
 function fetchMergedVisitReports_() {
@@ -742,12 +907,16 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
     const hasSameDay = rows.some(function (r) { return r.date === date && picsMatch_(r.pic, pic); });
     if (isPlaceholder && hasSameDay) return;
 
+    const code = cleanStoreCode_(s.refStoreCode || s.storeCode);
     const alreadyCovered = rows.some(function (r) {
-      return r.date === date && picsMatch_(r.pic, pic) && (storeNamesMatch_(r.storeName, rawStore) || r.statusAktual === 'Tidak Visit');
+      return (
+        r.date === date &&
+        picsMatch_(r.pic, pic) &&
+        ((code !== '-' && r.storeCode === code) || storeNamesMatch_(r.storeName, rawStore) || r.statusAktual === 'Tidak Visit')
+      );
     });
     if (alreadyCovered) return;
 
-    const code = cleanStoreCode_(s.refStoreCode || s.storeCode);
     const appRep = findBestVisitAppReport_(appReports, date, pic, code, rawStore, s.id);
     const finalCode = code !== '-' ? code : cleanStoreCode_(appRep && appRep.storeCode);
     const finalStore =
@@ -759,8 +928,12 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
 
     const obsCount = (appRep && appRep.observations && appRep.observations.length) || 0;
     const phoCount = (appRep && appRep.evidencePhotos && appRep.evidencePhotos.length) || 0;
-    const actualIn = (appRep && appRep.actualIn) || s.actualIn || '-';
-    const actualOut = (appRep && appRep.actualOut) || s.actualOut || '-';
+    const actualIn = (s.silentAudit && s.silentAudit.manualOverrideIn)
+      ? (s.actualIn || (appRep && appRep.actualIn) || '-')
+      : (s.actualIn || (appRep && appRep.actualIn) || '-');
+    const actualOut = (s.silentAudit && s.silentAudit.manualOverrideOut)
+      ? (s.actualOut || (appRep && appRep.actualOut) || '-')
+      : (s.actualOut || (appRep && appRep.actualOut) || '-');
     const finalPdfUrl = (pdfHit && pdfHit.url) || (appRep && appRep.pdfUrl) || '';
     const finalQscUrl = (qscHit && qscHit.url) || (appRep && appRep.qscPdfUrl) || '';
     const isFuture = date > today;

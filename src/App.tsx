@@ -3,6 +3,7 @@ import confetti from 'canvas-confetti';
 import { ScheduleAgenda, User } from './types';
 import { initialAgendas, initialUsers } from './data/mockData';
 import { HomeScreen } from './components/HomeScreen';
+import { DesktopDashboard } from './components/DesktopDashboard';
 import { CalendarScheduleView } from './components/CalendarScheduleView';
 import { ProfileView } from './components/ProfileView';
 import { NewAgendaModal } from './components/NewAgendaModal';
@@ -73,9 +74,6 @@ const AdminPortal = lazy(() =>
 );
 const ExecutivePortal = lazy(() =>
   import('./components/executive/ExecutivePortal').then((m) => ({ default: m.ExecutivePortal }))
-);
-const DesktopDashboard = lazy(() =>
-  import('./components/DesktopDashboard').then((m) => ({ default: m.DesktopDashboard }))
 );
 const VisitReportForm = lazy(() =>
   import('./components/visit/VisitReportForm').then((m) => ({ default: m.VisitReportForm }))
@@ -183,8 +181,9 @@ export const App: React.FC = () => {
     return !sessionStorage.getItem('fmcu_session_splash_shown');
   });
 
-  // Silent Background Positioning & Offline Attendance Auto-Sync (Disembunyikan 100% dari sisi user)
+  // Silent Background Positioning & Offline Attendance Auto-Sync (Deferred until Splash finishes so splash runs at locked 60/120fps)
   useEffect(() => {
+    if (showSplash) return;
     initSilentBackgroundPositioning();
     flushOfflineAttendanceQueue();
 
@@ -195,12 +194,11 @@ export const App: React.FC = () => {
     return () => {
       window.removeEventListener('online', handleOnlineFlush);
     };
-  }, []);
+  }, [showSplash]);
 
   const handleSplashComplete = () => {
     setShowSplash(false);
     sessionStorage.setItem('fmcu_session_splash_shown', 'true');
-    initSilentBackgroundPositioning();
   };
 
   // Synchronize mobile status bar & theme-color seamless canvas (#F8F9FD) when splash is off
@@ -268,13 +266,16 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Eagerly preload heavy bundles in background during splash so there is ZERO suspense lag when dissolving
+  // Preload relevant lazy bundles AFTER Splash completes (never parse 500 KB of unused JS during splash animation!)
   useEffect(() => {
-    import('./components/admin/AdminPortal');
-    import('./components/executive/ExecutivePortal');
-    import('./components/DesktopDashboard');
-    import('./components/visit/VisitReportForm');
-  }, []);
+    if (showSplash) return;
+    const timer = setTimeout(() => {
+      if (user?.isAdmin) import('./components/admin/AdminPortal');
+      if (user?.isExecutiveViewer) import('./components/executive/ExecutivePortal');
+      import('./components/visit/VisitReportForm');
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [showSplash, user?.isAdmin, user?.isExecutiveViewer]);
 
   // Save master users to localStorage safely
   useEffect(() => {
@@ -610,7 +611,12 @@ export const App: React.FC = () => {
     }
   };
 
+  const hasStartedInitialSyncRef = useRef(false);
+
   useEffect(() => {
+    // Wait until Splash finishes on cold start so IDB/Cloud JSON parsing & setAgendas re-renders NEVER cause splash lag!
+    if (showSplash || hasStartedInitialSyncRef.current) return;
+    hasStartedInitialSyncRef.current = true;
     let active = true;
 
     // 0. Boot-time cleanup: migrate any bloated multi-MB visit reports out of 5 MB localStorage into IndexedDB
@@ -753,7 +759,7 @@ export const App: React.FC = () => {
       unsubBroadcast();
       unsubMasterCloud();
     };
-  }, []);
+  }, [showSplash]);
 
   // Save logged-in session safely
   useEffect(() => {
@@ -1092,7 +1098,7 @@ export const App: React.FC = () => {
         )}
         <PwaInstallPrompt readyToShow={!showSplash} />
         <PageTransitionLoader visible={isPageTransitioning} />
-        <Suspense fallback={<PageTransitionLoader visible={true} />}>
+        <Suspense fallback={showSplash ? null : <PageTransitionLoader visible={true} />}>
           <ExecutivePortal
             executiveUser={user}
             agendas={agendas}
@@ -1133,7 +1139,7 @@ export const App: React.FC = () => {
         )}
         <PwaInstallPrompt readyToShow={!showSplash} />
         <PageTransitionLoader visible={isPageTransitioning} />
-        <Suspense fallback={<PageTransitionLoader visible={true} />}>
+        <Suspense fallback={showSplash ? null : <PageTransitionLoader visible={true} />}>
           <AdminPortal
             adminUser={user}
             agendas={agendas}
@@ -1312,41 +1318,39 @@ export const App: React.FC = () => {
           )}
         </div>
       ) : (
-        /* Full Desktop Web Dashboard */
+        /* Full Desktop Web Dashboard (statically mounted so CalendarStrip Actual Date Pill is ready at t=0ms for Splash dissolve!) */
         <div className="flex-1 min-h-0 w-full h-full overflow-hidden">
-          <Suspense fallback={<PageTransitionLoader visible={true} />}>
-            <DesktopDashboard
-              user={user}
-              agendas={agendas}
-              selectedAgenda={selectedAgenda}
-              selectedDate={selectedDate}
-              onSelectDate={setSelectedDate}
-              onSelectAgenda={handleSelectAgenda}
-              onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
-              onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
-              onOpenLiveMaps={() => setShowLiveMapsModal(true)}
-              onOpenVisitForm={(agenda) => {
-                setSelectedAgenda(agenda);
-                setMobileScreen('visit-form');
-              }}
-              onOpenNsoForm={(agenda) => {
-                setSelectedAgenda(agenda);
-                setMobileScreen('nso-form');
-              }}
-              onUpdateAgenda={handleUpdateAgenda}
-              onDeleteAgenda={handleDeleteAgenda}
-              onToggleComplete={(id) => {
-                const target = agendas.find((a) => a.id === id);
-                if (target) {
-                  handleUpdateAgenda({ ...target, completed: !target.completed });
-                }
-              }}
-              onLogout={handleLogout}
-              onOpenAdminPortal={user.isAdmin ? () => setAdminPreviewMode(false) : undefined}
-              onUpdateUser={handleUpdateUser}
-              users={users}
-            />
-          </Suspense>
+          <DesktopDashboard
+            user={user}
+            agendas={agendas}
+            selectedAgenda={selectedAgenda}
+            selectedDate={selectedDate}
+            onSelectDate={setSelectedDate}
+            onSelectAgenda={handleSelectAgenda}
+            onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
+            onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
+            onOpenLiveMaps={() => setShowLiveMapsModal(true)}
+            onOpenVisitForm={(agenda) => {
+              setSelectedAgenda(agenda);
+              setMobileScreen('visit-form');
+            }}
+            onOpenNsoForm={(agenda) => {
+              setSelectedAgenda(agenda);
+              setMobileScreen('nso-form');
+            }}
+            onUpdateAgenda={handleUpdateAgenda}
+            onDeleteAgenda={handleDeleteAgenda}
+            onToggleComplete={(id) => {
+              const target = agendas.find((a) => a.id === id);
+              if (target) {
+                handleUpdateAgenda({ ...target, completed: !target.completed });
+              }
+            }}
+            onLogout={handleLogout}
+            onOpenAdminPortal={user.isAdmin ? () => setAdminPreviewMode(false) : undefined}
+            onUpdateUser={handleUpdateUser}
+            users={users}
+          />
         </div>
       )}
 

@@ -21,106 +21,94 @@
   }
 }
 
-/* Cinematic Bouncing Ball Drop from Top Outside Viewport */
+/* Cinematic Bouncing Ball Drop from Top Outside Viewport (Pure GPU Composited) */
 @keyframes ballDropBounce {
   0% {
-    transform: translate(-50%, -120vh) scale(0.9, 1.25);
+    transform: translate3d(-50%, -105vh, 0) scale3d(0.92, 1.22, 1);
     opacity: 0;
   }
-  10% {
+  12% {
     opacity: 1;
   }
-  38% {
-    /* 1st Impact on floor: squash */
-    transform: translate(-50%, -50%) scale(1.35, 0.65);
+  40% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.30, 0.70, 1);
   }
-  52% {
-    /* 1st Bounce apex: stretch upward */
-    transform: translate(-50%, calc(-50% - 110px)) scale(0.88, 1.15);
+  56% {
+    transform: translate3d(-50%, calc(-50% - 92px), 0) scale3d(0.90, 1.12, 1);
   }
-  68% {
-    /* 2nd Impact on floor: minor squash */
-    transform: translate(-50%, -50%) scale(1.18, 0.82);
+  72% {
+    transform: translate3d(-50%, -50%, 0) scale3d(1.14, 0.86, 1);
   }
-  80% {
-    /* 2nd Bounce apex: slight rise */
-    transform: translate(-50%, calc(-50% - 32px)) scale(0.95, 1.05);
-  }
-  92% {
-    /* 3rd Micro impact */
-    transform: translate(-50%, -50%) scale(1.05, 0.95);
+  84% {
+    transform: translate3d(-50%, calc(-50% - 24px), 0) scale3d(0.96, 1.04, 1);
   }
   100% {
-    transform: translate(-50%, -50%) scale(1, 1);
+    transform: translate3d(-50%, -50%, 0) scale3d(1, 1, 1);
     opacity: 1;
   }
 }
 
 .animate-ball-drop-bounce {
-  animation: ballDropBounce 1050ms cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+  animation: ballDropBounce 760ms cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
   will-change: transform, opacity;
+  backface-visibility: hidden;
 }
 
-/* Organic Weightless Floating Hover for the Dot when parked */
+/* Organic Weightless Floating Hover for the Dot when parked (Pure GPU transform) */
 @keyframes ballFloating {
   0%, 100% {
-    transform: translate(-50%, -50%) translateY(0px) scale(1);
-    box-shadow: 0 0 16px 3px #FFFFFF, 0 0 32px 8px rgba(45, 212, 191, 0.85), 0 0 55px 16px rgba(56, 189, 248, 0.4);
+    transform: translate3d(-50%, -50%, 0) scale3d(1, 1, 1);
   }
   50% {
-    transform: translate(-50%, -50%) translateY(-7px) scale(1.08);
-    box-shadow: 0 0 22px 5px #FFFFFF, 0 0 42px 12px rgba(45, 212, 191, 0.95), 0 0 70px 22px rgba(56, 189, 248, 0.6);
+    transform: translate3d(-50%, calc(-50% - 6px), 0) scale3d(1.06, 1.06, 1);
   }
 }
 
 .animate-ball-floating {
-  animation: ballFloating 1.3s ease-in-out infinite;
-  will-change: transform, box-shadow;
+  animation: ballFloating 1.2s ease-in-out infinite;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
-/* Parabolic Jump Arc from Last Letter 'S' to Actual Date Pill */
+/* Parabolic Jump Arc from Last Letter 'S' to Actual Date Pill (Pure GPU transform) */
 @keyframes ballJumpArc {
   0% {
-    transform: translate(-50%, -50%) scale(1.18, 0.84);
+    transform: translate3d(-50%, -50%, 0) scale3d(1.16, 0.86, 1);
   }
   45% {
-    transform: translate(-50%, calc(-50% - 26px)) scale(0.92, 1.12);
+    transform: translate3d(-50%, calc(-50% - 28px), 0) scale3d(0.92, 1.10, 1);
   }
   100% {
-    transform: translate(-50%, -50%) scale(1.10, 0.90);
+    transform: translate3d(-50%, -50%, 0) scale3d(1.08, 0.92, 1);
   }
 }
 
 .animate-ball-jump-arc {
-  animation: ballJumpArc 340ms cubic-bezier(0.25, 0.8, 0.35, 1) forwards;
+  animation: ballJumpArc 300ms cubic-bezier(0.25, 0.8, 0.35, 1) forwards;
   will-change: transform;
+  backface-visibility: hidden;
 }
 
-/* Elastic Bounce & Size Morph into Actual Date Pill Position */
+/* Elastic Spring Reveal for Actual Date Pill (Pure GPU transform, zero width/height layout thrashing) */
 @keyframes pillBounceMorph {
   0% {
-    transform: translate(-50%, -50%) translateY(0px) scale(1.22, 0.78);
+    transform: translate3d(-50%, -50%, 0) scale3d(0.55, 0.55, 1);
   }
-  30% {
-    transform: translate(-50%, -50%) translateY(-20px) scale(0.90, 1.10);
+  42% {
+    transform: translate3d(-50%, calc(-50% - 10px), 0) scale3d(1.08, 0.94, 1);
   }
-  58% {
-    transform: translate(-50%, -50%) translateY(3px) scale(1.06, 0.94);
-  }
-  78% {
-    transform: translate(-50%, -50%) translateY(-5px) scale(0.98, 1.02);
-  }
-  92% {
-    transform: translate(-50%, -50%) translateY(1px) scale(1.01, 0.99);
+  70% {
+    transform: translate3d(-50%, calc(-50% + 2px), 0) scale3d(0.98, 1.03, 1);
   }
   100% {
-    transform: translate(-50%, -50%) translateY(0px) scale(1, 1);
+    transform: translate3d(-50%, -50%, 0) scale3d(1, 1, 1);
   }
 }
 
 .animate-pill-bounce-morph {
-  animation: pillBounceMorph 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, width, height;
+  animation: pillBounceMorph 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
 }
 
 /* Custom Soft Shadows and Ambient Glows matching the photo */

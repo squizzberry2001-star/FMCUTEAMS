@@ -127,13 +127,15 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
   focusTrigger,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const hasMountedSelectedRef = useRef(false);
   // Multi-week horizontal scrollable days
   const { days, isEightPillsActualWeek } = useMemo(
     () => getScrollableCalendarDays(baseDate),
     [baseDate]
   );
 
-  // Helper untuk memastikan minggu aktif sejajar dari hari Senin di sisi kiri layar
+  // Helper untuk memastikan minggu aktif sejajar tepat dari hari Senin di sisi kiri container
+  // (Menggunakan getBoundingClientRect agar akurat 100% baik di Mobile maupun Desktop yang memiliki sidebar!)
   const focusOnWeekStart = (smooth: boolean, preferSelected: boolean = true) => {
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -159,7 +161,9 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
     }
 
     if (startEl) {
-      const scrollPos = Math.max(0, startEl.offsetLeft);
+      const contRect = container.getBoundingClientRect();
+      const elRect = startEl.getBoundingClientRect();
+      const scrollPos = Math.max(0, Math.round(container.scrollLeft + (elRect.left - contRect.left)));
       if (smooth) {
         container.scrollTo({ left: scrollPos, behavior: 'smooth' });
       } else {
@@ -171,7 +175,7 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
   useEffect(() => {
     focusOnWeekStart(false);
     const rafId = window.requestAnimationFrame(() => focusOnWeekStart(false));
-    const timerId = window.setTimeout(() => focusOnWeekStart(false), 80);
+    const timerId = window.setTimeout(() => focusOnWeekStart(false), 60);
     return () => {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timerId);
@@ -184,14 +188,18 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
   }, [focusTrigger]);
 
   useEffect(() => {
-    // Saat tanggal berubah, sejajarkan ke Senin minggu tanggal tersebut
+    // Hindari smooth-scroll lambat saat initial mount agar SplashScreen mengukur posisi final instan
+    if (!hasMountedSelectedRef.current) {
+      hasMountedSelectedRef.current = true;
+      return;
+    }
     focusOnWeekStart(true, true);
   }, [selectedDate]);
 
   return (
     <div
       ref={scrollContainerRef}
-      className={`flex items-center overflow-x-auto py-2 no-scrollbar scroll-smooth w-full select-none snap-x snap-mandatory ${
+      className={`relative flex items-center overflow-x-auto py-2 no-scrollbar w-full select-none snap-x snap-mandatory ${
         isEightPillsActualWeek ? 'gap-1 sm:gap-1.5' : 'gap-1.5'
       }`}
     >

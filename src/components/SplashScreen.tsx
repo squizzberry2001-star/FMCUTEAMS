@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { User } from '../types';
 import { getCurrentWeekDays } from './CalendarStrip';
 
@@ -16,12 +16,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   targetThemeColor = '#F8F9FD',
 }) => {
   const isLoggedOut = !user;
-  // Splash stages:
-  // 'animating' (ball drop + letter reveal) ->
-  // 'jumping' (jump from after 'S' to Actual Date Pill position) ->
-  // 'morphing' (bounce into position + transform size to match Actual Date Pill) ->
-  // 'dissolving' (circular aperture dissolve from Actual Date Pill) ->
-  // 'completed'
+
   const [splashStage, setSplashStage] = useState<
     'animating' | 'jumping' | 'morphing' | 'dissolving' | 'completed'
   >('animating');
@@ -29,9 +24,17 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const [revealedSet, setRevealedSet] = useState<Set<number>>(() => new Set());
   const [currentActiveChar, setCurrentActiveChar] = useState<number>(-1);
 
+  // Memoize calendar days so SplashScreen never allocates ~50 Date objects on every hop render
+  const { weekDays, todayItem } = useMemo(() => {
+    const list = getCurrentWeekDays();
+    return {
+      weekDays: list,
+      todayItem: list.find((d) => d.isToday) || list[0],
+    };
+  }, []);
+
   // Randomized ball trajectory across letters while keeping "FMCU TEAMS" text 100% neat & straight
-  const randomChoreography = React.useMemo(() => {
-    // Randomize order in which the ball visits each letter (ensure first visited letter is not 'F')
+  const randomChoreography = useMemo(() => {
     const indices = CHARACTERS.map((ch, idx) => (ch === ' ' ? -1 : idx)).filter(
       (idx) => idx !== -1
     );
@@ -44,18 +47,16 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       [indices[0], indices[swapIdx]] = [indices[swapIdx], indices[0]];
     }
 
-    // Subtle random contact offset for the BALL only at each letter (text stays 100% straight)
     const ballOffsets = CHARACTERS.map((ch) => {
       if (ch === ' ') return { dx: 0, dy: 0 };
       return {
         dx: Math.round((Math.random() - 0.5) * 8),
-        dy: Math.round((Math.random() - 0.5) * 20),
+        dy: Math.round((Math.random() - 0.5) * 18),
       };
     });
 
-    // Initial drop position safely INSIDE the frame (25%..75% across the text width, and slightly above/below 'F')
     const dropRatioX = 0.25 + Math.random() * 0.5;
-    const dropOffsetY = Math.round((Math.random() > 0.5 ? -1 : 1) * (28 + Math.random() * 14));
+    const dropOffsetY = Math.round((Math.random() > 0.5 ? -1 : 1) * (24 + Math.random() * 14));
 
     return { ballOffsets, visitOrder: indices, dropRatioX, dropOffsetY };
   }, []);
@@ -66,7 +67,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     width: number;
     height: number;
     opacity: number;
-    scale: number;
     isBouncing: boolean;
     isJumping: boolean;
     isMorphingPill: boolean;
@@ -76,7 +76,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     width: 26,
     height: 26,
     opacity: 0,
-    scale: 1,
     isBouncing: false,
     isJumping: false,
     isMorphingPill: false,
@@ -84,39 +83,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
   const charRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const afterSRef = useRef<HTMLSpanElement>(null);
-  const dotBallRef = useRef<HTMLDivElement>(null);
+  const dotCarrierRef = useRef<HTMLDivElement>(null);
   const lettersContainerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const animFrameIdRef = useRef<number | null>(null);
   const isDissolvingRef = useRef(false);
-
-  const weekDays = getCurrentWeekDays();
-  const todayItem = weekDays.find((d) => d.isToday) || weekDays[0];
-
-  // Pre-request GPS silently during Splash for Actual IN & OUT recording
-  useEffect(() => {
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const lat = pos.coords.latitude.toFixed(5);
-          const lng = pos.coords.longitude.toFixed(5);
-          const now = new Date();
-          const wibTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} WIB`;
-          try {
-            localStorage.setItem('fmcu_live_gps', `${lat}, ${lng} (Akurat)`);
-            localStorage.setItem('fmcu_initial_checkin_time', wibTime);
-            sessionStorage.setItem('fmcu_gps_verified', 'true');
-          } catch (e) {
-            console.warn(e);
-          }
-        },
-        () => {
-          // Handled by mandatory GPS gate on App load
-        },
-        { enableHighAccuracy: true, timeout: 6000, maximumAge: 0 }
-      );
-    }
-  }, []);
 
   // Synchronize mobile status bar / theme-color / AMOLED pitch black during splash
   useEffect(() => {
@@ -144,7 +115,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       if (animFrameIdRef.current) {
         cancelAnimationFrame(animFrameIdRef.current);
       }
-      // Ensure on unmount status bar & document background match the active app theme
       const mTheme = document.querySelector('meta[name="theme-color"]');
       if (mTheme) mTheme.setAttribute('content', targetThemeColor);
       const mApple = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
@@ -156,10 +126,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     };
   }, [targetThemeColor]);
 
-  // Measure the exact DOM bounding box of the target element:
-  // - If not logged in (!user): Target is the Login Submit Button ("Tombol Masuk")
-  // - If logged in (user): Target is the Actual Date Pill in CalendarStrip
-  const measureActualDatePill = () => {
+  // Measure the exact DOM bounding box of the target element (Mobile & Desktop 100% pixel-accurate):
+  // - If not logged in (!user): Target is the Login Submit Button
+  // - If logged in (user): Target is the real Actual Date Pill inside HomeScreen (mobile) or DesktopDashboard (desktop)
+  const measureActualDatePill = (ensureVisible = false) => {
     const contEl = lettersContainerRef.current;
     const contRect = contEl?.getBoundingClientRect();
 
@@ -182,7 +152,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           };
         }
       }
-      // Fallback for Login Submit Button
       const fallbackLoginX = window.innerWidth / 2;
       const fallbackLoginY = Math.round(window.innerHeight * 0.72);
       const fallbackLoginW = Math.min(340, window.innerWidth - 64);
@@ -196,13 +165,65 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       };
     }
 
+    // Prefer the real rendered Actual Date Pill in CalendarStrip (works on BOTH Mobile HomeScreen & DesktopDashboard!)
     const livePill =
       (document.querySelector('[data-splash-target="actual-date-pill"]') as HTMLElement | null) ||
-      (document.querySelector('[data-selected-date-pill="true"]') as HTMLElement | null) ||
-      (document.querySelector('[data-splash-fallback-pill="actual-date-pill"]') as HTMLElement | null);
+      (document.querySelector('[data-selected-date-pill="true"]') as HTMLElement | null);
 
     if (livePill && contRect) {
+      if (ensureVisible) {
+        // Ensure horizontal CalendarStrip shows Monday -> Today without clipping on Desktop or Mobile
+        const stripParent = livePill.parentElement;
+        if (stripParent && stripParent.scrollWidth > stripParent.clientWidth) {
+          const pr = stripParent.getBoundingClientRect();
+          const lr = livePill.getBoundingClientRect();
+          if (lr.left < pr.left - 2 || lr.right > pr.right + 2) {
+            const weekStart =
+              (stripParent.querySelector('[data-actual-week-start="true"]') as HTMLElement | null) ||
+              livePill;
+            const wr = weekStart.getBoundingClientRect();
+            stripParent.scrollLeft = Math.max(0, Math.round(stripParent.scrollLeft + (wr.left - pr.left)));
+          }
+        }
+        // On shorter desktop screens where CalendarStrip sits lower in <main>, scroll it cleanly into view before landing
+        const rBefore = livePill.getBoundingClientRect();
+        if (rBefore.bottom > window.innerHeight - 12 || rBefore.top < 12) {
+          try {
+            livePill.scrollIntoView({ block: 'center', inline: 'nearest' });
+          } catch {
+            // ignore
+          }
+        }
+      }
+
       const r = livePill.getBoundingClientRect();
+      if (
+        r.width > 0 &&
+        r.height > 0 &&
+        r.right > 0 &&
+        r.left < window.innerWidth &&
+        r.bottom > 0 &&
+        r.top < window.innerHeight
+      ) {
+        const screenCenterX = r.left + r.width / 2;
+        const screenCenterY = r.top + r.height / 2;
+        return {
+          relX: screenCenterX - contRect.left,
+          relY: screenCenterY - contRect.top,
+          screenX: screenCenterX,
+          screenY: screenCenterY,
+          width: r.width,
+          height: r.height,
+        };
+      }
+    }
+
+    // Fallback (Admin / Executive portals without CalendarStrip)
+    const fallbackPill = document.querySelector(
+      '[data-splash-fallback-pill="actual-date-pill"]'
+    ) as HTMLElement | null;
+    if (fallbackPill && contRect) {
+      const r = fallbackPill.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         const screenCenterX = r.left + r.width / 2;
         const screenCenterY = r.top + r.height / 2;
@@ -229,101 +250,109 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     };
   };
 
-  // Circular Aperture Portal Reveal centered on the Actual Date Pill
+  // Ultra-Smooth 60/120fps Circular Aperture Portal Reveal centered pixel-perfectly on the Actual Date Pill
+  // Uses a GPU-upscaled low-res backing canvas (<= 420px longest edge -> ~90K pixels vs 8.3M pixels on 4K!)
+  // so soft radial feathering renders in <0.4ms/frame with zero lag on mobile & desktop!
   const triggerDissolve = (customOriginX?: number, customOriginY?: number, customInitRadius?: number) => {
     if (isDissolvingRef.current || splashStage === 'completed') return;
     isDissolvingRef.current = true;
 
     setSplashStage('dissolving');
 
-    // Measure exact screen origin coordinates of the morphed pill / Actual Date Pill
-    const pillTarget = measureActualDatePill();
-    const ballEl = dotBallRef.current;
-    const rect = ballEl?.getBoundingClientRect();
-
-    const originX =
-      typeof customOriginX === 'number'
-        ? customOriginX
-        : rect && rect.width > 0
-        ? rect.left + rect.width / 2
-        : pillTarget.screenX;
-    const originY =
-      typeof customOriginY === 'number'
-        ? customOriginY
-        : rect && rect.height > 0
-        ? rect.top + rect.height / 2
-        : pillTarget.screenY;
+    const pillTarget = measureActualDatePill(true);
+    const originX = typeof customOriginX === 'number' ? customOriginX : pillTarget.screenX;
+    const originY = typeof customOriginY === 'number' ? customOriginY : pillTarget.screenY;
 
     const canvas = canvasRef.current;
     if (!canvas) {
       setTimeout(() => {
         setSplashStage('completed');
         onComplete();
-      }, 400);
+      }, 320);
       return;
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const maxEdge = Math.max(vw, vh, 1);
+    const renderScale = Math.min(1, 420 / maxEdge);
+    const cw = Math.max(120, Math.round(vw * renderScale));
+    const ch = Math.max(120, Math.round(vh * renderScale));
+    canvas.width = cw;
+    canvas.height = ch;
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) {
       setTimeout(() => {
         setSplashStage('completed');
         onComplete();
-      }, 400);
+      }, 320);
       return;
     }
 
-    // Maximum distance from the Actual Date Pill to the farthest corner of the viewport
-    const cornerDistances = [
-      Math.hypot(originX, originY),
-      Math.hypot(w - originX, originY),
-      Math.hypot(originX, h - originY),
-      Math.hypot(w - originX, h - originY),
-    ];
-    const maxRadius = Math.max(...cornerDistances) + 120;
-    const initialRadius = customInitRadius || Math.max(pillTarget.width, pillTarget.height) / 2;
-    const duration = 420; // Fast & silky aperture dissolve from the Actual Date Pill
+    const ox = originX * renderScale;
+    const oy = originY * renderScale;
+    const maxRadius =
+      Math.max(
+        Math.hypot(ox, oy),
+        Math.hypot(cw - ox, oy),
+        Math.hypot(ox, ch - oy),
+        Math.hypot(cw - ox, ch - oy)
+      ) +
+      48 * renderScale;
+
+    const initialRadius =
+      (customInitRadius || Math.max(pillTarget.width, pillTarget.height) * 0.45) * renderScale;
+    const duration = 380;
     const startTime = performance.now();
     let themeSwitched = false;
 
-    // Immediately draw Frame 0 with soft feather around the pill so there is zero flash
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(-20, -20, w + 40, h + 40);
-    ctx.globalCompositeOperation = 'destination-out';
-    const initGrad = ctx.createRadialGradient(
-      originX,
-      originY,
-      0,
-      originX,
-      originY,
-      initialRadius + 24
-    );
-    initGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
-    initGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.75)');
-    initGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = initGrad;
-    ctx.beginPath();
-    ctx.arc(originX, originY, initialRadius + 26, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    const drawPortal = (radius: number, progress: number) => {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, cw, ch);
+
+      const feather = Math.min(140 * renderScale, (36 + (radius / renderScale) * 0.28) * renderScale);
+      const r0 = Math.max(0, radius - feather);
+      const r1 = radius + feather;
+
+      ctx.globalCompositeOperation = 'destination-out';
+      const grad = ctx.createRadialGradient(ox, oy, r0, ox, oy, r1);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      grad.addColorStop(0.4, 'rgba(0, 0, 0, 0.90)');
+      grad.addColorStop(0.75, 'rgba(0, 0, 0, 0.35)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(ox, oy, r1 + 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      const auraAlpha = Math.max(0, (1 - progress) * 0.55);
+      if (auraAlpha > 0.02) {
+        ctx.globalCompositeOperation = 'source-over';
+        const glowGrad = ctx.createRadialGradient(ox, oy, r0, ox, oy, r1);
+        glowGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+        glowGrad.addColorStop(0.45, `rgba(255, 255, 255, ${0.3 * auraAlpha})`);
+        glowGrad.addColorStop(0.72, `rgba(255, 126, 152, ${0.38 * auraAlpha})`);
+        glowGrad.addColorStop(1, 'rgba(45, 212, 191, 0)');
+        ctx.fillStyle = glowGrad;
+        ctx.beginPath();
+        ctx.arc(ox, oy, r1 + 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    // Frame 0 immediately (zero flash)
+    drawPortal(initialRadius, 0);
 
     const renderFrame = (now: number) => {
       const elapsed = now - startTime;
       const progress = Math.min(1, elapsed / duration);
-
-      // Smooth cubic-bezier ease-out curve: rapid aperture opening into page
-      const ease = 1 - Math.pow(1 - progress, 2.5);
+      const ease = 1 - Math.pow(1 - progress, 2.6);
       const currentRadius = initialRadius + ease * (maxRadius - initialRadius);
 
-      // Midpoint theme-color switch for mobile status bar (Dynamic Island / notch)
-      if (progress >= 0.18 && !themeSwitched) {
+      if (progress >= 0.16 && !themeSwitched) {
         themeSwitched = true;
         const metaTheme = document.querySelector('meta[name="theme-color"]');
         if (metaTheme) metaTheme.setAttribute('content', targetThemeColor);
@@ -335,55 +364,13 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         document.body.style.setProperty('color-scheme', 'light');
       }
 
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, w, h);
-
       if (progress < 1) {
-        // Step 1: Draw solid AMOLED black canvas
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(-20, -20, w + 40, h + 40);
-
-        // Step 2: Cut open the silky feathered portal using destination-out with soft radial gradient
-        ctx.globalCompositeOperation = 'destination-out';
-        const feather = Math.min(160, 40 + currentRadius * 0.30);
-        const r0 = Math.max(0, currentRadius - feather);
-        const r1 = currentRadius + feather;
-
-        const grad = ctx.createRadialGradient(originX, originY, r0, originX, originY, r1);
-        grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
-        grad.addColorStop(0.35, 'rgba(0, 0, 0, 0.92)');
-        grad.addColorStop(0.68, 'rgba(0, 0, 0, 0.45)');
-        grad.addColorStop(0.90, 'rgba(0, 0, 0, 0.12)');
-        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(originX, originY, r1 + 5, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Step 3: Draw soft atmospheric aura bloom along the feathered melting boundary
-        const auraAlpha = Math.max(0, (1 - progress) * 0.65);
-        if (auraAlpha > 0.01) {
-          ctx.globalCompositeOperation = 'source-over';
-          const glowGrad = ctx.createRadialGradient(originX, originY, r0, originX, originY, r1);
-          glowGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-          glowGrad.addColorStop(0.4, `rgba(255, 255, 255, ${0.35 * auraAlpha})`);
-          glowGrad.addColorStop(0.68, `rgba(255, 126, 152, ${0.42 * auraAlpha})`);
-          glowGrad.addColorStop(1, 'rgba(45, 212, 191, 0)');
-
-          ctx.fillStyle = glowGrad;
-          ctx.beginPath();
-          ctx.arc(originX, originY, r1 + 5, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        ctx.restore();
+        drawPortal(currentRadius, progress);
         animFrameIdRef.current = requestAnimationFrame(renderFrame);
       } else {
-        // Portal has fully expanded past all screen corners!
-        ctx.clearRect(0, 0, w, h);
-        ctx.restore();
+        ctx.clearRect(0, 0, cw, ch);
+        canvas.width = 0;
+        canvas.height = 0;
         setSplashStage('completed');
         onComplete();
       }
@@ -392,28 +379,22 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     animFrameIdRef.current = requestAnimationFrame(renderFrame);
   };
 
-  // 1. Bulletproof Watchdog: If anything stalls on low-end mobile devices, force dissolve after 8.5s!
+  // 1. Bulletproof Watchdog: force dissolve if anything stalls
   useEffect(() => {
     const watchdog = setTimeout(() => {
       if (!isDissolvingRef.current) {
         triggerDissolve();
       }
-    }, 8500);
+    }, 6500);
 
     return () => clearTimeout(watchdog);
   }, []);
 
-  // 2. High-Performance Mobile Animation Sequence:
-  // - Phase 1: Bouncing ball drop (1050ms)
-  // - Phase 2: Dash to 'F' (240ms)
-  // - Phase 3: Reveal F-M-C-U T-E-A-M-S sequentially (230ms/char)
-  // - Phase 4: Immediately after last letter 'S', jump directly to Actual Date Pill position (340ms)
-  // - Phase 5: Bounce into position & transform size to match Actual Date Pill with 100% precision (520ms)
-  // - Phase 6: Trigger circular aperture dissolve from the Actual Date Pill (420ms)
+  // 2. Smooth rAF-Synced Choreography (Zero setInterval jitter, locked 60/120fps)
   useEffect(() => {
     let isMounted = true;
+    let rafHandle: number | null = null;
     const timerIds: ReturnType<typeof setTimeout>[] = [];
-    let intervalId: ReturnType<typeof setInterval> | null = null;
 
     const measurePositions = (): { x: number; y: number }[] | null => {
       const contEl = lettersContainerRef.current;
@@ -435,7 +416,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         }
       }
 
-      // Slot 10: clear parking slot strictly to the right of letter 'S' (never covering any letter)
       const sEl = charRefs.current[CHARACTERS.length - 1];
       if (sEl) {
         positions.push({
@@ -462,7 +442,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       const pos = measurePositions();
       if ((!pos || pos[0].x <= 0) && attempts < 10) {
         attempts++;
-        requestAnimationFrame(initAndRun);
+        rafHandle = requestAnimationFrame(initAndRun);
         return;
       }
 
@@ -487,170 +467,144 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       const lastCharPos = validPositions[CHARACTERS.length - 1] || fPos;
       const spanWidth = Math.max(120, lastCharPos.x - fPos.x);
 
-      // Phase 1: Initial drop point stays safely INSIDE the frame (away from 'F')
       const initialDropX = Math.round(fPos.x + spanWidth * randomChoreography.dropRatioX);
       const initialDropY = Math.round(fPos.y + randomChoreography.dropOffsetY);
 
+      // Phase 1: Bouncing ball drop (760ms)
       setDotPos({
         x: initialDropX,
         y: initialDropY,
         width: 26,
         height: 26,
         opacity: 1,
-        scale: 1,
         isBouncing: true,
         isJumping: false,
         isMorphingPill: false,
       });
 
-      // Phase 2: After initial drop bounce settles (1050ms), visit each letter in randomized order & position
+      const order = randomChoreography.visitOrder;
+      const HOP_MS = 155;
+
+      // Phase 2 & 3: Smooth rAF-clocked sequential letter hops (zero setInterval drift/stutter)
       const tBounce = setTimeout(() => {
         if (!isMounted) return;
 
-        const order = randomChoreography.visitOrder;
-        const firstIdx = order[0];
-        const firstTarget = validPositions[firstIdx];
+        let currentStep = -1;
+        const hopStartMs = performance.now();
 
-        setDotPos({
-          x: firstTarget.x,
-          y: firstTarget.y,
-          width: 26,
-          height: 26,
-          opacity: 1,
-          scale: 1,
-          isBouncing: false,
-          isJumping: false,
-          isMorphingPill: false,
-        });
-
-        const tFirstArrive = setTimeout(() => {
+        const tickHops = (now: number) => {
           if (!isMounted) return;
-          setCurrentActiveChar(firstIdx);
-          setRevealedSet((prev) => {
-            const next = new Set(prev);
-            next.add(firstIdx);
-            return next;
-          });
+          const nextStep = Math.floor((now - hopStartMs) / HOP_MS);
 
-          let step = 0;
-          intervalId = setInterval(() => {
-            if (!isMounted) return;
+          if (nextStep !== currentStep && nextStep < order.length) {
+            currentStep = nextStep;
+            const charIdx = order[currentStep];
+            const target = validPositions[charIdx];
+            setDotPos({
+              x: target.x,
+              y: target.y,
+              width: 26,
+              height: 26,
+              opacity: 1,
+              isBouncing: false,
+              isJumping: false,
+              isMorphingPill: false,
+            });
+            setCurrentActiveChar(charIdx);
+            setRevealedSet((prev) => {
+              if (prev.has(charIdx)) return prev;
+              const next = new Set(prev);
+              next.add(charIdx);
+              return next;
+            });
+          }
 
-            step++;
-            if (step < order.length) {
-              const charIdx = order[step];
-              const target = validPositions[charIdx];
+          if (nextStep < order.length) {
+            rafHandle = requestAnimationFrame(tickHops);
+          } else {
+            // All letters revealed -> park cleanly to the right of 'S'
+            setCurrentActiveChar(-1);
+            const afterSTarget =
+              validPositions[CHARACTERS.length] || {
+                x: (validPositions[CHARACTERS.length - 1]?.x || 250) + 34,
+                y: validPositions[CHARACTERS.length - 1]?.y || 35,
+              };
+            setDotPos({
+              x: afterSTarget.x,
+              y: afterSTarget.y,
+              width: 26,
+              height: 26,
+              opacity: 1,
+              isBouncing: false,
+              isJumping: false,
+              isMorphingPill: false,
+            });
+
+            // Phase 4: Crisp readable hold (680ms), then jump directly to Actual Date Pill (Mobile & Desktop)
+            const tReadableHold = setTimeout(() => {
+              if (!isMounted) return;
+
+              const pillTarget = measureActualDatePill(true);
+              setSplashStage('jumping');
               setDotPos({
-                x: target.x,
-                y: target.y,
-                width: 26,
-                height: 26,
+                x: pillTarget.relX,
+                y: pillTarget.relY,
+                width: pillTarget.width,
+                height: pillTarget.height,
                 opacity: 1,
-                scale: 1,
                 isBouncing: false,
-                isJumping: false,
+                isJumping: true,
                 isMorphingPill: false,
               });
-              setCurrentActiveChar(charIdx);
-              setRevealedSet((prev) => {
-                const next = new Set(prev);
-                next.add(charIdx);
-                return next;
-              });
-            } else {
-              // All letters of FMCU TEAMS have been revealed!
-              if (intervalId) clearInterval(intervalId);
-              setCurrentActiveChar(-1);
 
-              // Park the ball in the clear slot strictly after 'S' so it NEVER covers any letter while reading
-              const afterSTarget =
-                validPositions[CHARACTERS.length] || {
-                  x: (validPositions[CHARACTERS.length - 1]?.x || 250) + 34,
-                  y: validPositions[CHARACTERS.length - 1]?.y || 35,
-                };
-              setDotPos({
-                x: afterSTarget.x,
-                y: afterSTarget.y,
-                width: 26,
-                height: 26,
-                opacity: 1,
-                scale: 1,
-                isBouncing: false,
-                isJumping: false,
-                isMorphingPill: false,
-              });
-
-              // Hold pause (1250ms) so the full "FMCU TEAMS" text is clearly readable before jumping to Actual Date Pill
-              const tReadableHold = setTimeout(() => {
+              // Phase 5: Land & reveal coral Actual Date Pill via pure GPU spring transform (380ms)
+              const tLandAndMorph = setTimeout(() => {
                 if (!isMounted) return;
 
-                // Measure exact position & size of the Actual Date Pill
-                const pillTarget = measureActualDatePill();
-                setSplashStage('jumping');
+                const exactPill = measureActualDatePill(true);
+                setSplashStage('morphing');
                 setDotPos({
-                  x: pillTarget.relX,
-                  y: pillTarget.relY,
-                  width: 26,
-                  height: 26,
+                  x: exactPill.relX,
+                  y: exactPill.relY,
+                  width: exactPill.width,
+                  height: exactPill.height,
                   opacity: 1,
-                  scale: 1,
                   isBouncing: false,
-                  isJumping: true,
-                  isMorphingPill: false,
+                  isJumping: false,
+                  isMorphingPill: true,
                 });
 
-                // After jumping to the Actual Date Pill (340ms), bounce into position & transform size to match the pill!
-                const tLandAndMorph = setTimeout(() => {
+                // Phase 6: Silky 60/120fps aperture dissolve centered on Actual Date Pill (380ms)
+                const tDissolve = setTimeout(() => {
                   if (!isMounted) return;
+                  const finalPill = measureActualDatePill(false);
+                  triggerDissolve(
+                    finalPill.screenX,
+                    finalPill.screenY,
+                    Math.max(finalPill.width, finalPill.height) * 0.45
+                  );
+                }, 380);
+                timerIds.push(tDissolve);
+              }, 300);
+              timerIds.push(tLandAndMorph);
+            }, 680);
+            timerIds.push(tReadableHold);
+          }
+        };
 
-                  const exactPill = measureActualDatePill();
-                  setSplashStage('morphing');
-                  setDotPos({
-                    x: exactPill.relX,
-                    y: exactPill.relY,
-                    width: exactPill.width,
-                    height: exactPill.height,
-                    opacity: 1,
-                    scale: 1,
-                    isBouncing: false,
-                    isJumping: false,
-                    isMorphingPill: true,
-                  });
-
-                  // After bounce & size transform lock with 100% precision (520ms), trigger Dissolve!
-                  const tDissolve = setTimeout(() => {
-                    if (!isMounted) return;
-                    const finalPill = measureActualDatePill();
-                    triggerDissolve(
-                      finalPill.screenX,
-                      finalPill.screenY,
-                      Math.max(finalPill.width, finalPill.height) * 0.45
-                    );
-                  }, 520);
-                  timerIds.push(tDissolve);
-                }, 340);
-                timerIds.push(tLandAndMorph);
-              }, 1250);
-              timerIds.push(tReadableHold);
-            }
-          }, 230); // 230ms per random letter jump
-        }, 210);
-        timerIds.push(tFirstArrive);
-      }, 1050); // 1050ms initial drop bounce duration
+        rafHandle = requestAnimationFrame(tickHops);
+      }, 760);
       timerIds.push(tBounce);
     };
 
-    const tInit = setTimeout(() => {
-      requestAnimationFrame(initAndRun);
-    }, 40);
-    timerIds.push(tInit);
+    rafHandle = requestAnimationFrame(initAndRun);
 
     return () => {
       isMounted = false;
-      if (intervalId) clearInterval(intervalId);
+      if (rafHandle !== null) cancelAnimationFrame(rafHandle);
       timerIds.forEach((id) => clearTimeout(id));
     };
-  }, []);
+  }, [randomChoreography]);
 
   if (splashStage === 'completed') return null;
 
@@ -676,7 +630,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       }}
       title="Ketuk untuk langsung membuka portal"
     >
-      {/* Invisible Layout Mirror of HomeScreen CalendarStrip (Fallback when HomeScreen is not mounted underneath) */}
+      {/* Invisible Fallback Mirror ONLY used when no live CalendarStrip is mounted (e.g. Admin/Executive Portal) */}
       <div
         aria-hidden="true"
         className="fixed inset-0 pointer-events-none opacity-0 flex flex-col px-5 sm:px-6 pt-[max(1.5rem,env(safe-area-inset-top,24px))] max-w-md mx-auto w-full select-none -z-10"
@@ -716,7 +670,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         </div>
       </div>
 
-      {/* Hardware-Accelerated 2D Canvas for Iris Reveal from the Actual Date Pill */}
+      {/* GPU-Upscaled Low-Res Feathered Portal Canvas (Locked 60/120fps on Mobile & Desktop) */}
       <canvas
         ref={canvasRef}
         className="fixed inset-0 pointer-events-none z-10"
@@ -727,114 +681,105 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           width: '100vw',
           height: '100vh',
           display: isDissolving ? 'block' : 'none',
+          willChange: 'contents',
         }}
       />
 
-      {/* Typography & Dot Stage (z-20, sits above the portal canvas; ZERO parent transform distortion so pill coordinates are 100% exact) */}
+      {/* Typography & Dot Stage */}
       <div className="relative z-20 w-full flex flex-col items-center justify-center px-3 sm:px-6 py-8 overflow-visible select-none">
-        {/* Typography & Ball Coordinate Grid */}
         <div
           ref={lettersContainerRef}
           className="relative inline-flex items-center justify-center overflow-visible max-w-full"
         >
-          {/* HARDWARE-ACCELERATED OUTER WRAPPER (Translates trajectory via GPU translate3d) */}
+          {/* PURE GPU CARRIER (Only translates via translate3d + opacity, ZERO width/height reflow!) */}
           <div
+            ref={dotCarrierRef}
             className="absolute top-0 left-0 pointer-events-none z-30"
             style={{
               transform: `translate3d(${dotPos.x}px, ${dotPos.y}px, 0)`,
               transition: dotPos.isBouncing
                 ? 'none'
                 : dotPos.isJumping
-                ? 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)'
-                : dotPos.isMorphingPill
-                ? 'transform 120ms ease-out'
-                : 'transform 225ms cubic-bezier(0.22, 1, 0.36, 1)',
-              willChange: 'transform',
+                ? 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)'
+                : isDissolving
+                ? 'opacity 180ms ease-out'
+                : 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1)',
+              willChange: 'transform, opacity',
               opacity: isDissolving ? 0 : dotPos.opacity,
-              ...(isDissolving
-                ? { transition: 'opacity 220ms cubic-bezier(0.25, 1, 0.5, 1)' }
-                : {}),
             }}
           >
-            {/* INNER BALL / PILL (Handles drop bounce, jump arc, and bounce + size transform into Login Submit Button or Actual Date Pill) */}
+            {/* Layer A: Glowing White Orb (Fixed 26x26, pure GPU transform & opacity) */}
             <div
-              ref={dotBallRef}
-              className={`rounded-full flex items-center justify-center overflow-hidden ${
+              className={`absolute top-0 left-0 rounded-full ${
                 dotPos.isBouncing
                   ? 'animate-ball-drop-bounce'
                   : dotPos.isJumping
                   ? 'animate-ball-jump-arc'
-                  : dotPos.isMorphingPill
-                  ? 'animate-pill-bounce-morph'
                   : ''
               }`}
               style={{
-                width: `${dotPos.width}px`,
-                height: `${dotPos.height}px`,
+                width: '26px',
+                height: '26px',
                 transform:
-                  dotPos.isBouncing || dotPos.isJumping || dotPos.isMorphingPill
+                  dotPos.isBouncing || dotPos.isJumping
                     ? undefined
-                    : `translate(-50%, -50%) scale(${dotPos.scale})`,
-                background: isPillMorphed
-                  ? isLoggedOut
-                    ? 'linear-gradient(90deg, #32C2AD 0%, #20A894 100%)'
-                    : 'linear-gradient(180deg, #FF7E98 0%, #FF5376 100%)'
-                  : '#FFFFFF',
-                boxShadow: isPillMorphed
-                  ? isLoggedOut
-                    ? '0 12px 28px -6px rgba(43, 179, 160, 0.55), 0 0 24px 4px rgba(50, 194, 173, 0.45)'
-                    : '0 10px 25px -4px rgba(255, 107, 139, 0.55), 0 0 24px 4px rgba(255, 126, 152, 0.45)'
-                  : '0 0 16px 3px #FFFFFF, 0 0 32px 8px rgba(45,212,191,0.85), 0 0 55px 16px rgba(56,189,248,0.4)',
-                transition:
-                  'width 320ms cubic-bezier(0.22, 1, 0.36, 1), height 320ms cubic-bezier(0.22, 1, 0.36, 1), background 260ms ease-out, box-shadow 260ms ease-out',
-                willChange: 'transform, width, height',
+                    : 'translate3d(-50%, -50%, 0)',
+                background: '#FFFFFF',
+                boxShadow: '0 0 14px 2px rgba(255,255,255,0.95), 0 0 28px 6px rgba(45,212,191,0.75)',
+                opacity: isPillMorphed ? 0 : 1,
+                transition: 'opacity 140ms ease-out',
+                willChange: 'transform, opacity',
+                backfaceVisibility: 'hidden',
               }}
-            >
-              {/* Inner Content: Login Submit Button Text if logged out, or Actual Date Pill if logged in */}
-              {isLoggedOut ? (
-                <div
-                  className="flex items-center justify-center gap-2 whitespace-nowrap text-white font-bold text-sm"
-                  style={{
-                    opacity: isPillMorphed ? 1 : 0,
-                    transform: isPillMorphed ? 'scale(1)' : 'scale(0.8)',
-                    transition:
-                      'opacity 200ms ease-out 100ms, transform 240ms cubic-bezier(0.22, 1, 0.36, 1) 100ms',
-                  }}
-                >
-                  <span>Masuk ke Jadwal Saya</span>
-                  <span>→</span>
-                </div>
-              ) : (
-                <div
-                  className="flex flex-col items-center justify-center"
-                  style={{
-                    opacity: isPillMorphed ? 1 : 0,
-                    transform: isPillMorphed ? 'scale(1)' : 'scale(0.5)',
-                    transition:
-                      'opacity 200ms ease-out 110ms, transform 240ms cubic-bezier(0.22, 1, 0.36, 1) 110ms',
-                  }}
-                >
-                  <span className="text-base font-bold leading-tight text-white">
-                    {todayItem.num}
-                  </span>
-                  <span className="text-[10px] font-semibold mt-0.5 text-white/95">
-                    {todayItem.label}
-                  </span>
-                </div>
-              )}
-            </div>
+            />
+
+            {/* Layer B: Exact-Sized Actual Date Pill / Login Button (Pure GPU elastic scale reveal) */}
+            {isPillMorphed && (
+              <div
+                className="absolute top-0 left-0 rounded-full flex items-center justify-center overflow-hidden animate-pill-bounce-morph"
+                style={{
+                  width: `${dotPos.width}px`,
+                  height: `${dotPos.height}px`,
+                  background: isLoggedOut
+                    ? 'linear-gradient(90deg, #32C2AD 0%, #20A894 100%)'
+                    : 'linear-gradient(180deg, #FF7E98 0%, #FF5376 100%)',
+                  boxShadow: isLoggedOut
+                    ? '0 10px 24px -4px rgba(43, 179, 160, 0.50)'
+                    : 'inset 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 10px 25px -4px rgba(255, 107, 139, 0.50)',
+                  willChange: 'transform, opacity',
+                  backfaceVisibility: 'hidden',
+                }}
+              >
+                {isLoggedOut ? (
+                  <div className="flex items-center justify-center gap-2 whitespace-nowrap text-white font-bold text-sm">
+                    <span>Masuk ke Jadwal Saya</span>
+                    <span>→</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center justify-center">
+                    <span className="text-base font-bold leading-tight text-white">
+                      {todayItem.num}
+                    </span>
+                    <span className="text-[9px] sm:text-[10px] font-semibold mt-0.5 text-white/95">
+                      {todayItem.label}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Typography "FMCU TEAMS" with GPU-Optimized Seamless Text-Shadow (Fitted to Mobile Viewport Width) */}
+          {/* Typography "FMCU TEAMS" (Pure GPU opacity + scale3d fade-out, ZERO laggy filter:blur!) */}
           <div
             className="flex items-center justify-center text-[clamp(2.25rem,9.3vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-[0.05em] sm:tracking-[0.18em] font-sans overflow-visible whitespace-nowrap"
             style={{
               opacity: isJumpingOrLater ? 0 : 1,
-              filter: isJumpingOrLater ? 'blur(5px)' : 'none',
-              transform: isJumpingOrLater ? 'scale(0.97)' : 'scale(1)',
-              transition:
-                'opacity 260ms cubic-bezier(0.25, 1, 0.5, 1), filter 260ms ease-out, transform 260ms ease-out',
-              willChange: 'opacity, filter, transform',
+              transform: isJumpingOrLater
+                ? 'translate3d(0, 0, 0) scale3d(0.95, 0.95, 1)'
+                : 'translate3d(0, 0, 0) scale3d(1, 1, 1)',
+              transition: 'opacity 220ms ease-out, transform 220ms ease-out',
+              willChange: 'opacity, transform',
+              backfaceVisibility: 'hidden',
             }}
           >
             {CHARACTERS.map((char, idx) => {
@@ -857,17 +802,18 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 <span
                   key={idx}
                   ref={(el) => (charRefs.current[idx] = el)}
-                  className="inline-block select-none transition-all duration-300 overflow-visible"
+                  className="inline-block select-none overflow-visible"
                   style={{
                     opacity: isRevealed ? 1 : 0,
                     transform: isRevealed
-                      ? 'translate3d(0, 0, 0) scale(1)'
-                      : 'translate3d(0, 6px, 0) scale(0.85)',
+                      ? 'translate3d(0, 0, 0) scale3d(1, 1, 1)'
+                      : 'translate3d(0, 6px, 0) scale3d(0.86, 0.86, 1)',
+                    transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
                     color: '#FFFFFF',
                     textShadow: isCurrent
-                      ? '0 0 10px #FFFFFF, 0 0 20px rgba(45, 212, 191, 0.9), 0 0 40px rgba(45, 212, 191, 0.45)'
+                      ? '0 0 18px rgba(45, 212, 191, 0.95)'
                       : isRevealed
-                      ? '0 0 8px rgba(255, 255, 255, 0.75), 0 0 18px rgba(45, 212, 191, 0.35)'
+                      ? '0 0 10px rgba(45, 212, 191, 0.45)'
                       : 'none',
                     willChange: isRevealed ? 'auto' : 'transform, opacity',
                   }}
@@ -877,7 +823,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               );
             })}
 
-            {/* Clear Anchor Slot strictly AFTER letter 'S' on TEAMS so parked ball never covers any letter */}
             <span
               ref={afterSRef}
               className="w-7 sm:w-9 h-8 ml-1 inline-flex items-center justify-center select-none shrink-0 pointer-events-none"

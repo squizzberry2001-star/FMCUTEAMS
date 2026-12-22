@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, Suspense, lazy } from 'react';
 import {
   Bell,
   Search,
@@ -34,8 +34,11 @@ import { ScheduleAgenda, User, SCHEDULE_CATEGORY_OPTIONS } from '../types';
 import { CalendarStrip, CalendarFocusTrigger } from './CalendarStrip';
 import { DeveloperFooter } from './DeveloperFooter';
 import { ScheduleCard } from './ScheduleCard';
-import { HistoryView } from './HistoryView';
 import { CalendarScheduleView } from './CalendarScheduleView';
+
+const HistoryView = lazy(() =>
+  import('./HistoryView').then((m) => ({ default: m.HistoryView }))
+);
 import { ProfileView } from './ProfileView';
 import { EmployeeStoriesBar } from './EmployeeStoriesBar';
 import { isSamePersonName, getStoresWithOwnership } from '../data/masterStoresData';
@@ -505,13 +508,15 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
             />
           ) : activeMenu === 'coverage' ? (
             /* Halaman Coverage Store & Leaderboard */
-            <HistoryView
-              user={user}
-              agendas={agendas}
-              users={users}
-              onSelectAgenda={onSelectAgenda}
-              onBack={() => setActiveMenu('dashboard')}
-            />
+            <Suspense fallback={null}>
+              <HistoryView
+                user={user}
+                agendas={agendas}
+                users={users}
+                onSelectAgenda={onSelectAgenda}
+                onBack={() => setActiveMenu('dashboard')}
+              />
+            </Suspense>
           ) : activeMenu === 'profile' ? (
             /* Halaman Akun & Pengaturan Profil Desktop (Lebar penuh, 2 kolom seimbang) */
             <ProfileView
