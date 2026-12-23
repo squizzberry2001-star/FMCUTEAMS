@@ -815,16 +815,28 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
             <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end flex-wrap sm:flex-nowrap">
               {!hasClosedSaveModalAfterSync ? (
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                  {/* Kirim Email Laporan Button */}
-                  <button
-                    type="button"
-                    onClick={() => setShowEmailModal(true)}
-                    className="h-10 sm:h-11 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0"
-                    title="Kirim Email Laporan Visit (PDF + CA Assignment)"
-                  >
-                    <Mail className="w-4 h-4 text-indigo-100 shrink-0" />
-                    <span className="whitespace-nowrap">Kirim Email</span>
-                  </button>
+                  {/* Kirim Email Laporan hanya tampil jika laporan sudah tersimpan di Drive (URL CA Assignment siap) */}
+                  {isReportSaved && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEmailModal(true)}
+                      className={`h-10 sm:h-11 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl text-white font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0 ${
+                        emailSentInfo
+                          ? 'bg-teal-600 hover:bg-teal-700'
+                          : 'bg-indigo-600 hover:bg-indigo-700'
+                      }`}
+                      title="Kirim Email Laporan Visit (PDF + CA Assignment)"
+                    >
+                      {emailSentInfo ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-200 shrink-0" />
+                      ) : (
+                        <Mail className="w-4 h-4 text-indigo-100 shrink-0" />
+                      )}
+                      <span className="whitespace-nowrap">
+                        {emailSentInfo ? 'Email Terkirim' : 'Kirim Email'}
+                      </span>
+                    </button>
+                  )}
 
                   {/* Primary Large & Proportional Save Button */}
                   <button
@@ -1081,9 +1093,18 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                 </h3>
 
                 <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
-                  Kirim email laporan kunjungan ke tim Store, Area Manager, Regional Manager, dan tim Operasional lengkap dengan lampiran{' '}
-                  <strong className="text-emerald-300">PDF Laporan</strong> +{' '}
-                  <strong className="text-emerald-300">CA Store Assignment (.xlsx)</strong>.
+                  {isReportSaved ? (
+                    <>
+                      Kirim email laporan kunjungan ke tim Store, Area Manager, Regional Manager, dan tim Operasional lengkap dengan lampiran{' '}
+                      <strong className="text-emerald-300">PDF Laporan</strong> +{' '}
+                      <strong className="text-emerald-300">CA Store Assignment (.xlsx)</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Simpan laporan ke <strong className="text-emerald-300">Google Drive</strong> terlebih dahulu agar link{' '}
+                      <strong className="text-emerald-300">CA Assignment Store</strong> otomatis siap sebelum mengirim email ke tim Store &amp; Operasional.
+                    </>
+                  )}
                 </p>
 
                 <div className="flex items-center gap-2 flex-wrap pt-0.5 text-[11px] text-slate-300">
@@ -1101,14 +1122,25 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowEmailModal(true)}
-                  className="w-full md:w-auto h-11 px-5 sm:px-6 rounded-2xl bg-gradient-to-r from-indigo-500 via-blue-600 to-teal-500 hover:brightness-110 text-white font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>{emailSentInfo ? 'Buka & Kirim Ulang Email' : 'Kirim Email Laporan'}</span>
-                </button>
+                {isReportSaved ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowEmailModal(true)}
+                    className="w-full md:w-auto h-11 px-5 sm:px-6 rounded-2xl bg-gradient-to-r from-indigo-500 via-blue-600 to-teal-500 hover:brightness-110 text-white font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{emailSentInfo ? 'Buka & Kirim Ulang Email' : 'Kirim Email Laporan'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleOpenGdriveSync}
+                    className="w-full md:w-auto h-11 px-5 sm:px-6 rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-[#009944] hover:brightness-110 text-white font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
+                  >
+                    <CloudUpload className="w-4 h-4" />
+                    <span>Simpan ke Drive Dulu</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
