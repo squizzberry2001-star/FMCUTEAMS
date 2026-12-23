@@ -1426,7 +1426,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                   <div className="flex items-center gap-2">
                     <Paperclip className="w-4 h-4 text-slate-600" />
                     <span className="text-xs font-black text-slate-800">
-                      Lampiran Otomatis (Auto-Attach)
+                      Lampiran
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${

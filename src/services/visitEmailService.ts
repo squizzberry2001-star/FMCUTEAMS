@@ -44,6 +44,8 @@ export interface VisitRecipientHints {
 export interface NormalizedVisitFinding {
   index: number;
   type: 'QSC' | 'OPI';
+  title?: string;
+  category?: string;
   auditFinding: string;
   operationalImpact: string;
   idealCondition: string;
@@ -329,6 +331,8 @@ export function extractVisitFindingsSummary(report: VisitReportData): VisitFindi
     all.push({
       index: all.length + 1,
       type,
+      title: stripFormatMarkers(obs.title || ''),
+      category: stripFormatMarkers(obs.category || ''),
       auditFinding: auditFinding || '-',
       operationalImpact,
       idealCondition,
@@ -372,22 +376,75 @@ function getGreetingByWibHour(): string {
         hour12: false,
       }).format(new Date())
     );
-    if (wibHour >= 4 && wibHour < 11) return 'Selamat Pagi';
-    if (wibHour >= 11 && wibHour < 15) return 'Selamat Siang';
-    if (wibHour >= 15 && wibHour < 18) return 'Selamat Sore';
-    return 'Selamat Malam';
+    if (wibHour >= 4 && wibHour < 11) return 'Selamat pagi';
+    if (wibHour >= 11 && wibHour < 15) return 'Selamat siang';
+    if (wibHour >= 15 && wibHour < 18) return 'Selamat sore';
+    return 'Selamat malam';
   } catch {
-    return 'Selamat Pagi/Siang';
+    return 'Selamat pagi';
   }
 }
 
-function summarizeCompactText(value: string, maxLen = 96): string {
+function summarizeCompactText(value: string, maxLen = 68): string {
   const clean = String(value || '')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .replace(/[.,;:\s]+$/, '');
   if (!clean || clean.length <= maxLen) return clean;
-  const sliced = clean.slice(0, maxLen).replace(/\s+\S*$/, '').trim();
+  const sliced = clean.slice(0, maxLen).replace(/\s+\S*$/, '').trim().replace(/[.,;:\s]+$/, '');
   return `${sliced || clean.slice(0, maxLen).trim()}…`;
+}
+
+/**
+ * Mengambil garis besar (inti masalah singkat 1 baris) dari tiap temuan observasi
+ * agar isi email padat, jelas, dan terasa natural seperti ditulis langsung oleh manusia.
+ */
+function extractFindingOutline(finding: NormalizedVisitFinding, maxLen = 68): string {
+  const title = String(finding.title || '').trim();
+  if (title && title.length >= 5 && !/^temuan\s*\d*$/i.test(title)) {
+    return summarizeCompactText(title, maxLen);
+  }
+
+  let text = String(finding.auditFinding || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Hapus awalan kalimat birokratis/filler agar langsung ke inti temuan
+  text = text.replace(
+    /^(?:pada\s+saat\s+kunjungan\s+)?(?:ditemukan\s+bahwa|ditemukan|terdapat\s+temuan|terdapat|temuan\s*[:\-]|masalah\s*[:\-])\s+/i,
+    ''
+  );
+
+  // Ambil kalimat/klausa inti pertama saja
+  const firstClause = text.split(/(?:\.\s+|;\s+|\n)/)[0]?.trim() || text;
+
+  // Jika diawali daftar panjang item dipisahkan koma (misal 4+ item produk), ringkas daftar + inti masalahnya
+  const predicateMatch = firstClause.match(
+    /^(.+?)\s+(memiliki|belum|tidak|ditemukan|perlu|rusak|kotor|hilang|kadaluarsa|kedaluwarsa|kurang|melebihi|bocor|mati|berkarat|kosong|berantakan|berdebu|terlihat|masih)\b(.*)$/i
+  );
+  if (predicateMatch && firstClause.length > maxLen) {
+    const subjectPart = predicateMatch[1].trim();
+    const verb = predicateMatch[2].trim();
+    const rest = predicateMatch[3].trim();
+    const commaItems = subjectPart
+      .split(/,|(?:\s+(?:dan|serta)\s+)/i)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (commaItems.length >= 3) {
+      const shortSubject = `${commaItems[0]}, ${commaItems[1]}, dll.`;
+      const condensed = `${shortSubject} ${verb} ${rest}`.replace(/\s+/g, ' ').trim();
+      return capitalizeFirst(summarizeCompactText(condensed, maxLen));
+    }
+  }
+
+  return capitalizeFirst(summarizeCompactText(firstClause, maxLen));
+}
+
+function capitalizeFirst(text: string): string {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
 export function buildVisitEmailDraft(
@@ -402,14 +459,12 @@ export function buildVisitEmailDraft(
   const preset: EmailTemplatePreset = options.preset || 'ringkas';
   const trialMode = options.trialMode !== false;
   const findings = extractVisitFindingsSummary(report);
-  const hints = resolveVisitRecipientHints(report);
 
-  const storeName = String(report.storeName || 'Store FamilyMart').trim();
-  const storeCode = String(report.storeCode || '-').trim();
+  const storeName = String(report.storeName || 'FamilyMart').trim();
+  const storeCode = String(report.storeCode || '').trim();
   const visitDateShort = formatIndonesianDate(report.visitDate, false);
   const dateCompact = formatDateDdMmYyyy(report.visitDate);
-  const visitorName = String(report.visitorName || 'Regional Bestie FMCU').trim();
-  const storeHead = hints.storeHead && hints.storeHead !== '-' ? hints.storeHead : '';
+  const visitorName = String(report.visitorName || 'Regional Bestie').trim();
 
   const directCaUrl =
     options.syncResult?.caSpreadsheetUrl ||
@@ -421,143 +476,112 @@ export function buildVisitEmailDraft(
 
   const trialPrefix = trialMode ? '[TRIAL] ' : '';
   const greeting = getGreetingByWibHour();
-  const findingCountSummary =
-    findings.all.length > 0
-      ? `${findings.all.length} temuan (${findings.qsc.length} QSC, ${findings.opi.length} OPI)`
-      : 'Zero Finding';
+  const subjectStoreLabel = storeCode ? `${storeName} (${storeCode})` : storeName;
 
   let subject = '';
   if (preset === 'followup') {
-    subject = `${trialPrefix}Follow-Up CA Store ${storeName} (${storeCode}) - Target ${
+    subject = `${trialPrefix}Follow-Up CA Store ${subjectStoreLabel} - ${
       findings.nearestDeadlineFormatted || dateCompact
     }`;
   } else {
-    subject = `${trialPrefix}Laporan Hasil Kunjungan Store ${storeName} (${storeCode}) - ${visitDateShort}`;
+    subject = `${trialPrefix}Laporan Kunjungan Store ${subjectStoreLabel} - ${visitDateShort}`;
   }
 
   const lines: string[] = [];
 
   if (preset === 'ringkas') {
-    lines.push(`${greeting},`);
-    lines.push(`Yth. Tim Store ${storeName} (${storeCode}),`);
+    lines.push(`${greeting} tim Store ${storeName},`);
     lines.push('');
 
     if (findings.all.length === 0) {
       lines.push(
-        `Terlampir Laporan Hasil Kunjungan Regional Bestie pada ${visitDateShort}. Tidak ditemukan temuan mayor (Zero Finding) — terima kasih atas konsistensi standar QSC & OPI toko.`
+        `Berikut saya kirimkan laporan hasil kunjungan Store ${storeName} tanggal ${visitDateShort}. Kondisi toko secara keseluruhan sudah baik dan tidak ada temuan mayor.`
       );
+      lines.push('');
+      lines.push('Terima kasih atas kerja samanya,');
+      lines.push(visitorName);
     } else {
       lines.push(
-        `Terlampir Laporan Hasil Kunjungan tanggal ${visitDateShort} beserta CA Store Assignment (${findingCountSummary}).`
+        `Berikut saya kirimkan laporan hasil kunjungan Store ${storeName} tanggal ${visitDateShort} beserta file CA perbaikan.`
       );
       lines.push('');
-      lines.push('Ringkasan Temuan:');
+      lines.push('Garis besar temuan yang perlu diperhatikan:');
       findings.all.forEach((f, idx) => {
-        const shortFinding = summarizeCompactText(f.auditFinding, 92);
-        const deadlinePart =
-          f.deadlineFormatted && f.deadlineFormatted !== '-'
-            ? ` (Target: ${f.deadlineFormatted})`
-            : '';
-        lines.push(`${idx + 1}. [${f.type}] ${shortFinding}${deadlinePart}`);
+        lines.push(`${idx + 1}. ${extractFindingOutline(f, 68)}`);
       });
       lines.push('');
-      lines.push('Mohon tindak lanjut perbaikan sesuai target tanggal pada lampiran CA.');
+      lines.push('Mohon dibantu perbaikannya sesuai target tanggal di file CA ya.');
+      if (hasDirectCaLink) {
+        lines.push(`Link CA: ${directCaUrl}`);
+      }
+      lines.push('');
+      lines.push('Terima kasih,');
+      lines.push(visitorName);
     }
-
-    if (hasDirectCaLink) {
-      lines.push(`Link CA Drive: ${directCaUrl}`);
-    }
-
-    lines.push('');
-    lines.push('Terima kasih,');
-    lines.push(visitorName);
-    lines.push('Regional Bestie — FamilyMart Indonesia');
   } else if (preset === 'followup') {
-    lines.push(`${greeting},`);
-    lines.push(
-      storeHead
-        ? `Yth. ${storeHead} & Tim Store ${storeName} (${storeCode}),`
-        : `Yth. Tim Store ${storeName} (${storeCode}),`
-    );
+    lines.push(`${greeting} tim Store ${storeName},`);
     lines.push('');
-    lines.push(
-      findings.all.length === 0
-        ? `Menindaklanjuti kunjungan tanggal ${visitDateShort}, tidak terdapat temuan mayor. Terlampir laporan hasil kunjungan untuk arsip toko.`
-        : `Menindaklanjuti kunjungan tanggal ${visitDateShort}, mohon segera menyelesaikan perbaikan ${findingCountSummary} (target terdekat: ${
-            findings.nearestDeadlineFormatted || '-'
-          }):`
-    );
 
-    if (findings.all.length > 0) {
+    if (findings.all.length === 0) {
+      lines.push(
+        `Menindaklanjuti kunjungan Store ${storeName} tanggal ${visitDateShort}, tidak ada temuan mayor yang perlu diperbaiki. Laporan lengkap sudah saya sertakan di email ini.`
+      );
+    } else {
+      lines.push(
+        `Menindaklanjuti kunjungan Store ${storeName} tanggal ${visitDateShort}, mohon dibantu penyelesaian beberapa poin utama berikut sesuai target di file CA:`
+      );
       lines.push('');
       findings.all.forEach((f, idx) => {
-        const shortFinding = summarizeCompactText(f.auditFinding, 86);
-        const deadlinePart =
-          f.deadlineFormatted && f.deadlineFormatted !== '-' ? ` — Batas: ${f.deadlineFormatted}` : '';
-        lines.push(`${idx + 1}. [${f.type}] ${shortFinding}${deadlinePart}`);
+        const outline = extractFindingOutline(f, 64);
+        const target =
+          f.deadlineFormatted && f.deadlineFormatted !== '-' ? ` (target ${f.deadlineFormatted})` : '';
+        lines.push(`${idx + 1}. ${outline}${target}`);
       });
       lines.push('');
-      lines.push(
-        'Mohon update progres & bukti perbaikan pada berkas CA Store Assignment terlampir.'
-      );
-    }
-
-    if (hasDirectCaLink) {
-      lines.push(`Link CA Drive: ${directCaUrl}`);
+      lines.push('Jika ada kendala saat perbaikan di lapangan, silakan kabari ya.');
+      if (hasDirectCaLink) {
+        lines.push(`Link CA: ${directCaUrl}`);
+      }
     }
 
     lines.push('');
     lines.push('Terima kasih,');
     lines.push(visitorName);
-    lines.push('Regional Bestie — FamilyMart Indonesia');
   } else {
-    // FORMAL SINGKAT
+    // FORMAL SINGKAT (Tetap natural & tidak kaku)
     lines.push(`${greeting},`);
-    lines.push(
-      storeHead
-        ? `Yth. Bapak/Ibu ${storeHead} & Tim Store ${storeName} (${storeCode}),`
-        : `Yth. Bapak/Ibu Store Head & Tim Store ${storeName} (${storeCode}),`
-    );
+    lines.push(`Yth. Tim Store ${storeName},`);
     lines.push('');
     lines.push(
-      `Dengan hormat, bersama email ini kami kirimkan Laporan Hasil Kunjungan Regional Bestie pada ${visitDateShort} beserta berkas CA Store Assignment (${findingCountSummary}).`
+      `Bersama email ini saya sampaikan laporan hasil kunjungan Store ${storeName} tanggal ${visitDateShort} beserta file CA perbaikan.`
     );
 
     if (findings.all.length === 0) {
       lines.push('');
       lines.push(
-        'Pada kunjungan ini tidak ditemukan temuan mayor (Zero Finding). Terima kasih atas kerja sama seluruh tim toko.'
+        'Pada kunjungan tersebut tidak ditemukan temuan mayor. Terima kasih atas konsistensi dan kerja sama tim.'
       );
     } else {
       lines.push('');
-      lines.push('Poin Temuan & Rencana Perbaikan:');
+      lines.push('Garis besar hasil observasi:');
       findings.all.forEach((f, idx) => {
-        const shortFinding = summarizeCompactText(f.auditFinding, 90);
-        const shortAction =
-          f.actionPlan && f.actionPlan !== '-' ? summarizeCompactText(f.actionPlan, 90) : '';
-        const deadlinePart =
-          f.deadlineFormatted && f.deadlineFormatted !== '-' ? f.deadlineFormatted : '-';
-        lines.push(`${idx + 1}. [${f.type}] ${shortFinding}`);
-        if (shortAction) {
-          lines.push(`   Perbaikan: ${shortAction} (Target: ${deadlinePart})`);
-        } else {
-          lines.push(`   Target: ${deadlinePart}`);
-        }
+        const outline = extractFindingOutline(f, 66);
+        const target =
+          f.deadlineFormatted && f.deadlineFormatted !== '-' ? ` (target ${f.deadlineFormatted})` : '';
+        lines.push(`${idx + 1}. ${outline}${target}`);
       });
       lines.push('');
       lines.push(
-        'Mohon tindak lanjut perbaikan dan pengisian CA Store Assignment sesuai target yang disepakati.'
+        'Mohon dapat segera ditindaklanjuti sesuai jadwal perbaikan pada file CA. Atas perhatian dan kerja samanya, saya ucapkan terima kasih.'
       );
-    }
-
-    if (hasDirectCaLink) {
-      lines.push(`Link CA Drive: ${directCaUrl}`);
+      if (hasDirectCaLink) {
+        lines.push(`Link CA: ${directCaUrl}`);
+      }
     }
 
     lines.push('');
-    lines.push('Hormat kami,');
+    lines.push('Salam,');
     lines.push(visitorName);
-    lines.push('Regional Bestie — FamilyMart Indonesia');
   }
 
   return {
@@ -587,13 +611,13 @@ function formatPlainTextToHtml(text: string): string {
     .map((block, idx) => {
       const htmlLines = block.replace(/\n/g, '<br/>');
       const marginTop = idx === 0 ? '0' : '12px';
-      return `<p style="margin:${marginTop} 0 0 0;padding:0;line-height:1.62;color:#334155;">${htmlLines}</p>`;
+      return `<p style="margin:${marginTop} 0 0 0;padding:0;line-height:1.68;color:#1e293b;">${htmlLines}</p>`;
     })
     .join('');
 }
 
 /**
- * Membangun HTML Email Minimalis & Ringkas (tanpa footer otomatis & tanpa duplikasi konten panjang)
+ * Membangun HTML Email Minimalis & Natural (info kunjungan hanya Store & Tanggal Visit, tanpa footer)
  */
 export function buildVisitEmailHtml(params: {
   report: VisitReportData;
@@ -604,55 +628,37 @@ export function buildVisitEmailHtml(params: {
 }): string {
   const { report, plainBody, trialMode, includeSummaryTable = false } = params;
   const findings = extractVisitFindingsSummary(report);
-  const storeName = escapeHtml(report.storeName || 'Store FamilyMart');
-  const storeCode = escapeHtml(report.storeCode || '-');
-  const storeType = escapeHtml(report.storeType || 'CVS');
+  const storeName = escapeHtml(report.storeName || 'FamilyMart');
   const visitDateShort = escapeHtml(formatIndonesianDate(report.visitDate, false));
-  const visitorName = escapeHtml(report.visitorName || 'Regional Bestie');
 
   const trialBadgeHtml = trialMode
     ? `<span style="display:inline-block;margin-left:8px;padding:2px 7px;border-radius:999px;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-size:10px;font-weight:700;letter-spacing:0.4px;vertical-align:middle;">TRIAL</span>`
     : '';
 
-  const findingPillBg = findings.all.length === 0 ? '#dcfce7' : '#f1f5f9';
-  const findingPillColor = findings.all.length === 0 ? '#166534' : '#334155';
-  const findingPillText =
-    findings.all.length === 0
-      ? 'Zero Finding'
-      : `${findings.all.length} Temuan (${findings.qsc.length} QSC &bull; ${findings.opi.length} OPI)`;
-
   const findingsTableHtml =
     includeSummaryTable && findings.all.length > 0
       ? `
-      <div style="margin-top:18px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+      <div style="margin-top:16px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:12px;color:#334155;">
           <thead>
             <tr style="background:#f8fafc;text-align:left;">
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:30px;color:#64748b;font-weight:700;">#</th>
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:52px;color:#64748b;font-weight:700;">Tipe</th>
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#64748b;font-weight:700;">Ringkasan Temuan</th>
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:96px;color:#64748b;font-weight:700;">Target</th>
+              <th style="padding:7px 10px;border-bottom:1px solid #e2e8f0;width:28px;color:#64748b;font-weight:700;">#</th>
+              <th style="padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#64748b;font-weight:700;">Garis Besar Temuan</th>
+              <th style="padding:7px 10px;border-bottom:1px solid #e2e8f0;width:96px;color:#64748b;font-weight:700;">Target</th>
             </tr>
           </thead>
           <tbody>
             ${findings.all
               .map((f, idx) => {
-                const badgeBg = f.type === 'QSC' ? '#dcfce7' : '#e0f2fe';
-                const badgeColor = f.type === 'QSC' ? '#166534' : '#075985';
                 const borderBottom = idx === findings.all.length - 1 ? 'none' : '1px solid #f1f5f9';
                 return `<tr style="vertical-align:top;">
-                  <td style="padding:8px 10px;border-bottom:${borderBottom};color:#64748b;font-weight:600;">${
+                  <td style="padding:7px 10px;border-bottom:${borderBottom};color:#64748b;font-weight:600;">${
                     idx + 1
                   }</td>
-                  <td style="padding:8px 10px;border-bottom:${borderBottom};">
-                    <span style="display:inline-block;padding:1px 6px;border-radius:999px;background:${badgeBg};color:${badgeColor};font-size:10px;font-weight:700;">${
-                  f.type
-                }</span>
+                  <td style="padding:7px 10px;border-bottom:${borderBottom};line-height:1.45;color:#0f172a;">
+                    ${escapeHtml(extractFindingOutline(f, 72))}
                   </td>
-                  <td style="padding:8px 10px;border-bottom:${borderBottom};line-height:1.45;color:#0f172a;">
-                    ${escapeHtml(summarizeCompactText(f.auditFinding, 110))}
-                  </td>
-                  <td style="padding:8px 10px;border-bottom:${borderBottom};font-weight:600;color:#b91c1c;white-space:nowrap;">${escapeHtml(
+                  <td style="padding:7px 10px;border-bottom:${borderBottom};font-weight:600;color:#b91c1c;white-space:nowrap;">${escapeHtml(
                     f.deadlineFormatted
                   )}</td>
                 </tr>`;
@@ -670,30 +676,22 @@ export function buildVisitEmailHtml(params: {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 </head>
 <body style="margin:0;padding:18px 12px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
     <tr>
-      <td style="height:4px;background:linear-gradient(90deg,#009944 0%,#008b8b 100%);font-size:0;line-height:0;">&nbsp;</td>
+      <td style="height:3px;background:linear-gradient(90deg,#009944 0%,#008b8b 100%);font-size:0;line-height:0;">&nbsp;</td>
     </tr>
     <tr>
       <td style="padding:18px 24px 14px 24px;border-bottom:1px solid #f1f5f9;">
-        <div style="font-size:10.5px;letter-spacing:0.8px;text-transform:uppercase;color:#009944;font-weight:700;">
-          Laporan Kunjungan Store${trialBadgeHtml}
+        <div style="font-size:17px;font-weight:800;color:#0f172a;line-height:1.3;">
+          Store ${storeName}${trialBadgeHtml}
         </div>
-        <div style="margin-top:4px;font-size:18px;font-weight:800;color:#0f172a;line-height:1.3;">
-          ${storeName}
-          <span style="font-size:12px;font-weight:600;color:#64748b;margin-left:4px;">(${storeCode} &bull; ${storeType})</span>
-        </div>
-        <div style="margin-top:8px;font-size:12px;color:#475569;line-height:1.5;">
-          <span>${visitDateShort}</span>
-          <span style="color:#cbd5e1;margin:0 6px;">&bull;</span>
-          <span>Bestie: <strong style="color:#0f172a;">${visitorName}</strong></span>
-          <span style="color:#cbd5e1;margin:0 6px;">&bull;</span>
-          <span style="display:inline-block;padding:1px 8px;border-radius:999px;background:${findingPillBg};color:${findingPillColor};font-size:11px;font-weight:700;">${findingPillText}</span>
+        <div style="margin-top:4px;font-size:12.5px;color:#64748b;">
+          Tanggal Visit: <strong style="color:#334155;">${visitDateShort}</strong>
         </div>
       </td>
     </tr>
     <tr>
-      <td style="padding:18px 24px 24px 24px;font-size:13.5px;color:#334155;">
+      <td style="padding:18px 24px 24px 24px;font-size:13.5px;color:#1e293b;">
         ${formatPlainTextToHtml(plainBody)}
         ${findingsTableHtml}
       </td>
