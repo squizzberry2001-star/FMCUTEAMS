@@ -35,7 +35,8 @@ const CATEGORIES: { value: ScheduleCategory; label: string; dot: string }[] = [
   { value: 'AUDIT', label: 'Audit', dot: 'bg-violet-500' },
   { value: 'OPERATION', label: 'Operasional', dot: 'bg-teal-500' },
   { value: 'WORK_PLAN', label: 'Work Plan', dot: 'bg-indigo-500' },
-  { value: 'CUTI', label: 'Cuti / Izin', dot: 'bg-rose-500' },
+  { value: 'CUTI', label: 'Cuti', dot: 'bg-rose-500' },
+  { value: 'IZIN_SAKIT', label: 'Izin / Sakit', dot: 'bg-orange-500' },
   { value: 'OFF', label: 'Off / Libur', dot: 'bg-slate-400' },
 ];
 
@@ -70,7 +71,7 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
   const [endTime, setEndTime] = useState('17:00');
   const [storeQuery, setStoreQuery] = useState('');
   const [showStoreDropdown, setShowStoreDropdown] = useState(false);
-  const [selectedStore, setSelectedStore] = useState<MasterStore | null>(null);
+  const [selectedStores, setSelectedStores] = useState<MasterStore[]>([]);
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -100,7 +101,7 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
             (s) => s.code.toUpperCase() === String(editingAgenda.storeCode).toUpperCase()
           ) || null
         : null;
-      setSelectedStore(matched);
+      setSelectedStores(matched ? [matched] : []);
       setStoreQuery(matched ? `${matched.code} — ${matched.name}` : editingAgenda.storeName || '');
     } else {
       setCategory('VISIT');
@@ -109,7 +110,7 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
       setDate(defaultDate || formatLocalYmd());
       setTime('08:30');
       setEndTime('17:00');
-      setSelectedStore(null);
+      setSelectedStores([]);
       setStoreQuery('');
       setLocation('');
       setDescription('');
@@ -139,33 +140,87 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
       .slice(0, 30);
   }, [masterStores, storeQuery]);
 
-  const handleSelectStore = (st: MasterStore) => {
-    setSelectedStore(st);
-    setStoreQuery(`${st.code} — ${st.name}`);
-    setLocation(`${st.name} (${st.city || st.address || st.code})`);
-    setShowStoreDropdown(false);
+  const selectedStoreCodesSet = useMemo(
+    () => new Set(selectedStores.map((s) => s.code.toUpperCase())),
+    [selectedStores]
+  );
 
-    // Auto-populate clean title if empty or auto-generated
-    const trimmed = title.trim();
-    if (
-      !trimmed ||
-      trimmed.startsWith('Visit Toko ') ||
-      trimmed.startsWith('NSO ') ||
-      trimmed.startsWith('Audit ')
-    ) {
-      if (category === 'NSO') {
-        setTitle(`NSO ${st.name}`);
-      } else if (category === 'AUDIT') {
-        setTitle(`Audit ${st.name}`);
-      } else {
-        setTitle(`Visit Toko ${st.name}`);
+  const buildDefaultStoreTitle = (st: MasterStore, cat: ScheduleCategory) => {
+    if (cat === 'NSO') return `NSO ${st.name}`;
+    if (cat === 'AUDIT') return `Audit ${st.name}`;
+    if (cat === 'TRAINING') return `Training ${st.name}`;
+    if (cat === 'OPERATION') return `Operasional ${st.name}`;
+    return `Visit Toko ${st.name}`;
+  };
+
+  const handleToggleSelectStore = (st: MasterStore) => {
+    if (isEdit) {
+      // Edit mode: single store replacement
+      setSelectedStores([st]);
+      setStoreQuery(`${st.code} — ${st.name}`);
+      setLocation(`${st.name} (${st.city || st.address || st.code})`);
+      setShowStoreDropdown(false);
+
+      const trimmed = title.trim();
+      if (
+        !trimmed ||
+        trimmed.startsWith('Visit Toko ') ||
+        trimmed.startsWith('NSO ') ||
+        trimmed.startsWith('Audit ')
+      ) {
+        setTitle(buildDefaultStoreTitle(st, category));
       }
+      return;
+    }
+
+    // Create mode: multi-store selection
+    const codeUpper = st.code.toUpperCase();
+    const exists = selectedStoreCodesSet.has(codeUpper);
+    const nextStores = exists
+      ? selectedStores.filter((s) => s.code.toUpperCase() !== codeUpper)
+      : [...selectedStores, st];
+
+    setSelectedStores(nextStores);
+    setStoreQuery('');
+
+    if (nextStores.length === 1) {
+      const only = nextStores[0];
+      setLocation(`${only.name} (${only.city || only.address || only.code})`);
+      const trimmed = title.trim();
+      if (
+        !trimmed ||
+        trimmed.startsWith('Visit Toko ') ||
+        trimmed.startsWith('NSO ') ||
+        trimmed.startsWith('Audit ') ||
+        trimmed.startsWith('Training ') ||
+        trimmed.startsWith('Operasional ')
+      ) {
+        setTitle(buildDefaultStoreTitle(only, category));
+      }
+    } else if (nextStores.length > 1) {
+      setLocation(nextStores.map((s) => s.name).join(', '));
+    } else {
+      setLocation('');
     }
   };
 
-  const handleClearStore = () => {
-    setSelectedStore(null);
+  const handleRemoveStoreChip = (code: string) => {
+    const nextStores = selectedStores.filter((s) => s.code.toUpperCase() !== code.toUpperCase());
+    setSelectedStores(nextStores);
+    if (nextStores.length === 1) {
+      const only = nextStores[0];
+      setLocation(`${only.name} (${only.city || only.address || only.code})`);
+    } else if (nextStores.length > 1) {
+      setLocation(nextStores.map((s) => s.name).join(', '));
+    } else {
+      setLocation('');
+    }
+  };
+
+  const handleClearStores = () => {
+    setSelectedStores([]);
     setStoreQuery('');
+    setLocation('');
   };
 
   const handleAddExtraDate = () => {
@@ -191,52 +246,83 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
       return;
     }
 
-    const resolvedTitle =
-      title.trim() ||
-      (category === 'OFF'
-        ? 'Off / Libur'
-        : category === 'CUTI'
-        ? 'Cuti'
-        : selectedStore
-        ? `${category === 'NSO' ? 'NSO' : 'Visit Toko'} ${selectedStore.name}`
-        : `${CATEGORIES.find((c) => c.value === category)?.label || category}`);
+    const isLeaveOrOff = category === 'OFF' || category === 'CUTI' || category === 'IZIN_SAKIT';
+    const storesForCreate: (MasterStore | null)[] =
+      !isEdit && isStoreRelevant && selectedStores.length > 0
+        ? selectedStores
+        : [selectedStores[0] || null];
 
-    const resolvedLocation =
-      location.trim() ||
-      (selectedStore
-        ? `${selectedStore.name} (${selectedStore.city || selectedStore.code})`
-        : category === 'OFF' || category === 'CUTI'
-        ? '-'
-        : 'Head Office / Area');
+    const isMultiStoreBatch = !isEdit && isStoreRelevant && selectedStores.length > 1;
 
-    const buildAgenda = (targetDate: string, suffix = ''): ScheduleAgenda => ({
-      ...(editingAgenda || {}),
-      id: editingAgenda?.id || `ag_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${suffix}`,
-      title: resolvedTitle,
-      date: targetDate,
-      time: time || '08:30',
-      endDate: targetDate,
-      endTime: endTime || '17:00',
-      category,
-      location: resolvedLocation,
-      pic: pic.trim(),
-      description: description.trim() || undefined,
-      storeCode: selectedStore?.code || editingAgenda?.storeCode,
-      storeName: selectedStore?.name || editingAgenda?.storeName,
-      storeType: selectedStore?.type || editingAgenda?.storeType,
-      storeHead: selectedStore?.storeHead || editingAgenda?.storeHead,
-      areaManager: selectedStore?.areaManager || editingAgenda?.areaManager,
-      regionalManager: selectedStore?.regionalManager || editingAgenda?.regionalManager,
-      storeEmail: selectedStore?.email || editingAgenda?.storeEmail,
-      tags: [category],
-      createdBy: editingAgenda?.createdBy || 'Admin FMCU',
-    });
+    const buildAgenda = (
+      targetDate: string,
+      storeItem: MasterStore | null,
+      suffix = ''
+    ): ScheduleAgenda => {
+      const resolvedTitle = isMultiStoreBatch && storeItem
+        ? buildDefaultStoreTitle(storeItem, category)
+        : title.trim() ||
+          (category === 'OFF'
+            ? 'Off / Libur'
+            : category === 'CUTI'
+            ? 'Cuti'
+            : category === 'IZIN_SAKIT'
+            ? 'Izin / Sakit'
+            : storeItem
+            ? buildDefaultStoreTitle(storeItem, category)
+            : `${CATEGORIES.find((c) => c.value === category)?.label || category}`);
 
-    if (isEdit || !multiDateMode || extraDates.length === 0) {
-      onSaveSingle(buildAgenda(date), isEdit);
+      const resolvedLocation = isMultiStoreBatch && storeItem
+        ? `${storeItem.name} (${storeItem.city || storeItem.code})`
+        : location.trim() ||
+          (storeItem
+            ? `${storeItem.name} (${storeItem.city || storeItem.code})`
+            : isLeaveOrOff
+            ? category === 'IZIN_SAKIT'
+              ? 'Izin / Sakit'
+              : '-'
+            : 'Head Office / Area');
+
+      return {
+        ...(editingAgenda || {}),
+        id:
+          editingAgenda?.id ||
+          `ag_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${suffix}`,
+        title: resolvedTitle,
+        date: targetDate,
+        time: time || '08:30',
+        endDate: targetDate,
+        endTime: endTime || '17:00',
+        category,
+        location: resolvedLocation,
+        pic: pic.trim(),
+        description: description.trim() || undefined,
+        storeCode: isLeaveOrOff ? undefined : storeItem?.code || editingAgenda?.storeCode,
+        storeName: isLeaveOrOff ? undefined : storeItem?.name || editingAgenda?.storeName,
+        storeType: isLeaveOrOff ? undefined : storeItem?.type || editingAgenda?.storeType,
+        storeHead: isLeaveOrOff ? undefined : storeItem?.storeHead || editingAgenda?.storeHead,
+        areaManager: isLeaveOrOff ? undefined : storeItem?.areaManager || editingAgenda?.areaManager,
+        regionalManager: isLeaveOrOff
+          ? undefined
+          : storeItem?.regionalManager || editingAgenda?.regionalManager,
+        storeEmail: isLeaveOrOff ? undefined : storeItem?.email || editingAgenda?.storeEmail,
+        tags: [category],
+        createdBy: editingAgenda?.createdBy || 'Admin FMCU',
+      };
+    };
+
+    const allDates = !isEdit && multiDateMode && extraDates.length > 0 ? [date, ...extraDates] : [date];
+
+    if (isEdit || (allDates.length === 1 && storesForCreate.length === 1)) {
+      onSaveSingle(buildAgenda(date, storesForCreate[0]), isEdit);
     } else {
-      const allDates = [date, ...extraDates];
-      const batch = allDates.map((d, idx) => buildAgenda(d, `_${idx}`));
+      const batch: ScheduleAgenda[] = [];
+      let seq = 0;
+      for (const targetDate of allDates) {
+        for (const st of storesForCreate) {
+          batch.push(buildAgenda(targetDate, st, `_${seq++}`));
+        }
+      }
       onSaveBatch(batch);
     }
   };
@@ -340,21 +426,28 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
             </div>
           </div>
 
-          {/* Store Autocomplete (Relevant categories) */}
+          {/* Store Autocomplete (Multi-select in Create mode, Single-select in Edit mode) */}
           {isStoreRelevant && (
             <div ref={storeDropdownRef} className="relative">
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Pilih Toko (Master Store)
+                  {isEdit ? 'Pilih Toko (Master Store)' : 'Pilih Toko (Bisa Lebih dari 1 Toko)'}
                 </label>
-                {selectedStore && (
-                  <button
-                    type="button"
-                    onClick={handleClearStore}
-                    className="text-[11px] text-slate-400 hover:text-rose-600 font-medium cursor-pointer"
-                  >
-                    Hapus pilihan
-                  </button>
+                {selectedStores.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    {!isEdit && (
+                      <span className="text-[10.5px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md">
+                        {selectedStores.length} toko dipilih
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleClearStores}
+                      className="text-[11px] text-slate-400 hover:text-rose-600 font-medium cursor-pointer"
+                    >
+                      Hapus {selectedStores.length > 1 ? 'semua' : 'pilihan'}
+                    </button>
+                  </div>
                 )}
               </div>
               <div className="relative">
@@ -367,21 +460,55 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
                     setStoreQuery(e.target.value);
                     setShowStoreDropdown(true);
                   }}
-                  placeholder="Ketik kode (0001) atau nama toko..."
+                  placeholder={
+                    !isEdit && selectedStores.length > 0
+                      ? 'Cari & klik lagi untuk tambah toko lain...'
+                      : 'Ketik kode (0001) atau nama toko...'
+                  }
                   className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition"
                 />
               </div>
 
-              {selectedStore && (
+              {/* Selected Store Chips */}
+              {selectedStores.length === 1 && (
                 <div className="mt-1.5 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 flex items-center justify-between gap-2">
                   <div className="truncate">
-                    <span className="font-semibold text-slate-800">#{selectedStore.code}</span>
+                    <span className="font-semibold text-slate-800">#{selectedStores[0].code}</span>
                     {' • '}
-                    <span>{selectedStore.type}</span>
-                    {selectedStore.city ? ` • ${selectedStore.city}` : ''}
-                    {selectedStore.areaManager ? ` • AM: ${selectedStore.areaManager}` : ''}
+                    <span className="font-semibold text-slate-800">{selectedStores[0].name}</span>
+                    {' • '}
+                    <span>{selectedStores[0].type}</span>
+                    {selectedStores[0].city ? ` • ${selectedStores[0].city}` : ''}
+                    {selectedStores[0].areaManager ? ` • AM: ${selectedStores[0].areaManager}` : ''}
                   </div>
                   <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                </div>
+              )}
+
+              {selectedStores.length > 1 && (
+                <div className="mt-2 p-2.5 rounded-xl bg-emerald-50/60 border border-emerald-200/80 space-y-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedStores.map((st) => (
+                      <span
+                        key={st.code}
+                        className="inline-flex items-center gap-1.5 pl-2 pr-1 py-1 rounded-lg bg-white border border-emerald-200 text-[11px] font-semibold text-slate-800 shadow-2xs"
+                      >
+                        <span className="font-mono text-emerald-700 font-bold">#{st.code}</span>
+                        <span className="max-w-[150px] truncate">{st.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveStoreChip(st.code)}
+                          className="w-4 h-4 rounded-md hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                          title={`Hapus ${st.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-[10.5px] text-emerald-800 font-medium">
+                    Otomatis membuat <strong>{selectedStores.length} jadwal terpisah</strong> (1 agenda per toko) pada tanggal terpilih.
+                  </p>
                 </div>
               )}
 
@@ -392,25 +519,36 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
                       Toko tidak ditemukan di Master Store.
                     </div>
                   ) : (
-                    filteredStores.map((st) => (
-                      <button
-                        key={st.code}
-                        type="button"
-                        onClick={() => handleSelectStore(st)}
-                        className="w-full text-left px-3 py-2 hover:bg-slate-50 flex items-center justify-between gap-2 transition cursor-pointer"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-800 truncate">
-                            <span className="font-mono text-emerald-700 mr-1.5">#{st.code}</span>
-                            {st.name}
+                    filteredStores.map((st) => {
+                      const isPicked = selectedStoreCodesSet.has(st.code.toUpperCase());
+                      return (
+                        <button
+                          key={st.code}
+                          type="button"
+                          onClick={() => handleToggleSelectStore(st)}
+                          className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition cursor-pointer ${
+                            isPicked ? 'bg-emerald-50/80 hover:bg-emerald-50' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-800 truncate">
+                              <span className="font-mono text-emerald-700 mr-1.5">#{st.code}</span>
+                              {st.name}
+                            </div>
+                            <div className="text-[10.5px] text-slate-500 truncate">
+                              {st.type} • {st.city || '-'} {st.storeHead ? `• SH: ${st.storeHead}` : ''}
+                            </div>
                           </div>
-                          <div className="text-[10.5px] text-slate-500 truncate">
-                            {st.type} • {st.city || '-'} {st.storeHead ? `• SH: ${st.storeHead}` : ''}
-                          </div>
-                        </div>
-                        <Store className="w-3.5 h-3.5 text-slate-300 shrink-0" />
-                      </button>
-                    ))
+                          {isPicked ? (
+                            <span className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                              <Check className="w-3 h-3 stroke-[3]" />
+                            </span>
+                          ) : (
+                            <Store className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -587,11 +725,20 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
           >
             <Check className="w-3.5 h-3.5" />
             <span>
-              {isEdit
-                ? 'Simpan Perubahan'
-                : multiDateMode && extraDates.length > 0
-                ? `Simpan ${extraDates.length + 1} Jadwal`
-                : 'Simpan Jadwal'}
+              {(() => {
+                if (isEdit) return 'Simpan Perubahan';
+                const dateCount = multiDateMode && extraDates.length > 0 ? extraDates.length + 1 : 1;
+                const storeCount = isStoreRelevant && selectedStores.length > 0 ? selectedStores.length : 1;
+                const total = dateCount * storeCount;
+                if (total <= 1) return 'Simpan Jadwal';
+                if (storeCount > 1 && dateCount > 1) {
+                  return `Simpan ${total} Jadwal (${storeCount} Toko × ${dateCount} Tgl)`;
+                }
+                if (storeCount > 1) {
+                  return `Simpan ${total} Jadwal (${storeCount} Toko)`;
+                }
+                return `Simpan ${total} Jadwal`;
+              })()}
             </span>
           </button>
         </div>

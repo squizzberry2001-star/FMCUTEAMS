@@ -266,7 +266,7 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
   const leaderboardData: LeaderboardRankItem[] = useMemo(() => {
     // Kumpulkan agenda yang relevan sesuai periode
     const relevantAgendas = agendas.filter((item) => {
-      if (item.category === 'OFF' || item.category === 'CUTI') return false;
+      if (item.category === 'OFF' || item.category === 'CUTI' || item.category === 'IZIN_SAKIT') return false;
 
       if (selectedPeriod === 'Daily') {
         return item.date === todayYmd;

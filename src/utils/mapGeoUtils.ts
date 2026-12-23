@@ -204,7 +204,7 @@ const FMCU_HUB_LOCATIONS: Record<string, { name: string; city: string; address: 
 export function isNonStoreAgenda(agenda?: Partial<ScheduleAgenda> | null): boolean {
   if (!agenda) return true;
   const cat = (agenda.category || '').toUpperCase();
-  if (cat === 'OFF' || cat === 'CUTI' || cat === 'SAKIT' || cat === 'LIBUR' || cat === 'IZIN') {
+  if (cat === 'OFF' || cat === 'CUTI' || cat === 'IZIN_SAKIT' || cat === 'SAKIT' || cat === 'LIBUR' || cat === 'IZIN') {
     return true;
   }
   const title = (agenda.title || '').toUpperCase().trim();

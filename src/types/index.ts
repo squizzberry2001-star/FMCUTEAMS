@@ -11,6 +11,7 @@ export type ScheduleCategory =
   | 'WORK_PLAN'
   | 'OPERATION'
   | 'CUTI'
+  | 'IZIN_SAKIT'
   | 'OFF';
 
 export const SCHEDULE_CATEGORY_OPTIONS: { value: string; label: string }[] = [
@@ -23,8 +24,22 @@ export const SCHEDULE_CATEGORY_OPTIONS: { value: string; label: string }[] = [
   { value: 'WORK_PLAN', label: 'Work Plan' },
   { value: 'OPERATION', label: 'Operation' },
   { value: 'CUTI', label: 'Cuti' },
+  { value: 'IZIN_SAKIT', label: 'Izin / Sakit' },
   { value: 'OFF', label: 'Off / Libur' },
 ];
+
+export interface AgendaRescheduleRequest {
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  originalDate: string; // YYYY-MM-DD
+  requestedDate: string; // YYYY-MM-DD
+  requestedTime?: string; // HH:mm
+  reason: string;
+  requestedBy: string;
+  requestedAt: string; // ISO timestamp
+  reviewedBy?: string;
+  reviewedAt?: string; // ISO timestamp
+  adminNote?: string;
+}
 
 export interface ActualAttendanceSilentAudit {
   inLat?: number;
@@ -87,6 +102,7 @@ export interface ScheduleAgenda {
   kendalaCategory?: string; // Kategori kendala: TOKO_TUTUP, AKSES_LOKASI, STORE_HEAD_ABSEN, SISTEM_JARINGAN, LAINNYA
   kendalaReportedAt?: string; // ISO string waktu kendala dilaporkan
   kendalaReportedBy?: string; // Nama user pelapor kendala
+  rescheduleRequest?: AgendaRescheduleRequest; // Pengajuan reschedule visit + status approval admin
 }
 
 export interface User {

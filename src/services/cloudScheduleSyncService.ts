@@ -341,7 +341,7 @@ function normalizePicMergeKey(pic?: string | null): string {
 
 function agendaItemIdentityKey(agenda: ScheduleAgenda): string {
   const code = String(agenda.storeCode || '').trim().toUpperCase();
-  if (code && !['STORE', 'NSO', 'OFF', 'CUTI', 'AGENDA'].includes(code)) {
+  if (code && !['STORE', 'NSO', 'OFF', 'CUTI', 'IZIN_SAKIT', 'AGENDA'].includes(code)) {
     return `code:${code}`;
   }
   const store = String(agenda.storeName || '').trim().toLowerCase();
@@ -425,6 +425,7 @@ export function mergeSchedulesByDateAndPic(
       kendalaCategory: incoming.kendalaCategory || prev.kendalaCategory,
       kendalaReportedAt: incoming.kendalaReportedAt || prev.kendalaReportedAt,
       kendalaReportedBy: incoming.kendalaReportedBy || prev.kendalaReportedBy,
+      rescheduleRequest: incoming.rescheduleRequest || prev.rescheduleRequest,
     };
   };
 
@@ -688,7 +689,9 @@ export function enrichAgendaForCloud(agenda: ScheduleAgenda): Record<string, any
         ? 'OFF'
         : agenda.category === 'CUTI'
           ? 'CUTI'
-          : 'AGENDA';
+          : agenda.category === 'IZIN_SAKIT'
+            ? 'IZIN_SAKIT'
+            : 'AGENDA';
 
   const resolvedStoreName = isVisit ? agenda.storeName || agenda.title : agenda.title;
   const auditorSlug = String(agenda.pic || 'user')
@@ -761,6 +764,10 @@ export function normalizeCloudScheduleToAgenda(item: any): ScheduleAgenda | null
       kendalaCategory: item.kendalaCategory ? String(item.kendalaCategory) : undefined,
       kendalaReportedAt: item.kendalaReportedAt ? String(item.kendalaReportedAt) : undefined,
       kendalaReportedBy: item.kendalaReportedBy ? String(item.kendalaReportedBy) : undefined,
+      rescheduleRequest:
+        item.rescheduleRequest && typeof item.rescheduleRequest === 'object'
+          ? item.rescheduleRequest
+          : undefined,
     };
   }
 
@@ -780,11 +787,18 @@ export function normalizeCloudScheduleToAgenda(item: any): ScheduleAgenda | null
   if (
     rawCat === 'VISIT_STORE' ||
     rawCat === 'VISIT' ||
-    (!item.isAgenda && rawCode && !['AGENDA', 'NSO', 'OFF', 'CUTI', 'NON_STORE'].includes(rawCode))
+    (!item.isAgenda && rawCode && !['AGENDA', 'NSO', 'OFF', 'CUTI', 'IZIN_SAKIT', 'NON_STORE'].includes(rawCode))
   ) {
     category = 'VISIT';
   } else if (rawCat.includes('NSO') || rawCode === 'NSO') {
     category = 'NSO';
+  } else if (
+    rawCat === 'IZIN_SAKIT' ||
+    rawCode === 'IZIN_SAKIT' ||
+    rawCat.includes('SAKIT') ||
+    rawCat === 'IZIN'
+  ) {
+    category = 'IZIN_SAKIT';
   } else if (rawCat === 'CUTI' || rawCode === 'CUTI') {
     category = 'CUTI';
   } else if (rawCat === 'OFF' || rawCode === 'OFF' || item.status === 'OFF') {

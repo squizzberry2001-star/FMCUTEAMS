@@ -104,6 +104,12 @@ const CATEGORY_META: Record<
     pillBg: 'bg-[#FDECEC]',
     pillText: 'text-[#C24646]',
   },
+  IZIN_SAKIT: {
+    label: 'Izin / Sakit',
+    color: '#EA580C',
+    pillBg: 'bg-[#FFF3E8]',
+    pillText: 'text-[#C2410C]',
+  },
   OFF: {
     label: 'Libur / OFF',
     color: '#9AA5B1',

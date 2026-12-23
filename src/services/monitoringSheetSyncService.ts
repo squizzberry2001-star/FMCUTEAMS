@@ -70,6 +70,36 @@ async function postMonitoringWebhook(payload: Record<string, any>): Promise<bool
 }
 
 /**
+ * Fire-and-forget notification when a user reports/updates/clears a Kendala
+ * or submits/approves/rejects a Reschedule request on an agenda.
+ * Updates Column "Keterangan" in the Monitoring Spreadsheet immediately.
+ */
+export function notifyMonitoringSheetAgendaNote(
+  agenda: ScheduleAgenda,
+  options?: { previousDate?: string; eventType?: 'visit_kendala' | 'visit_reschedule' }
+): void {
+  if (!agenda) return;
+  const payload = {
+    event: options?.eventType || 'visit_kendala',
+    agendaId: agenda.id || '',
+    category: agenda.category || 'VISIT',
+    visitDate: agenda.date || new Date().toISOString().slice(0, 10),
+    previousDate: options?.previousDate || '',
+    visitorName: agenda.pic || '',
+    storeCode: agenda.storeCode || '',
+    storeName: agenda.storeName || agenda.location || agenda.title || '',
+    title: agenda.title || '',
+    kendala: agenda.kendala || '',
+    kendalaCategory: agenda.kendalaCategory || '',
+    kendalaReportedBy: agenda.kendalaReportedBy || '',
+    kendalaReportedAt: agenda.kendalaReportedAt || '',
+    rescheduleRequest: agenda.rescheduleRequest || null,
+    sentAtIso: new Date().toISOString(),
+  };
+  void postMonitoringWebhook(payload);
+}
+
+/**
  * Fire-and-forget notification when Actual IN or Actual OUT is recorded/edited on a Visit agenda.
  */
 export function notifyMonitoringSheetAttendance(agenda: ScheduleAgenda): void {

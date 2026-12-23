@@ -103,12 +103,11 @@ export function classifyAgendaItem(
       ? reportMap.get(`${String(agenda.storeCode).toUpperCase()}_${agenda.date}`)
       : undefined);
 
-  // 1. Cuti / Izin / Sakit
+  // 1a. Izin / Sakit
   if (
-    catUpper === 'CUTI' ||
-    titleLower.includes('cuti') ||
-    titleLower.includes('izin') ||
-    titleLower.includes('sakit')
+    catUpper === 'IZIN_SAKIT' ||
+    titleLower.includes('sakit') ||
+    (titleLower.includes('izin') && !titleLower.includes('cuti'))
   ) {
     return {
       agenda,
@@ -117,7 +116,34 @@ export function classifyAgendaItem(
       requiresReport: false,
       requiresCheckIn: false,
       badge: {
-        label: 'Cuti / Izin',
+        label: 'Izin / Sakit',
+        shortLabel: 'Izin/Sakit',
+        color: 'text-orange-700',
+        bg: 'bg-orange-50',
+        border: 'border-orange-200/80',
+        dot: 'bg-orange-500',
+      },
+      status: {
+        code: 'LEAVE',
+        label: 'Izin / Sakit',
+        color: 'text-orange-700',
+        bg: 'bg-orange-50',
+        border: 'border-orange-200/80',
+        dot: 'bg-orange-500',
+      },
+    };
+  }
+
+  // 1b. Cuti
+  if (catUpper === 'CUTI' || titleLower.includes('cuti')) {
+    return {
+      agenda,
+      kind: 'LEAVE',
+      isExplicitVisit: false,
+      requiresReport: false,
+      requiresCheckIn: false,
+      badge: {
+        label: 'Cuti',
         shortLabel: 'Cuti',
         color: 'text-rose-700',
         bg: 'bg-rose-50',
@@ -126,7 +152,7 @@ export function classifyAgendaItem(
       },
       status: {
         code: 'LEAVE',
-        label: 'Cuti / Izin',
+        label: 'Cuti',
         color: 'text-rose-700',
         bg: 'bg-rose-50',
         border: 'border-rose-200/80',

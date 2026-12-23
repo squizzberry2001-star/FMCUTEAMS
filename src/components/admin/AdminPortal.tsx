@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   Trash2,
+  CalendarClock,
 } from 'lucide-react';
 import { ScheduleAgenda, User, VisitReportData } from '../../types';
 import { HoldingTimeR23Modal } from '../visit/HoldingTimeR23Modal';
@@ -60,6 +61,7 @@ import { AdminLiveMonitorView } from './AdminLiveMonitorView';
 import { AdminMasterStoreView } from './AdminMasterStoreView';
 import { AdminAnalyticsView } from './AdminAnalyticsView';
 import { AdminScheduleDrawer } from './AdminScheduleDrawer';
+import { AdminRescheduleApprovalModal } from './AdminRescheduleApprovalModal';
 
 export { classifyAgendaItem };
 export type { ActivityKind, ClassifiedAgenda };
@@ -69,6 +71,7 @@ interface AdminPortalProps {
   agendas: ScheduleAgenda[];
   users: User[];
   onAddAgenda: (newAgenda: ScheduleAgenda) => void;
+  onAddAgendasBatch?: (newBatch: ScheduleAgenda[]) => Promise<CloudSyncResult> | CloudSyncResult | void;
   onUpdateAgenda: (updated: ScheduleAgenda) => void;
   onDeleteAgenda: (id: string) => void;
   onImportExcel: (
@@ -140,6 +143,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   agendas,
   users,
   onAddAgenda,
+  onAddAgendasBatch,
   onUpdateAgenda,
   onDeleteAgenda,
   onImportExcel,
@@ -184,6 +188,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [deletingAgenda, setDeletingAgenda] = useState<ScheduleAgenda | null>(null);
   const [showScheduleUploadModal, setShowScheduleUploadModal] = useState(false);
   const [showHoldingTimeModal, setShowHoldingTimeModal] = useState(false);
+  const [showRescheduleApprovalModal, setShowRescheduleApprovalModal] = useState(false);
   const [previewModalState, setPreviewModalState] = useState<{
     reportData: VisitReportData;
     gdrivePdfUrl?: string;
@@ -331,6 +336,65 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     [livePresences]
   );
 
+  const pendingRescheduleAgendas = useMemo(
+    () =>
+      agendas
+        .filter((a) => a.rescheduleRequest?.status === 'PENDING')
+        .sort((a, b) =>
+          (b.rescheduleRequest?.requestedAt || '').localeCompare(
+            a.rescheduleRequest?.requestedAt || ''
+          )
+        ),
+    [agendas]
+  );
+
+  const handleApproveReschedule = (agenda: ScheduleAgenda, adminNote: string) => {
+    const req = agenda.rescheduleRequest;
+    if (!req) return;
+    const nextDate = req.requestedDate || agenda.date;
+    const origDate = req.originalDate || agenda.date;
+    const updated: ScheduleAgenda = {
+      ...agenda,
+      date: nextDate,
+      endDate: nextDate,
+      rescheduleRequest: {
+        ...req,
+        originalDate: origDate,
+        status: 'APPROVED',
+        reviewedBy: adminUser?.name || 'Admin FMCU',
+        reviewedAt: new Date().toISOString(),
+        adminNote: adminNote || undefined,
+      },
+    };
+    onUpdateAgenda(updated);
+    setSyncFeedback({
+      ok: true,
+      title: `Reschedule ${agenda.storeName || agenda.title} disetujui`,
+      detail: `${agenda.pic}: ${formatDisplayDateShort(origDate)} → ${formatDisplayDateShort(nextDate)}`,
+    });
+  };
+
+  const handleRejectReschedule = (agenda: ScheduleAgenda, adminNote: string) => {
+    const req = agenda.rescheduleRequest;
+    if (!req) return;
+    const updated: ScheduleAgenda = {
+      ...agenda,
+      rescheduleRequest: {
+        ...req,
+        status: 'REJECTED',
+        reviewedBy: adminUser?.name || 'Admin FMCU',
+        reviewedAt: new Date().toISOString(),
+        adminNote: adminNote || 'Pengajuan reschedule belum dapat disetujui.',
+      },
+    };
+    onUpdateAgenda(updated);
+    setSyncFeedback({
+      ok: true,
+      title: `Reschedule ${agenda.storeName || agenda.title} ditolak`,
+      detail: `${agenda.pic} tetap dijadwalkan pada ${formatDisplayDateShort(agenda.date)}`,
+    });
+  };
+
   // Handlers
   const handleOpenCreateSchedule = (defaultDate?: string) => {
     setEditingAgenda(null);
@@ -382,7 +446,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const handleSaveBatchSchedule = async (batch: ScheduleAgenda[]) => {
     setIsScheduleDrawerOpen(false);
     setEditingAgenda(null);
-    const res = await onImportExcel(users, batch, 'merge');
+    const res = onAddAgendasBatch
+      ? await onAddAgendasBatch(batch)
+      : await onImportExcel(users, batch, 'merge');
     const ok = !res || (typeof res === 'object' && res.ok);
     setSyncFeedback({
       ok,
@@ -597,6 +663,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Pending Reschedule Approval Trigger */}
+            {pendingRescheduleAgendas.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowRescheduleApprovalModal(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold transition active:scale-[0.98] cursor-pointer"
+                title="Ada pengajuan reschedule visit menunggu approval Admin"
+              >
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-600" />
+                </span>
+                <CalendarClock className="w-3.5 h-3.5 text-indigo-600" />
+                <span className="hidden sm:inline">Approval Reschedule</span>
+                <span className="px-1.5 py-0.2 rounded-md bg-indigo-600 text-white text-[10px] font-mono font-bold tabular-nums">
+                  {pendingRescheduleAgendas.length}
+                </span>
+              </button>
+            )}
+
             {/* Single Clean Live Maps Trigger */}
             {onOpenLiveMaps && (
               <button
@@ -656,10 +742,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               users={users}
               todayYmd={todayYmd}
               pendingSyncCount={pendingSyncCount}
+              pendingRescheduleCount={pendingRescheduleAgendas.length}
               isRetryingSync={isRetryingSync}
               syncFeedback={syncFeedback}
               onDismissFeedback={() => setSyncFeedback(null)}
               onRetrySync={handleRetryScheduleSync}
+              onOpenRescheduleApprovals={() => setShowRescheduleApprovalModal(true)}
               onOpenCreate={handleOpenCreateSchedule}
               onOpenEdit={handleOpenEditSchedule}
               onDuplicateAgenda={handleDuplicateAgenda}
@@ -944,6 +1032,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           onClose={() => setShowHoldingTimeModal(false)}
         />
       )}
+
+      <AdminRescheduleApprovalModal
+        isOpen={showRescheduleApprovalModal}
+        pendingAgendas={pendingRescheduleAgendas}
+        adminName={adminUser?.name || 'Admin FMCU'}
+        onClose={() => setShowRescheduleApprovalModal(false)}
+        onApprove={handleApproveReschedule}
+        onReject={handleRejectReschedule}
+      />
     </div>
   );
 };

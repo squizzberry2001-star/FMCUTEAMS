@@ -24,8 +24,12 @@ import {
   Lock,
   Navigation,
   AlertTriangle,
+  CalendarClock,
+  HeartPulse,
+  XCircle,
 } from 'lucide-react';
 import { KendalaAgendaModal } from './common/KendalaAgendaModal';
+import { RescheduleVisitModal } from './common/RescheduleVisitModal';
 import { ScheduleAgenda, ScheduleCategory, User } from '../types';
 import {
   loadLeaflet,
@@ -79,6 +83,7 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
     agenda.silentAudit?.inDistanceToStoreMeters
   );
   const [showKendalaModal, setShowKendalaModal] = useState(false);
+  const [showRescheduleModal, setShowRescheduleModal] = useState(false);
 
   // Urutan kunjungan toko hari ini (mendukung 1 hari visit 2 toko atau lebih)
   const { storeOrderIndex, totalStoresToday } = useMemo(
@@ -394,6 +399,12 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
             <Users className="w-5 h-5 stroke-[2.2]" />
           </div>
         );
+      case 'IZIN_SAKIT':
+        return (
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-[#FB923C] to-[#EA580C] flex items-center justify-center text-white shadow-xs shrink-0">
+            <HeartPulse className="w-5 h-5 stroke-[2.2]" />
+          </div>
+        );
       case 'TRAINING':
       default:
         return (
@@ -449,8 +460,14 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
           {renderCategoryIcon(agenda.category)}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 mb-0.5 flex-wrap">
-              <span className="text-[9px] font-extrabold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200">
-                {agenda.category}
+              <span
+                className={`text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${
+                  agenda.category === 'IZIN_SAKIT'
+                    ? 'text-orange-700 bg-orange-50 border-orange-200'
+                    : 'text-teal-700 bg-teal-50 border-teal-200'
+                }`}
+              >
+                {agenda.category === 'IZIN_SAKIT' ? 'Izin / Sakit' : agenda.category}
               </span>
               {isVisitAgenda && primaryGeoPoint.code !== 'FMCU' && (
                 <span className="text-[9px] font-extrabold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full">
@@ -559,6 +576,56 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
                 <span className="text-[9px] text-amber-600 font-bold block mt-0.5">
                   Oleh: {agenda.kendalaReportedBy}
                 </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Status Pengajuan Reschedule Visit (Jika Ada) */}
+        {agenda.rescheduleRequest && (
+          <div
+            className={`rounded-2xl p-2.5 border flex items-start gap-2 shadow-2xs ${
+              agenda.rescheduleRequest.status === 'PENDING'
+                ? 'bg-indigo-50/95 border-indigo-300 text-indigo-950'
+                : agenda.rescheduleRequest.status === 'APPROVED'
+                ? 'bg-emerald-50/95 border-emerald-300 text-emerald-950'
+                : 'bg-rose-50/95 border-rose-300 text-rose-950'
+            }`}
+          >
+            {agenda.rescheduleRequest.status === 'REJECTED' ? (
+              <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            ) : agenda.rescheduleRequest.status === 'APPROVED' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <CalendarClock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[9.5px] font-black uppercase tracking-wider">
+                  {agenda.rescheduleRequest.status === 'PENDING'
+                    ? 'Menunggu Approval Reschedule Admin'
+                    : agenda.rescheduleRequest.status === 'APPROVED'
+                    ? 'Reschedule Visit Disetujui'
+                    : 'Reschedule Visit Ditolak'}
+                </span>
+                {(isAssignedPerson || currentUser?.isAdmin) && !currentUser?.isExecutiveViewer && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRescheduleModal(true)}
+                    className="text-[9.5px] font-extrabold underline cursor-pointer shrink-0"
+                  >
+                    {agenda.rescheduleRequest.status === 'PENDING' ? 'Ubah' : 'Detail'}
+                  </button>
+                )}
+              </div>
+              <p className="text-[10.5px] font-bold mt-0.5 leading-tight">
+                {agenda.rescheduleRequest.originalDate} → {agenda.rescheduleRequest.requestedDate}
+                {agenda.rescheduleRequest.reason ? ` • ${agenda.rescheduleRequest.reason}` : ''}
+              </p>
+              {agenda.rescheduleRequest.adminNote && (
+                <p className="text-[9.5px] font-semibold opacity-90 mt-0.5">
+                  Admin ({agenda.rescheduleRequest.reviewedBy || 'Admin'}): {agenda.rescheduleRequest.adminNote}
+                </p>
               )}
             </div>
           </div>
@@ -770,68 +837,103 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
             )}
           </div>
 
-          {/* Action Row: Tombol Kendala, Tombol Rute & Tombol Buka Form Visit */}
-          <div className="flex items-center gap-2 w-full">
+          {/* Secondary Quick Actions Row: Kendala, Reschedule (Visit), & Rute */}
+          <div
+            className={`grid gap-1.5 w-full ${
+              (isAssignedPerson || currentUser?.isAdmin) &&
+              !currentUser?.isExecutiveViewer &&
+              (!agenda.completed || Boolean(agenda.rescheduleRequest))
+                ? 'grid-cols-3'
+                : 'grid-cols-2'
+            }`}
+          >
             {/* Tombol Kendala */}
             <button
               type="button"
               onClick={() => setShowKendalaModal(true)}
-              className={`py-3 px-3 sm:px-3.5 rounded-2xl border transition-all active:scale-[0.98] flex items-center justify-center gap-1.5 font-black text-xs shadow-xs cursor-pointer shrink-0 ${
+              className={`py-2.5 px-2.5 rounded-2xl border transition-all active:scale-[0.98] flex items-center justify-center gap-1.5 font-black text-[11px] shadow-xs cursor-pointer ${
                 agenda.kendala
                   ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
                   : 'bg-white hover:bg-amber-50/80 border-slate-200/90 text-amber-800 hover:border-amber-300'
               }`}
               title="Lapor Kendala Lapangan"
             >
-              <AlertTriangle className={`w-4 h-4 ${agenda.kendala ? 'text-white' : 'text-amber-600'} stroke-[2.2]`} />
-              <span>{agenda.kendala ? 'KENDALA' : 'KENDALA'}</span>
+              <AlertTriangle className={`w-3.5 h-3.5 ${agenda.kendala ? 'text-white' : 'text-amber-600'} stroke-[2.2] shrink-0`} />
+              <span className="truncate">KENDALA</span>
             </button>
+
+            {/* Tombol Req Reschedule Visit */}
+            {(isAssignedPerson || currentUser?.isAdmin) &&
+              !currentUser?.isExecutiveViewer &&
+              (!agenda.completed || Boolean(agenda.rescheduleRequest)) && (
+                <button
+                  type="button"
+                  onClick={() => setShowRescheduleModal(true)}
+                  className={`py-2.5 px-2.5 rounded-2xl border transition-all active:scale-[0.98] flex items-center justify-center gap-1.5 font-black text-[11px] shadow-xs cursor-pointer ${
+                    agenda.rescheduleRequest?.status === 'PENDING'
+                      ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700'
+                      : agenda.rescheduleRequest?.status === 'APPROVED'
+                      ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : agenda.rescheduleRequest?.status === 'REJECTED'
+                      ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+                      : 'bg-white hover:bg-indigo-50/80 border-slate-200/90 text-indigo-700 hover:border-indigo-300'
+                  }`}
+                  title="Ajukan Reschedule Tanggal Visit (Butuh Approval Admin)"
+                >
+                  <CalendarClock className="w-3.5 h-3.5 stroke-[2.2] shrink-0" />
+                  <span className="truncate">
+                    {agenda.rescheduleRequest?.status === 'PENDING'
+                      ? 'PENDING'
+                      : 'RESCHEDULE'}
+                  </span>
+                </button>
+              )}
 
             {/* Tombol Rute Google Maps */}
             <button
               type="button"
               onClick={handleOpenGoogleMapsRoute}
               title={`Buka Navigasi Rute Google Maps ke ${primaryGeoPoint?.name || agenda.storeName || agenda.location}`}
-              className="py-3 px-3 sm:px-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-800 hover:text-teal-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 font-black text-xs shadow-xs cursor-pointer shrink-0"
+              className="py-2.5 px-2.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-800 hover:text-teal-700 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 font-black text-[11px] shadow-xs cursor-pointer"
             >
-              <Navigation className="w-4 h-4 text-teal-600 fill-teal-600/20 stroke-[2.4]" />
-              <span>RUTE</span>
+              <Navigation className="w-3.5 h-3.5 text-teal-600 fill-teal-600/20 stroke-[2.4] shrink-0" />
+              <span className="truncate">RUTE</span>
             </button>
+          </div>
 
-            {/* Tombol Buka Form Visit Report */}
-            <div className="flex-1 min-w-0">
-              {isVisitOpenable ? (
-                <button
-                  type="button"
-                  onClick={handleOpenVisitFormWithAutoIn}
-                  className="w-full py-3 px-3.5 sm:px-4 rounded-2xl bg-gradient-to-r from-[#00A389] to-[#00826D] text-white text-xs font-black shadow-pill-teal hover:brightness-105 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer truncate"
-                >
-                  <Camera className="w-4 h-4 shrink-0" />
-                  <span className="truncate">BUKA FORM VISIT REPORT</span>
-                  <ArrowRight className="w-4 h-4 stroke-[2.5] shrink-0" />
-                </button>
-              ) : !isAssignedPerson ? (
-                <button
-                  type="button"
-                  disabled
-                  className="w-full py-3 px-3 rounded-2xl bg-slate-100 text-slate-400 text-xs font-black border border-slate-200 flex items-center justify-center gap-1.5 cursor-not-allowed select-none shadow-none truncate"
-                  title={`Form visit khusus untuk ${agenda.pic}. Akun Anda (${currentUser?.name || 'User'}) tidak dijadwalkan.`}
-                >
-                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">KHUSUS UNTUK {agenda.pic?.toUpperCase() || 'PERSONEL TERJADWAL'}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  className="w-full py-3 px-3 rounded-2xl bg-slate-100 text-slate-400 text-xs font-black border border-slate-200 flex items-center justify-center gap-1.5 cursor-not-allowed select-none shadow-none truncate"
-                  title={`Form Visit terkunci. Kunjungan ke depan baru dapat dibuka saat tanggal ${agenda.date} tiba.`}
-                >
-                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">FORM VISIT TERKUNCI (HARI H)</span>
-                </button>
-              )}
-            </div>
+          {/* Primary CTA: Tombol Buka Form Visit Report */}
+          <div className="w-full">
+            {isVisitOpenable ? (
+              <button
+                type="button"
+                onClick={handleOpenVisitFormWithAutoIn}
+                className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#00A389] to-[#00826D] text-white text-xs font-black shadow-pill-teal hover:brightness-105 active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer truncate"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span className="truncate">BUKA FORM VISIT REPORT</span>
+                <ArrowRight className="w-4 h-4 stroke-[2.5] shrink-0" />
+              </button>
+            ) : !isAssignedPerson ? (
+              <button
+                type="button"
+                disabled
+                className="w-full py-3 px-3 rounded-2xl bg-slate-100 text-slate-400 text-xs font-black border border-slate-200 flex items-center justify-center gap-1.5 cursor-not-allowed select-none shadow-none truncate"
+                title={`Form visit khusus untuk ${agenda.pic}. Akun Anda (${currentUser?.name || 'User'}) tidak dijadwalkan.`}
+              >
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="truncate">KHUSUS UNTUK {agenda.pic?.toUpperCase() || 'PERSONEL TERJADWAL'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="w-full py-3 px-3 rounded-2xl bg-slate-100 text-slate-400 text-xs font-black border border-slate-200 flex items-center justify-center gap-1.5 cursor-not-allowed select-none shadow-none truncate"
+                title={`Form Visit terkunci. Kunjungan ke depan baru dapat dibuka saat tanggal ${agenda.date} tiba.`}
+              >
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="truncate">FORM VISIT TERKUNCI (HARI H)</span>
+              </button>
+            )}
           </div>
 
           {!isAssignedPerson ? (
@@ -915,6 +1017,19 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
         currentUser={currentUser}
         onClose={() => setShowKendalaModal(false)}
         onSaveKendala={(updated) => {
+          if (onUpdateAgenda) {
+            onUpdateAgenda(updated);
+          }
+        }}
+      />
+
+      {/* Modal Req Reschedule Visit */}
+      <RescheduleVisitModal
+        isOpen={showRescheduleModal}
+        agenda={agenda}
+        currentUser={currentUser}
+        onClose={() => setShowRescheduleModal(false)}
+        onSubmitReschedule={(updated) => {
           if (onUpdateAgenda) {
             onUpdateAgenda(updated);
           }

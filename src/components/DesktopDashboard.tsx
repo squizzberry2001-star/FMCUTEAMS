@@ -28,8 +28,11 @@ import {
   Lock,
   AlertTriangle,
   Building2,
+  CalendarClock,
+  XCircle,
 } from 'lucide-react';
 import { KendalaAgendaModal } from './common/KendalaAgendaModal';
+import { RescheduleVisitModal } from './common/RescheduleVisitModal';
 import { ScheduleAgenda, User, SCHEDULE_CATEGORY_OPTIONS } from '../types';
 import { CalendarStrip, CalendarFocusTrigger } from './CalendarStrip';
 import { DeveloperFooter } from './DeveloperFooter';
@@ -100,6 +103,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMenu, setActiveMenu] = useState<'dashboard' | 'schedule' | 'coverage' | 'profile'>('dashboard');
   const [showKendalaModal, setShowKendalaModal] = useState(false);
+  const [showRescheduleModal, setShowRescheduleModal] = useState(false);
 
   const fullName = user.name || 'Bestie FMCU';
 
@@ -697,7 +701,15 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                       Kegiatan Berikutnya
                     </span>
                     <h3 className="text-xl lg:text-2xl font-black text-slate-800 mt-1 truncate">
-                      {upcomingAgenda ? (upcomingAgenda.category === 'OFF' ? 'OFF' : `${upcomingAgenda.time} WIB`) : 'Selesai'}
+                      {upcomingAgenda
+                        ? upcomingAgenda.category === 'OFF'
+                          ? 'OFF'
+                          : upcomingAgenda.category === 'IZIN_SAKIT'
+                          ? 'Izin / Sakit'
+                          : upcomingAgenda.category === 'CUTI'
+                          ? 'Cuti'
+                          : `${upcomingAgenda.time} WIB`
+                        : 'Selesai'}
                     </h3>
                     <p className="text-xs text-pink-500 font-semibold mt-0.5 truncate">
                       {upcomingAgenda ? upcomingAgenda.title : 'Tidak ada agenda tertunda'}
@@ -833,7 +845,13 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                               </p>
 
                               <span className="text-[9.5px] font-bold text-slate-400 shrink-0 tabular-nums pt-0.5">
-                                {item.category === 'OFF' ? 'OFF' : item.time}
+                                {item.category === 'OFF'
+                                  ? 'OFF'
+                                  : item.category === 'IZIN_SAKIT'
+                                  ? 'Izin / Sakit'
+                                  : item.category === 'CUTI'
+                                  ? 'Cuti'
+                                  : item.time}
                               </span>
                             </button>
                           ))}
@@ -874,8 +892,14 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                 <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
                   Detail Agenda
                 </span>
-                <span className="text-xs font-bold text-teal-600 bg-teal-50 px-2.5 py-0.5 rounded-full border border-teal-200">
-                  {selectedAgenda.category}
+                <span
+                  className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                    selectedAgenda.category === 'IZIN_SAKIT'
+                      ? 'text-orange-700 bg-orange-50 border-orange-200'
+                      : 'text-teal-600 bg-teal-50 border-teal-200'
+                  }`}
+                >
+                  {selectedAgenda.category === 'IZIN_SAKIT' ? 'Izin / Sakit' : selectedAgenda.category}
                 </span>
               </div>
 
@@ -941,6 +965,59 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                 </div>
               )}
 
+              {/* Reschedule Visit Status Callout */}
+              {selectedAgenda.rescheduleRequest && (
+                <div
+                  className={`rounded-2xl p-3 mt-2.5 border flex items-start gap-2.5 shadow-2xs ${
+                    selectedAgenda.rescheduleRequest.status === 'PENDING'
+                      ? 'bg-indigo-50/90 border-indigo-300 text-indigo-950'
+                      : selectedAgenda.rescheduleRequest.status === 'APPROVED'
+                      ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
+                      : 'bg-rose-50/90 border-rose-300 text-rose-950'
+                  }`}
+                >
+                  {selectedAgenda.rescheduleRequest.status === 'REJECTED' ? (
+                    <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  ) : selectedAgenda.rescheduleRequest.status === 'APPROVED' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <CalendarClock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-black uppercase tracking-wider">
+                        {selectedAgenda.rescheduleRequest.status === 'PENDING'
+                          ? 'Menunggu Approval Reschedule'
+                          : selectedAgenda.rescheduleRequest.status === 'APPROVED'
+                          ? 'Reschedule Disetujui Admin'
+                          : 'Reschedule Ditolak Admin'}
+                      </span>
+                      {!user.isExecutiveViewer && (
+                        <button
+                          type="button"
+                          onClick={() => setShowRescheduleModal(true)}
+                          className="text-[10px] font-bold underline cursor-pointer shrink-0"
+                        >
+                          {selectedAgenda.rescheduleRequest.status === 'PENDING' ? 'Ubah' : 'Detail'}
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs font-extrabold mt-0.5">
+                      {selectedAgenda.rescheduleRequest.originalDate} → {selectedAgenda.rescheduleRequest.requestedDate}
+                    </p>
+                    <p className="text-[11px] opacity-90 mt-0.5 leading-snug">
+                      {selectedAgenda.rescheduleRequest.reason}
+                    </p>
+                    {selectedAgenda.rescheduleRequest.adminNote && (
+                      <p className="text-[10.5px] font-bold mt-1 pt-1 border-t border-black/10">
+                        Catatan Admin ({selectedAgenda.rescheduleRequest.reviewedBy || 'Admin'}):{' '}
+                        {selectedAgenda.rescheduleRequest.adminNote}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Action 0: Toggle Selesai / Belum Selesai */}
               {onToggleComplete && (
                 <button
@@ -995,6 +1072,55 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                 <AlertTriangle className={`w-3.5 h-3.5 ${selectedAgenda.kendala ? 'text-white' : 'text-amber-600'} shrink-0`} />
                 <span>{selectedAgenda.kendala ? 'Lihat / Ubah Kendala Lapangan' : 'Lapor Kendala'}</span>
               </button>
+
+              {/* Action 2.6: Tombol Req Reschedule Visit (Butuh Approval Admin) */}
+              {selectedAgenda.category === 'VISIT' &&
+                !user.isExecutiveViewer &&
+                (!selectedAgenda.completed || Boolean(selectedAgenda.rescheduleRequest)) &&
+                (() => {
+                  const picName = (selectedAgenda.pic || '').trim();
+                  const currentName = (user?.name || '').trim();
+                  const isAssignedOrAdmin =
+                    Boolean(user?.isAdmin) ||
+                    !picName ||
+                    (currentName &&
+                      (isSamePersonName(picName, currentName) ||
+                        picName.toLowerCase().includes(currentName.toLowerCase()) ||
+                        currentName.toLowerCase().includes(picName.toLowerCase())));
+                  if (!isAssignedOrAdmin) return null;
+                  const status = selectedAgenda.rescheduleRequest?.status;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setShowRescheduleModal(true)}
+                      className={`w-full py-2.5 px-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 border transition-all active:scale-95 cursor-pointer mt-2 shadow-2xs ${
+                        status === 'PENDING'
+                          ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700'
+                          : status === 'APPROVED'
+                          ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                          : status === 'REJECTED'
+                          ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                          : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200'
+                      }`}
+                      title="Ajukan perubahan tanggal kunjungan (menunggu persetujuan Admin)"
+                    >
+                      <CalendarClock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          status === 'PENDING' ? 'text-white' : 'text-indigo-600'
+                        }`}
+                      />
+                      <span>
+                        {status === 'PENDING'
+                          ? 'Reschedule Menunggu Approval Admin'
+                          : status === 'APPROVED'
+                          ? 'Reschedule Disetujui (Lihat Detail)'
+                          : status === 'REJECTED'
+                          ? 'Reschedule Ditolak • Ajukan Ulang'
+                          : 'Ajukan Reschedule Visit'}
+                      </span>
+                    </button>
+                  );
+                })()}
 
               {/* Action 3: Tombol Buka Form Visit Report (Khusus Jadwal VISIT) */}
               {selectedAgenda.category === 'VISIT' && (
@@ -1171,6 +1297,21 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
           currentUser={user}
           onClose={() => setShowKendalaModal(false)}
           onSaveKendala={(updated) => {
+            if (onUpdateAgenda) {
+              onUpdateAgenda(updated);
+            }
+          }}
+        />
+      )}
+
+      {/* Modal Req Reschedule Visit Desktop */}
+      {selectedAgenda && (
+        <RescheduleVisitModal
+          isOpen={showRescheduleModal}
+          agenda={selectedAgenda}
+          currentUser={user}
+          onClose={() => setShowRescheduleModal(false)}
+          onSubmitReschedule={(updated) => {
             if (onUpdateAgenda) {
               onUpdateAgenda(updated);
             }

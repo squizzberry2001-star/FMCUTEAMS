@@ -55,6 +55,7 @@ import {
   startLivePresenceHeartbeat,
   stopLivePresenceHeartbeat,
 } from './services/userLivePresenceService';
+import { notifyMonitoringSheetAgendaNote } from './services/monitoringSheetSyncService';
 import {
   mergeUsersWithOnlinePasswords,
   normalizeStaffUserAuth,
@@ -585,7 +586,7 @@ export const App: React.FC = () => {
               list
                 .map(
                   (a) =>
-                    `${a.id}:${a.date}:${a.pic}:${a.title}:${a.category}:${a.completed ? 1 : 0}:${a.actualIn || ''}:${a.actualOut || ''}`
+                    `${a.id}:${a.date}:${a.pic}:${a.title}:${a.category}:${a.completed ? 1 : 0}:${a.actualIn || ''}:${a.actualOut || ''}:${a.kendala || ''}:${a.kendalaCategory || ''}:${a.rescheduleRequest?.status || ''}:${a.rescheduleRequest?.requestedDate || ''}:${a.rescheduleRequest?.reviewedAt || ''}:${a.rescheduleRequest?.adminNote || ''}`
                 )
                 .sort()
                 .join('|');
@@ -874,11 +875,82 @@ export const App: React.FC = () => {
   const handleUpdateAgenda = (updated: ScheduleAgenda) => {
     if (user?.isExecutiveViewer) return;
     markScheduleWriteProtection(10000);
+    const prevItem = agendas.find((a) => a.id === updated.id);
     setAgendas((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
     if (selectedAgenda && selectedAgenda.id === updated.id) {
       setSelectedAgenda(updated);
     }
     pushSingleAgendaToCloud(updated);
+
+    const kendalaChanged =
+      (prevItem?.kendala || '') !== (updated.kendala || '') ||
+      (prevItem?.kendalaCategory || '') !== (updated.kendalaCategory || '');
+    const rescheduleChanged =
+      JSON.stringify(prevItem?.rescheduleRequest || null) !==
+      JSON.stringify(updated.rescheduleRequest || null);
+
+    if (kendalaChanged || rescheduleChanged) {
+      notifyMonitoringSheetAgendaNote(updated, {
+        previousDate: prevItem?.date,
+        eventType: rescheduleChanged && !kendalaChanged ? 'visit_reschedule' : 'visit_kendala',
+      });
+    }
+  };
+
+  // Non-destructive append-only batch create (for Admin multi-store / multi-day schedule creation)
+  // Unlike Excel import, this NEVER overwrites existing agendas on the same (date, pic).
+  const handleAddAgendasBatch = async (newBatch: ScheduleAgenda[]): Promise<CloudSyncResult> => {
+    if (user?.isExecutiveViewer) {
+      return {
+        ok: false,
+        d1Synced: false,
+        gasSynced: false,
+        syncedCount: 0,
+        error: 'Akses Executive Viewer bersifat Read-Only.',
+      };
+    }
+    if (!Array.isArray(newBatch) || newBatch.length === 0) {
+      return { ok: true, d1Synced: true, gasSynced: true, syncedCount: 0 };
+    }
+
+    const [cloudExisting, idbSnap] = await Promise.all([
+      fetchSchedulesFromCloud().catch(() => null),
+      loadAgendasFromIdb().catch(() => null),
+    ]);
+
+    const byId = new Map<string, ScheduleAgenda>();
+    if (Array.isArray(cloudExisting)) {
+      cloudExisting.forEach((a) => {
+        if (a && a.id) byId.set(String(a.id), a);
+      });
+    }
+    if (idbSnap && Array.isArray(idbSnap.agendas)) {
+      idbSnap.agendas.forEach((a) => {
+        if (a && a.id && !byId.has(String(a.id))) byId.set(String(a.id), a);
+      });
+    }
+    agendas.forEach((a) => {
+      if (a && a.id) byId.set(String(a.id), a);
+    });
+    newBatch.forEach((a) => {
+      if (a && a.id) byId.set(String(a.id), a);
+    });
+
+    const nextAgendas = Array.from(byId.values());
+    saveAgendasToIdb(nextAgendas, 'import');
+    try {
+      localStorage.setItem('fmcu_agendas_master_v6', JSON.stringify(nextAgendas));
+    } catch {
+      // ignore quota warning
+    }
+    setAgendas(nextAgendas);
+    markScheduleWriteProtection(25000);
+
+    return await pushAllSchedulesToCloud(nextAgendas, users, {
+      replaceAll: false,
+      alreadyMergedWithCloud: true,
+      deltaAgendas: newBatch,
+    });
   };
 
   const handleDeleteAgenda = (id: string) => {
@@ -1149,6 +1221,7 @@ export const App: React.FC = () => {
             agendas={agendas}
             users={users}
             onAddAgenda={handleAddNewAgenda}
+            onAddAgendasBatch={handleAddAgendasBatch}
             onUpdateAgenda={handleUpdateAgenda}
             onDeleteAgenda={handleDeleteAgenda}
             onImportExcel={handleImportExcel}

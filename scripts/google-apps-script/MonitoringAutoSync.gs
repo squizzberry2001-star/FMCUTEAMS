@@ -160,6 +160,11 @@ function doPost(e) {
       return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
     }
 
+    if (eventType === 'visit_kendala' || eventType === 'agenda_kendala' || eventType === 'visit_reschedule') {
+      const result = handleInstantAgendaNoteWebhook_(body);
+      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+    }
+
     if (eventType === 'visit_submitted' || eventType === 'visit_updated') {
       const result = handleInstantVisitWebhook_(body);
       return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
@@ -182,6 +187,253 @@ function doPost(e) {
 
 function jsonResponse_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * Format catatan Kendala & status Reschedule dari agenda Web App untuk kolom Keterangan
+ */
+function formatAgendaKendalaNote_(obj) {
+  if (!obj) return '';
+  const parts = [];
+  const rawKendala = String(obj.kendala || '').replace(/\s+/g, ' ').trim();
+  if (rawKendala) {
+    const catMap = {
+      TOKO_TUTUP: 'Toko Tutup/Renovasi',
+      CUACA_AKSES: 'Cuaca/Akses',
+      DARURAT: 'Darurat',
+      RESCHEDULE: 'Reschedule',
+      TEKNIS: 'Teknis',
+      LAINNYA: 'Lainnya',
+    };
+    const catRaw = String(obj.kendalaCategory || '').trim().toUpperCase();
+    const catLabel = catMap[catRaw] || catRaw;
+    parts.push('Kendala' + (catLabel ? ' (' + catLabel + ')' : '') + ': ' + rawKendala);
+  }
+
+  const req = obj.rescheduleRequest;
+  if (req && typeof req === 'object' && req.requestedDate) {
+    const status = String(req.status || 'PENDING').toUpperCase();
+    const orig = toYmd_(req.originalDate) || String(req.originalDate || '-');
+    const target = toYmd_(req.requestedDate) || String(req.requestedDate || '-');
+    const reason = String(req.reason || '').replace(/\s+/g, ' ').trim();
+    const adminNote = String(req.adminNote || '').replace(/\s+/g, ' ').trim();
+    if (status === 'PENDING') {
+      parts.push('Req Reschedule (' + orig + ' -> ' + target + ')' + (reason ? ': ' + reason : ''));
+    } else if (status === 'APPROVED') {
+      parts.push(
+        'Reschedule ACC (' + orig + ' -> ' + target + ')' +
+        (reason ? ': ' + reason : '') +
+        (adminNote ? ' [Admin: ' + adminNote + ']' : '')
+      );
+    } else if (status === 'REJECTED') {
+      parts.push(
+        'Reschedule Ditolak (' + orig + ' -> ' + target + ')' +
+        (adminNote ? ': ' + adminNote : reason ? ': ' + reason : '')
+      );
+    }
+  }
+  return parts.join(' | ');
+}
+
+function isAgendaNoteSegment_(seg) {
+  const s = String(seg || '').trim();
+  return /^(Kendala(\s*\([^)]+\))?:|Req Reschedule\b|Reschedule ACC\b|Reschedule Ditolak\b)/i.test(s);
+}
+
+function extractPreservedAgendaNotes_(existingKet) {
+  return String(existingKet || '')
+    .split('|')
+    .map(function (p) { return p.trim(); })
+    .filter(function (p) { return p && isAgendaNoteSegment_(p); })
+    .join(' | ');
+}
+
+function mergeKeteranganWithAgendaNote_(existingKet, agendaNote) {
+  const cleanOthers = String(existingKet || '')
+    .split('|')
+    .map(function (p) { return p.trim(); })
+    .filter(function (p) { return p && p !== '-' && !isAgendaNoteSegment_(p); });
+  const merged = [];
+  if (agendaNote) merged.push(agendaNote);
+  cleanOthers.forEach(function (p) { merged.push(p); });
+  return merged.join(' | ') || '-';
+}
+
+/**
+ * Upsert kolom Keterangan (Kendala & Reschedule) secara instant (<1 detik) dari Web App
+ */
+function handleInstantAgendaNoteWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const nsoSheet = ss.getSheetByName(CONFIG.TABS.NSO);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  if (!visitSheet || !combinedSheet) {
+    return { skipped: true, reason: 'Target tabs not found' };
+  }
+
+  const category = String(payload.category || 'VISIT').toUpperCase();
+  const date = toYmd_(payload.visitDate || payload.date) || todayYmd_();
+  const prevDate = toYmd_(payload.previousDate || (payload.rescheduleRequest && payload.rescheduleRequest.originalDate));
+  const pic = String(payload.visitorName || payload.pic || '').trim() || '-';
+  const storeCode = cleanStoreCode_(payload.storeCode);
+  const storeName = String(payload.storeName || payload.title || '-').trim();
+  const agendaNote = formatAgendaKendalaNote_(payload);
+  const isRescheduleApproved = Boolean(
+    payload.rescheduleRequest &&
+    String(payload.rescheduleRequest.status || '').toUpperCase() === 'APPROVED' &&
+    prevDate &&
+    prevDate !== date
+  );
+  const today = todayYmd_();
+
+  const matchesDate = function (rDate) {
+    return rDate === date || (prevDate && rDate === prevDate);
+  };
+
+  if (category === 'NSO' && nsoSheet) {
+    const lastRow = Math.max(4, nsoSheet.getLastRow());
+    let matchRow = -1;
+    let existingKet = '';
+    if (lastRow >= 5) {
+      const existing = nsoSheet.getRange(5, 1, lastRow - 4, 14).getDisplayValues();
+      for (let i = 0; i < existing.length; i++) {
+        const rDate = toYmd_(existing[i][1]);
+        const rCode = cleanStoreCode_(existing[i][2]);
+        const rStore = existing[i][3];
+        if (matchesDate(rDate) && ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))) {
+          matchRow = 5 + i;
+          existingKet = existing[i][13] || '';
+          break;
+        }
+      }
+    }
+    if (matchRow !== -1) {
+      const nextKet = mergeKeteranganWithAgendaNote_(existingKet, agendaNote);
+      nsoSheet.getRange(matchRow, 14).setValue(nextKet);
+      stampRealtimeHeader_(nsoSheet, 'nso');
+    }
+
+    // Update Rekap Gabungan User col 10 (Keterangan)
+    const combLast = Math.max(4, combinedSheet.getLastRow());
+    if (combLast >= 5) {
+      const vals = combinedSheet.getRange(5, 1, combLast - 4, 10).getDisplayValues();
+      for (let i = 0; i < vals.length; i++) {
+        const rDate = toYmd_(vals[i][0]);
+        if (
+          matchesDate(rDate) &&
+          picsMatch_(vals[i][1], pic) &&
+          vals[i][2] === 'NSO' &&
+          ((storeCode !== '-' && cleanStoreCode_(vals[i][3]) === storeCode) || storeNamesMatch_(vals[i][4], storeName))
+        ) {
+          combinedSheet.getRange(5 + i, 10).setValue(mergeKeteranganWithAgendaNote_(vals[i][9], agendaNote));
+          break;
+        }
+      }
+    }
+    stampRealtimeHeader_(combinedSheet, 'combined');
+    return { action: 'updated_nso_note', matchRow: matchRow, storeName: storeName, note: agendaNote };
+  }
+
+  // Default: Laporan Visit Realtime (Col 15 = Keterangan)
+  const lastRow = Math.max(4, visitSheet.getLastRow());
+  let matchRow = -1;
+  let existingRow = null;
+  if (lastRow >= 5) {
+    const existing = visitSheet.getRange(5, 1, lastRow - 4, 15).getDisplayValues();
+    for (let i = 0; i < existing.length; i++) {
+      const rDate = toYmd_(existing[i][1]);
+      const rPic = existing[i][2];
+      const rCode = cleanStoreCode_(existing[i][3]);
+      const rStore = existing[i][4];
+      if (
+        matchesDate(rDate) &&
+        picsMatch_(rPic, pic) &&
+        ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))
+      ) {
+        matchRow = 5 + i;
+        existingRow = existing[i];
+        break;
+      }
+    }
+  }
+
+  if (matchRow !== -1) {
+    const nextKet = mergeKeteranganWithAgendaNote_(existingRow[14], agendaNote);
+    if (isRescheduleApproved) {
+      visitSheet.getRange(matchRow, 2).setValue(date);
+    }
+    visitSheet.getRange(matchRow, 15).setValue(nextKet);
+  } else if (agendaNote && category === 'VISIT') {
+    const targetRow = lastRow + 1;
+    const isFuture = date > today;
+    visitSheet.getRange(targetRow, 1, 1, 11).setValues([
+      [
+        targetRow - 4,
+        date,
+        pic,
+        storeCode,
+        storeName,
+        isFuture ? 'Akan Datang' : 'Terjadwal (Belum Konfirmasi)',
+        '-',
+        '-',
+        isFuture ? 'Akan Datang' : 'Belum Isi di App',
+        isFuture ? 'Akan Datang' : 'Belum Email',
+        '-',
+      ],
+    ]);
+    visitSheet.getRange(targetRow, 4).setNumberFormat('@').setValue(storeCode);
+    visitSheet.getRange(targetRow, 12, 1, 2).setValues([[isFuture ? '-' : 'Belum di Drive', '-']]);
+    visitSheet.getRange(targetRow, 14).insertCheckboxes().setValue(false);
+    visitSheet.getRange(targetRow, 15).setValue(agendaNote);
+    matchRow = targetRow;
+  }
+
+  // Update Rekap Gabungan User (Col 10 = Keterangan, dan Col 1 = Tanggal bila Reschedule ACC)
+  const combLast = Math.max(4, combinedSheet.getLastRow());
+  let combMatchRow = -1;
+  let combExistingKet = '';
+  if (combLast >= 5) {
+    const vals = combinedSheet.getRange(5, 1, combLast - 4, 10).getDisplayValues();
+    for (let i = 0; i < vals.length; i++) {
+      const rDate = toYmd_(vals[i][0]);
+      if (
+        matchesDate(rDate) &&
+        picsMatch_(vals[i][1], pic) &&
+        vals[i][2] === 'Visit Store' &&
+        ((storeCode !== '-' && cleanStoreCode_(vals[i][3]) === storeCode) || storeNamesMatch_(vals[i][4], storeName))
+      ) {
+        combMatchRow = 5 + i;
+        combExistingKet = vals[i][9] || '';
+        break;
+      }
+    }
+  }
+
+  if (combMatchRow !== -1) {
+    if (isRescheduleApproved) {
+      combinedSheet.getRange(combMatchRow, 1).setValue(date);
+    }
+    combinedSheet.getRange(combMatchRow, 10).setValue(mergeKeteranganWithAgendaNote_(combExistingKet, agendaNote));
+  } else if (agendaNote && category === 'VISIT') {
+    const isFuture = date > today;
+    upsertCombinedRow_(combinedSheet, {
+      date: date,
+      pic: pic,
+      kategori: 'Visit Store',
+      storeCode: storeCode,
+      storeName: storeName,
+      statusAktual: isFuture ? 'Akan Datang' : 'Terjadwal (Belum Konfirmasi)',
+      detailAktual: isFuture ? 'Akan Datang' : 'Belum Email',
+      statusRingkas: isFuture ? 'Akan Datang' : 'Belum Report / Pending',
+      pdfUrl: '',
+      keterangan: agendaNote,
+    });
+  }
+
+  stampRealtimeHeader_(visitSheet, 'visit');
+  stampRealtimeHeader_(combinedSheet, 'combined');
+  ensureUserInDashboard_(ss, pic);
+  return { action: 'updated_visit_note', row: matchRow, storeName: storeName, note: agendaNote };
 }
 
 /**
@@ -248,6 +500,13 @@ function handleInstantAttendanceWebhook_(payload) {
   const existingForm = (existingRow && existingRow[8]) || '';
   if (existingForm && !/belum isi|akan datang|-/i.test(existingForm)) detParts.push(existingForm);
 
+  const preservedAttendanceNote =
+    existingRow && existingRow[14] ? extractPreservedAgendaNotes_(existingRow[14]) : '';
+  const attendanceKet = mergeKeteranganWithAgendaNote_(
+    'Update IN/OUT realtime (' + nowWibLabel_() + ')',
+    preservedAttendanceNote
+  );
+
   upsertCombinedRow_(combinedSheet, {
     date: date,
     pic: pic,
@@ -258,7 +517,7 @@ function handleInstantAttendanceWebhook_(payload) {
     detailAktual: detParts.join(' | ') || 'Sedang Visit di Lokasi',
     statusRingkas: existingRow && /sudah/i.test(existingRow[9]) ? 'Sudah Report / PDF' : 'Belum Report / Pending',
     pdfUrl: '',
-    keterangan: 'Update IN/OUT realtime (' + nowWibLabel_() + ')',
+    keterangan: attendanceKet,
   });
 
   stampRealtimeHeader_(visitSheet, 'visit');
@@ -319,6 +578,9 @@ function handleInstantVisitWebhook_(payload) {
 
   const targetRow = matchRow !== -1 ? matchRow : lastRow + 1;
   const rowNo = targetRow - 4;
+  const preservedAgendaNote =
+    matchRow !== -1 ? extractPreservedAgendaNotes_(visitSheet.getRange(matchRow, 15).getDisplayValue()) : '';
+  const finalKet = mergeKeteranganWithAgendaNote_(ket, preservedAgendaNote);
   visitSheet.getRange(targetRow, 1, 1, 11).setValues([
     [rowNo, date, pic, storeCode, storeName, 'Visit Terlaksana', actualIn, actualOut, statusForm, statusEmail, today],
   ]);
@@ -330,7 +592,7 @@ function handleInstantVisitWebhook_(payload) {
   } else if (pdfUrl) {
     visitSheet.getRange(targetRow, 14).setValue(true);
   }
-  visitSheet.getRange(targetRow, 15).setValue(ket);
+  visitSheet.getRange(targetRow, 15).setValue(finalKet);
 
   // Upsert juga di Rekap Gabungan User agar Dashboard Interaktif (KPI + FILTER) berubah detik itu juga!
   upsertCombinedRow_(combinedSheet, {
@@ -346,7 +608,7 @@ function handleInstantVisitWebhook_(payload) {
       statusForm,
     statusRingkas: 'Sudah Report / PDF',
     pdfUrl: pdfUrl,
-    keterangan: ket,
+    keterangan: finalKet,
   });
 
   stampRealtimeHeader_(visitSheet, 'visit');
@@ -869,6 +1131,8 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
       }
 
       const ketParts = [];
+      const liveAgendaNote = formatAgendaKendalaNote_(liveMatch);
+      if (liveAgendaNote) ketParts.push(liveAgendaNote);
       if (obsCount > 0 || phoCount > 0) ketParts.push(obsCount + ' temuan, ' + phoCount + ' foto');
       if (gmailHit && !slot.emailDate) ketParts.push('Gmail terdeteksi: ' + gmailHit.date);
       if (pdfHit) ketParts.push('PDF: ' + pdfHit.name);
@@ -959,6 +1223,8 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
     }
 
     const ketParts = [];
+    const liveAgendaNote = formatAgendaKendalaNote_(s);
+    if (liveAgendaNote) ketParts.push(liveAgendaNote);
     if (isNotVisited) ketParts.push('Tidak dikunjungi (hanya sebagian rencana visit terlaksana)');
     else if (isFuture) ketParts.push('Jadwal mendatang');
     else {
@@ -1019,11 +1285,16 @@ function buildNsoRows_(liveSchedules, nsoFirestore, driveIndex, gmailIndex, toda
         storeName: cleanStore,
         jenisAgenda: isReopening ? 'NSO Reopening' : 'Simulasi NSO',
         pics: [],
+        agendaNotes: [],
       };
       grouped.push(ev);
     }
     if (s.pic && ev.pics.indexOf(s.pic) === -1) ev.pics.push(s.pic);
     if (!ev.storeCode && s.refStoreCode && s.refStoreCode !== 'NSO') ev.storeCode = String(s.refStoreCode).trim();
+    const nsoNote = formatAgendaKendalaNote_(s);
+    if (nsoNote && ev.agendaNotes.indexOf(nsoNote) === -1) {
+      ev.agendaNotes.push(nsoNote);
+    }
   });
 
   const matchedFs = {};
@@ -1048,6 +1319,9 @@ function buildNsoRows_(liveSchedules, nsoFirestore, driveIndex, gmailIndex, toda
     const isFuture = ev.date > today;
 
     const ketParts = [];
+    if (ev.agendaNotes && ev.agendaNotes.length > 0) {
+      ev.agendaNotes.forEach(function (n) { ketParts.push(n); });
+    }
     if (fsHit && fsHit.regionalManager) ketParts.push('RM: ' + fsHit.regionalManager);
     if (fsHit && fsHit.areaManager) ketParts.push('AM: ' + fsHit.areaManager);
     if (gmailHit) ketParts.push('Gmail: ' + gmailHit.date);

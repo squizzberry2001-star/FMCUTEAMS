@@ -18,6 +18,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   MoreHorizontal,
+  CalendarClock,
 } from 'lucide-react';
 import { ScheduleAgenda, User, VisitReportData } from '../../types';
 import {
@@ -36,10 +37,12 @@ interface AdminAgendaSheetViewProps {
   users: User[];
   todayYmd: string;
   pendingSyncCount: number;
+  pendingRescheduleCount?: number;
   isRetryingSync: boolean;
   syncFeedback: { ok: boolean; title: string; detail: string } | null;
   onDismissFeedback: () => void;
   onRetrySync: () => void;
+  onOpenRescheduleApprovals?: () => void;
   onOpenCreate: (defaultDate?: string) => void;
   onOpenEdit: (agenda: ScheduleAgenda) => void;
   onDuplicateAgenda: (agenda: ScheduleAgenda) => void;
@@ -59,10 +62,12 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
   users,
   todayYmd,
   pendingSyncCount,
+  pendingRescheduleCount = 0,
   isRetryingSync,
   syncFeedback,
   onDismissFeedback,
   onRetrySync,
+  onOpenRescheduleApprovals,
   onOpenCreate,
   onOpenEdit,
   onDuplicateAgenda,
@@ -75,7 +80,9 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
   const [customDate, setCustomDate] = useState(todayYmd);
   const [selectedPic, setSelectedPic] = useState('ALL');
   const [selectedKind, setSelectedKind] = useState<ActivityKind | 'ALL'>('ALL');
-  const [selectedStatus, setSelectedStatus] = useState<'ALL' | 'COMPLETED' | 'IN_PROGRESS' | 'SCHEDULED' | 'KENDALA'>('ALL');
+  const [selectedStatus, setSelectedStatus] = useState<
+    'ALL' | 'COMPLETED' | 'IN_PROGRESS' | 'SCHEDULED' | 'KENDALA' | 'RESCHEDULE'
+  >('ALL');
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
@@ -134,6 +141,8 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
         if (selectedKind !== 'ALL' && item.kind !== selectedKind) return false;
         if (selectedStatus === 'KENDALA') {
           if (!ag.kendala) return false;
+        } else if (selectedStatus === 'RESCHEDULE') {
+          if (ag.rescheduleRequest?.status !== 'PENDING') return false;
         } else if (selectedStatus !== 'ALL' && item.status.code !== selectedStatus) {
           return false;
         }
@@ -252,6 +261,9 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
             ? 'BELUM'
             : '-',
         Kendala: ag.kendala || '-',
+        Reschedule: ag.rescheduleRequest
+          ? `${ag.rescheduleRequest.status}: ${ag.rescheduleRequest.originalDate} → ${ag.rescheduleRequest.requestedDate} (${ag.rescheduleRequest.reason})`
+          : '-',
         Catatan: ag.description || '-',
       };
     });
@@ -313,6 +325,25 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
           >
             <RefreshCw className={`w-3 h-3 ${isRetryingSync ? 'animate-spin' : ''}`} />
             <span>Sinkronkan Sekarang</span>
+          </button>
+        </div>
+      )}
+
+      {/* Pending Reschedule Visit Approval Banner */}
+      {pendingRescheduleCount > 0 && onOpenRescheduleApprovals && (
+        <div className="mb-3 mx-3 md:mx-0 px-3.5 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between gap-3 text-xs text-indigo-950">
+          <div className="flex items-center gap-2 min-w-0">
+            <CalendarClock className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span className="truncate">
+              <strong>{pendingRescheduleCount} pengajuan reschedule visit</strong> menunggu approval Admin.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenRescheduleApprovals}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer shrink-0 transition active:scale-95"
+          >
+            <span>Tinjau &amp; Proses</span>
           </button>
         </div>
       )}
@@ -594,7 +625,7 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
             <option value="AUDIT">Audit</option>
             <option value="OPERATION">Operasional</option>
             <option value="OTHER">Work Plan / Lainnya</option>
-            <option value="LEAVE">Cuti / Izin</option>
+            <option value="LEAVE">Cuti / Izin Sakit</option>
             <option value="OFF">Off / Libur</option>
           </select>
 
@@ -609,6 +640,7 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
             <option value="IN_PROGRESS">Di Toko (On-Site)</option>
             <option value="SCHEDULED">Terjadwal</option>
             <option value="KENDALA">Ada Kendala</option>
+            <option value="RESCHEDULE">Menunggu Reschedule</option>
           </select>
 
           {hasActiveFilters && (
@@ -752,6 +784,28 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
                                 Kendala
                               </span>
                             )}
+                            {ag.rescheduleRequest?.status === 'PENDING' && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (onOpenRescheduleApprovals) onOpenRescheduleApprovals();
+                                }}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[10px] shrink-0 hover:bg-indigo-100 cursor-pointer"
+                                title={`Req pindah ke ${ag.rescheduleRequest.requestedDate}: ${ag.rescheduleRequest.reason}`}
+                              >
+                                <CalendarClock className="w-2.5 h-2.5" />
+                                Req → {formatDisplayDateShort(ag.rescheduleRequest.requestedDate)}
+                              </button>
+                            )}
+                            {ag.rescheduleRequest?.status === 'APPROVED' && (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[10px] shrink-0"
+                                title={`Rescheduled dari ${ag.rescheduleRequest.originalDate} ke ${ag.rescheduleRequest.requestedDate}`}
+                              >
+                                Rescheduled
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-2 px-3 border-r border-slate-100 font-mono text-[11px] whitespace-nowrap tabular-nums">
@@ -872,6 +926,11 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
                               <span className="font-mono text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded">
                                 {actualIn}
                                 {actualOut ? `–${actualOut}` : ''}
+                              </span>
+                            )}
+                            {ag.rescheduleRequest?.status === 'PENDING' && (
+                              <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[9.5px] font-bold">
+                                Req Reschedule
                               </span>
                             )}
                             {ag.kendala && (
@@ -999,6 +1058,25 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
                   <div className="mt-0.5">{inspectingItem.agenda.kendala}</div>
                 </div>
               )}
+              {inspectingItem.agenda.rescheduleRequest && (
+                <div className="px-3 py-2 bg-indigo-50/70 text-indigo-900">
+                  <div className="text-[10.5px] font-bold uppercase">
+                    Reschedule Visit ({inspectingItem.agenda.rescheduleRequest.status})
+                  </div>
+                  <div className="mt-0.5 font-semibold">
+                    {formatDisplayDateShort(inspectingItem.agenda.rescheduleRequest.originalDate)} →{' '}
+                    {formatDisplayDateShort(inspectingItem.agenda.rescheduleRequest.requestedDate)}
+                  </div>
+                  <div className="mt-0.5 text-indigo-800">
+                    {inspectingItem.agenda.rescheduleRequest.reason}
+                  </div>
+                  {inspectingItem.agenda.rescheduleRequest.adminNote && (
+                    <div className="mt-0.5 text-[11px] opacity-85">
+                      Catatan Admin: {inspectingItem.agenda.rescheduleRequest.adminNote}
+                    </div>
+                  )}
+                </div>
+              )}
               {inspectingItem.agenda.description && (
                 <div className="px-3 py-2 text-slate-600">
                   <div className="text-[10.5px] text-slate-400 mb-0.5">Catatan</div>
@@ -1008,6 +1086,20 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
             </div>
 
             <div className="grid grid-cols-2 gap-2">
+              {inspectingItem.agenda.rescheduleRequest?.status === 'PENDING' &&
+                onOpenRescheduleApprovals && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectingItem(null);
+                      onOpenRescheduleApprovals();
+                    }}
+                    className="col-span-2 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    <span>Proses Approval Reschedule</span>
+                  </button>
+                )}
               {inspectingItem.report && (
                 <button
                   type="button"
@@ -1147,7 +1239,7 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
               <option value="AUDIT">Audit</option>
               <option value="OPERATION">Operasional</option>
               <option value="OTHER">Lainnya</option>
-              <option value="LEAVE">Cuti</option>
+              <option value="LEAVE">Cuti / Izin Sakit</option>
               <option value="OFF">Off / Libur</option>
             </select>
           </div>
@@ -1165,6 +1257,7 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
               <option value="IN_PROGRESS">Di Toko</option>
               <option value="SCHEDULED">Terjadwal</option>
               <option value="KENDALA">Ada Kendala</option>
+              <option value="RESCHEDULE">Menunggu Reschedule</option>
             </select>
           </div>
         </div>

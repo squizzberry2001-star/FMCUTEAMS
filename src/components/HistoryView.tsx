@@ -342,7 +342,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
     const relevantAgendas = hasOwnStores ? myScheduleHistory : agendas;
     relevantAgendas.forEach((ag) => {
-      if (ag.category === 'OFF' || ag.category === 'CUTI') return;
+      if (ag.category === 'OFF' || ag.category === 'CUTI' || ag.category === 'IZIN_SAKIT') return;
       if (ag.storeCode) coveredCodes.add(String(ag.storeCode).toUpperCase());
       if (ag.storeName) coveredNames.add(String(ag.storeName).toUpperCase());
 

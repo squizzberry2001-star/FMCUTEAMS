@@ -10,6 +10,8 @@ import {
   Calendar,
   Clock,
   User as UserIcon,
+  HeartPulse,
+  CalendarClock,
 } from 'lucide-react';
 import { ScheduleAgenda, ScheduleCategory } from '../types';
 
@@ -64,6 +66,12 @@ export const ScheduleCard: React.FC<ScheduleCardProps> = ({
         return (
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#60A5FA] to-[#3B82F6] flex items-center justify-center text-white shadow-pill-blue">
             <Users className="w-6 h-6 stroke-[2.2]" />
+          </div>
+        );
+      case 'IZIN_SAKIT':
+        return (
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#FB923C] to-[#EA580C] flex items-center justify-center text-white shadow-sm">
+            <HeartPulse className="w-6 h-6 stroke-[2.2]" />
           </div>
         );
       case 'TRAINING':
@@ -141,9 +149,37 @@ export const ScheduleCard: React.FC<ScheduleCardProps> = ({
           {/* Badge Kecil Menyamping (Category, Prioritas Tinggi, dan Tags) */}
           <div className="flex items-center gap-1.5 mt-2 overflow-x-auto no-scrollbar py-0.5">
             {/* Category Pill */}
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold text-teal-700 bg-teal-50 border border-teal-200/60 flex-shrink-0">
-              {agenda.category}
+            <span
+              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border flex-shrink-0 ${
+                agenda.category === 'IZIN_SAKIT'
+                  ? 'text-orange-700 bg-orange-50 border-orange-200/80'
+                  : 'text-teal-700 bg-teal-50 border-teal-200/60'
+              }`}
+            >
+              {agenda.category === 'IZIN_SAKIT' ? 'Izin / Sakit' : agenda.category}
             </span>
+
+            {/* Reschedule Status Badge */}
+            {agenda.rescheduleRequest && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black border flex-shrink-0 ${
+                  agenda.rescheduleRequest.status === 'PENDING'
+                    ? 'text-indigo-800 bg-indigo-50 border-indigo-300'
+                    : agenda.rescheduleRequest.status === 'APPROVED'
+                    ? 'text-emerald-800 bg-emerald-50 border-emerald-300'
+                    : 'text-rose-800 bg-rose-50 border-rose-300'
+                }`}
+              >
+                <CalendarClock className="w-2.5 h-2.5" />
+                <span>
+                  {agenda.rescheduleRequest.status === 'PENDING'
+                    ? 'Req Reschedule'
+                    : agenda.rescheduleRequest.status === 'APPROVED'
+                    ? 'Rescheduled'
+                    : 'Reschedule Ditolak'}
+                </span>
+              </span>
+            )}
 
             {/* Kendala Lapangan Badge */}
             {agenda.kendala && (
