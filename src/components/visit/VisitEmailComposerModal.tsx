@@ -66,8 +66,8 @@ interface VisitEmailComposerModalProps {
 }
 
 const TEMPLATE_PRESETS: { id: EmailTemplatePreset; label: string; desc: string }[] = [
-  { id: 'ringkas', label: 'Ringkas', desc: 'Singkat, padat, langsung ke poin temuan & target' },
-  { id: 'formal', label: 'Formal Singkat', desc: 'Bahasa formal ringkas + poin perbaikan' },
+  { id: 'ringkas', label: 'Standar QSC', desc: 'Format ringkas QSC & komitmen perbaikan nyata' },
+  { id: 'formal', label: 'Dengan Poin Temuan', desc: 'Menampilkan garis besar temuan & link CA' },
   { id: 'followup', label: 'Follow-Up CA', desc: 'Pengingat singkat tindak lanjut & batas waktu CA' },
 ];
 

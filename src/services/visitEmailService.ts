@@ -374,24 +374,6 @@ export function extractVisitFindingsSummary(report: VisitReportData): VisitFindi
   };
 }
 
-function getGreetingByWibHour(): string {
-  try {
-    const wibHour = Number(
-      new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'Asia/Jakarta',
-        hour: '2-digit',
-        hour12: false,
-      }).format(new Date())
-    );
-    if (wibHour >= 4 && wibHour < 11) return 'Selamat pagi';
-    if (wibHour >= 11 && wibHour < 15) return 'Selamat siang';
-    if (wibHour >= 15 && wibHour < 18) return 'Selamat sore';
-    return 'Selamat malam';
-  } catch {
-    return 'Selamat pagi';
-  }
-}
-
 function summarizeCompactText(value: string, maxLen = 68): string {
   const clean = String(value || '')
     .replace(/\s+/g, ' ')
@@ -546,7 +528,6 @@ export function buildVisitEmailDraft(
     : `file Excel CA Store Assignment - ${storeNameUpper}`;
 
   const trialPrefix = trialMode ? '[TRIAL] ' : '';
-  const greeting = getGreetingByWibHour();
   const subjectStoreLabel = storeCode ? `${storeNameUpper} (${storeCode})` : storeNameUpper;
 
   let subject = '';
@@ -561,41 +542,22 @@ export function buildVisitEmailDraft(
   const lines: string[] = [];
 
   if (preset === 'ringkas') {
-    lines.push(`Dear Tim Store ${storeNameUpper} & Operasional,`);
+    lines.push(`Dear Team Store ${storeNameTitle},`);
     lines.push('');
+    lines.push('Terlampir hasil visit terkait implementasi standar Quality & Cleanliness.');
     lines.push(
-      `Berikut kami lampirkan laporan hasil kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}.`
+      'Mohon setiap temuan segera ditindaklanjuti dengan **action perbaikan yang nyata dari pihak store**, bukan sekadar perbaikan sementara. Pastikan Store Leader melakukan kontrol dan monitoring secara konsisten agar standar QSC terjaga dan temuan yang sama tidak terulang.'
     );
     lines.push('');
-
-    if (findings.all.length === 0) {
-      lines.push(
-        'Secara keseluruhan kondisi operasional toko sudah baik dan tidak ditemukan temuan mayor pada kunjungan ini.'
-      );
-    } else {
-      lines.push('Temuan Utama yang Perlu Ditindaklanjuti:');
-      findings.all.forEach((f) => {
-        lines.push(`• ${ensurePeriod(extractFindingOutline(f, 88))}`);
-      });
-      lines.push('');
-      lines.push('Tindak Lanjut (Corrective Action):');
-      lines.push(
-        hasCaUrl
-          ? `• Mohon isi form perbaikan pada link berikut: ${caLinkMarkdown}.`
-          : `• Mohon isi form perbaikan pada ${caLinkMarkdown} yang terlampir.`
-      );
-      lines.push(`• Batas waktu perbaikan: ${deadlineSummary}.`);
-      lines.push('• Clear/forward email ini jika perbaikan telah diselesaikan.');
-    }
-
+    lines.push('Terima kasih atas kerja sama dan komitmennya.');
     lines.push('');
-    lines.push('Terima kasih.');
+    lines.push("_**Let's take ownership, stay consistent, and improve every day.**_");
     lines.push('');
     lines.push('Salam,');
     lines.push(visitorName);
     lines.push('Regional Bestie');
   } else if (preset === 'followup') {
-    lines.push(`Dear Tim Store ${storeNameUpper} & Operasional,`);
+    lines.push(`Dear Team Store ${storeNameTitle},`);
     lines.push('');
     lines.push(
       `Menindaklanjuti kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}, mohon dibantu penyelesaian poin berikut:`
@@ -622,18 +584,17 @@ export function buildVisitEmailDraft(
     }
 
     lines.push('');
-    lines.push('Terima kasih.');
+    lines.push('Terima kasih atas kerja sama dan komitmennya.');
     lines.push('');
     lines.push('Salam,');
     lines.push(visitorName);
     lines.push('Regional Bestie');
   } else {
-    // FORMAL SINGKAT
-    lines.push(`${greeting},`);
-    lines.push(`Yth. Tim Store ${storeNameUpper} & Operasional,`);
+    // DENGAN POIN TEMUAN
+    lines.push(`Dear Tim Store ${storeNameUpper} & Operasional,`);
     lines.push('');
     lines.push(
-      `Bersama email ini kami sampaikan laporan hasil kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}.`
+      `Berikut kami lampirkan laporan hasil kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}.`
     );
     lines.push('');
 
@@ -650,15 +611,15 @@ export function buildVisitEmailDraft(
       lines.push('Tindak Lanjut (Corrective Action):');
       lines.push(
         hasCaUrl
-          ? `• Mohon mengisi form perbaikan melalui link: ${caLinkMarkdown}.`
-          : `• Mohon mengisi form perbaikan pada ${caLinkMarkdown} terlampir.`
+          ? `• Mohon isi form perbaikan pada link berikut: ${caLinkMarkdown}.`
+          : `• Mohon isi form perbaikan pada ${caLinkMarkdown} terlampir.`
       );
       lines.push(`• Batas waktu perbaikan: ${deadlineSummary}.`);
       lines.push('• Clear/forward email ini jika perbaikan telah diselesaikan.');
     }
 
     lines.push('');
-    lines.push('Atas perhatian dan kerja samanya, kami ucapkan terima kasih.');
+    lines.push('Terima kasih.');
     lines.push('');
     lines.push('Salam,');
     lines.push(visitorName);
@@ -713,20 +674,31 @@ function formatInlineLinksHtml(rawLine: string): string {
   );
 
   // 2. Escape sisa teks lalu auto-link URL polos (jika ada)
-  const escaped = escapeHtml(withPlaceholders).replace(
+  let formatted = escapeHtml(withPlaceholders).replace(
     /(https?:\/\/[^\s<]+)/g,
     '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:#0077b6;text-decoration:underline;word-break:break-all;">$1</a>'
   );
 
-  // 3. Kembalikan tag <a> markdown link
-  return escaped.replace(/__MD_LINK_(\d+)__/g, (_m, i) => mdLinkTokens[Number(i)] || '');
+  // 3. Render penekanan inline: _**bold italic underline**_, **bold**, _italic_
+  formatted = formatted
+    .replace(
+      /_\*\*([\s\S]+?)\*\*_/g,
+      '<strong style="color:#0f172a;font-weight:700;"><em style="font-style:italic;"><u style="text-decoration:underline;">$1</u></em></strong>'
+    )
+    .replace(
+      /\*\*([\s\S]+?)\*\*/g,
+      '<strong style="color:#0f172a;font-weight:700;">$1</strong>'
+    );
+
+  // 4. Kembalikan tag <a> markdown link
+  return formatted.replace(/__MD_LINK_(\d+)__/g, (_m, i) => mdLinkTokens[Number(i)] || '');
 }
 
 function convertMarkdownLinksForPlainText(text: string): string {
-  return String(text || '').replace(
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-    '$1 ($2)'
-  );
+  return String(text || '')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1 ($2)')
+    .replace(/_\*\*([\s\S]+?)\*\*_/g, '$1')
+    .replace(/\*\*([\s\S]+?)\*\*/g, '$1');
 }
 
 function formatPlainTextToHtml(text: string): string {
