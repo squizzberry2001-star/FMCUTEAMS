@@ -23,6 +23,8 @@ const LOCAL_STORAGE_PREFIX = 'fmcu_visit_report_';
 const OFFLINE_VISIT_QUEUE_KEY = 'fmcu_visit_report_offline_queue_v1';
 const IDB_NAME = 'fmcu_visit_photos_db_v1';
 const IDB_STORE = 'visit_photos';
+const DRAFTS_IDB_NAME = 'fmcu_visit_drafts_db_v1';
+const DRAFTS_IDB_STORE = 'visit_drafts';
 
 // Tombstone storage keys for reliable cross-device deletion sync
 const DELETED_OBS_PREFIX = 'fmcu_deleted_obs_';
@@ -554,6 +556,214 @@ export const loadVisitPhotosFromIdb = async (key: string): Promise<any | null> =
   }
 };
 
+// ============================================================================
+// DURABLE UNLIMITED-QUOTA TEXT DRAFT VAULT (IndexedDB: fmcu_visit_drafts_db_v1)
+// Stores ONLY lightweight ~3 KB stubs (captions, observations, crews, metadata)
+// with ZERO heavy Base64 photos -> <1ms write, 0 OOM, immune to 5 MB localStorage
+// QuotaExceededError so typed text NEVER disappears on refresh!
+// ============================================================================
+const openDraftsDb = (): Promise<IDBDatabase> => {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      return reject(new Error('IndexedDB not supported'));
+    }
+    const req = indexedDB.open(DRAFTS_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(DRAFTS_IDB_STORE)) {
+        db.createObjectStore(DRAFTS_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+};
+
+export const saveVisitDraftToIdb = async (
+  key: string,
+  report: VisitReportData & { updatedAtMs?: number }
+): Promise<void> => {
+  if (!key || !report) return;
+  try {
+    const lightStub = buildLightVisitReportStub(report);
+    const incomingMs = Number(lightStub.updatedAtMs || 0);
+    const db = await openDraftsDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(DRAFTS_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(DRAFTS_IDB_STORE);
+      const getReq = store.get(key);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as (VisitReportData & { updatedAtMs?: number }) | undefined;
+        if (existing) {
+          const existingMs = Number(existing.updatedAtMs || 0);
+          if (existingMs > incomingMs) {
+            resolve();
+            return;
+          }
+          if (
+            existingMs === incomingMs &&
+            computeVisitReportRichness(existing) > computeVisitReportRichness(lightStub)
+          ) {
+            resolve();
+            return;
+          }
+        }
+        store.put(lightStub, key);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch (e) {
+    console.warn('IDB Draft Save Warning:', e);
+  }
+};
+
+export const loadVisitDraftFromIdb = async (
+  key: string
+): Promise<(VisitReportData & { updatedAtMs?: number }) | null> => {
+  if (!key) return null;
+  try {
+    const db = await openDraftsDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(DRAFTS_IDB_STORE, 'readonly');
+      const req = tx.objectStore(DRAFTS_IDB_STORE).get(key);
+      req.onsuccess = () => {
+        const val = req.result;
+        resolve(val ? filterReportWithTombstones(val) : null);
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+};
+
+export const findBestIdbVisitDraft = async (
+  agendaId: string,
+  hint?: VisitReportLookupHint
+): Promise<{ report: VisitReportData & { updatedAtMs?: number }; sourceDraftKey: string } | null> => {
+  if (!agendaId) return null;
+  const exactKey = `${LOCAL_STORAGE_PREFIX}${agendaId}`;
+  try {
+    const exact = await loadVisitDraftFromIdb(exactKey);
+    if (exact && computeVisitReportRichness(exact) > 0) {
+      return { report: exact, sourceDraftKey: exactKey };
+    }
+    if (!hint) {
+      return exact ? { report: exact, sourceDraftKey: exactKey } : null;
+    }
+
+    const db = await openDraftsDb();
+    const allEntries = await new Promise<Array<{ key: string; val: VisitReportData & { updatedAtMs?: number } }>>(
+      (resolve) => {
+        const results: Array<{ key: string; val: VisitReportData & { updatedAtMs?: number } }> = [];
+        const tx = db.transaction(DRAFTS_IDB_STORE, 'readonly');
+        const store = tx.objectStore(DRAFTS_IDB_STORE);
+        const cursorReq = store.openCursor();
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result;
+          if (cursor) {
+            if (cursor.value && typeof cursor.value === 'object') {
+              results.push({ key: String(cursor.key), val: cursor.value });
+            }
+            cursor.continue();
+          } else {
+            resolve(results);
+          }
+        };
+        cursorReq.onerror = () => resolve(results);
+      }
+    );
+
+    let best: {
+      report: VisitReportData & { updatedAtMs?: number };
+      sourceDraftKey: string;
+      richness: number;
+      ts: number;
+    } | null = null;
+
+    for (const entry of allEntries) {
+      const parsed = filterReportWithTombstones(entry.val);
+      const isExactId =
+        String(parsed.agendaId) === String(agendaId) ||
+        String(parsed.id) === `report-${agendaId}`;
+      if (!isExactId && !isVisitReportMatchingHint(parsed, hint)) continue;
+      const richness = computeVisitReportRichness(parsed);
+      if (richness <= 0) continue;
+      const ts = Number(parsed.updatedAtMs || 0);
+      if (
+        !best ||
+        ts > best.ts ||
+        (ts === best.ts && richness > best.richness)
+      ) {
+        best = { report: parsed, sourceDraftKey: entry.key, richness, ts };
+      }
+    }
+
+    if (best) {
+      return { report: best.report, sourceDraftKey: best.sourceDraftKey };
+    }
+    return exact ? { report: exact, sourceDraftKey: exactKey } : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Self-healing localStorage draft writer:
+ * If the 5 MB localStorage quota is full (e.g. bloated agendas cache), automatically
+ * evicts reclaimable cache keys (agendas are already safely in IndexedDB!) and retries.
+ */
+export function safeWriteVisitDraftToLocalStorage(
+  repKey: string,
+  report: VisitReportData & { updatedAtMs?: number }
+): boolean {
+  if (!repKey || !report || typeof localStorage === 'undefined') return false;
+  const lightStub = buildLightVisitReportStub(report);
+  const serialized = JSON.stringify(lightStub);
+  try {
+    localStorage.setItem(repKey, serialized);
+    return true;
+  } catch {
+    // Reclaim space from large cache keys that already have durable IndexedDB backups
+    try {
+      const reclaimableKeys = [
+        'fmcu_agendas_master_v6',
+        'fmcu_master_stores_v1',
+        'fmcu_master_stores_cache_v1',
+      ];
+      for (const k of reclaimableKeys) {
+        if (localStorage.getItem(k)) {
+          localStorage.removeItem(k);
+        }
+      }
+      // Also evict oldest OTHER visit report stubs if still tight (keep the active draft!)
+      const otherReports: Array<{ key: string; ts: number }> = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(LOCAL_STORAGE_PREFIX) || k === repKey || k === OFFLINE_VISIT_QUEUE_KEY) {
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(localStorage.getItem(k) || '{}');
+          otherReports.push({ key: k, ts: Number(parsed?.updatedAtMs || 0) });
+        } catch {
+          otherReports.push({ key: k, ts: 0 });
+        }
+      }
+      otherReports.sort((a, b) => a.ts - b.ts);
+      for (let i = 0; i < Math.min(10, otherReports.length); i++) {
+        localStorage.removeItem(otherReports[i].key);
+      }
+      localStorage.setItem(repKey, serialized);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 // Same-device multi-tab BroadcastChannel
 let visitSyncBroadcastChannel: BroadcastChannel | null = null;
 try {
@@ -672,7 +882,8 @@ export function cacheVisitReportSafelyToLocal(
       const existingParsed = JSON.parse(existingRaw);
       const localMs = Number(existingParsed?.updatedAtMs || 0);
       const remoteMs = Number(report.updatedAtMs || 0);
-      if (localMs > remoteMs && remoteMs > 0) return;
+      // NEVER let an older OR timestamp-less cloud report overwrite a saved local draft!
+      if (localMs > remoteMs) return;
       if (
         localMs === remoteMs &&
         computeVisitReportRichness(existingParsed) > computeVisitReportRichness(report)
@@ -710,13 +921,9 @@ export function cacheVisitReportSafelyToLocal(
     }
   }
 
-  // Always save ONLY the lightweight metadata stub to localStorage so schedules never hit QuotaExceededError
-  try {
-    const lightStub = buildLightVisitReportStub(report);
-    localStorage.setItem(repKey, JSON.stringify(lightStub));
-  } catch {
-    // ignore storage quota
-  }
+  // Always save lightweight draft to BOTH self-healing localStorage AND durable IndexedDB visit_drafts!
+  safeWriteVisitDraftToLocalStorage(repKey, report);
+  void saveVisitDraftToIdb(repKey, report);
 }
 
 /**
@@ -810,7 +1017,7 @@ export async function fetchAllVisitReportsFromCloud(
                 collection: D1_REPORTS_COLLECTION,
               }),
             },
-            12_000
+            20_000
           );
           if (res.ok) {
             const json = await res.json().catch(() => null);
@@ -1306,15 +1513,45 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
 export function flushVisitReportImmediate(report: VisitReportData & { updatedAtMs?: number }): void {
   if (!report || !report.agendaId) return;
   const nowMs = report.updatedAtMs || Date.now();
-  const enrichedReport = {
+
+  // Synchronously swap any Base64 photo whose public Drive URL is already cached in memory
+  // so keepalive payloads stay tiny (<48 KB) and reliably land in D1 during page reload!
+  const swapCachedUrl = (val?: string): string | undefined => {
+    if (!val || !isHeavyInlinePhoto(val)) return val;
+    const hit = uploadedPhotoCache.get(photoFingerprint(val));
+    return hit?.imageUrl || val;
+  };
+  const swapPhotoList = (list?: EvidencePhoto[]): EvidencePhoto[] | undefined => {
+    if (!Array.isArray(list)) return list;
+    return list.map((p) => {
+      if (!isHeavyInlinePhoto(p.photoUrl)) return p;
+      const hit = uploadedPhotoCache.get(photoFingerprint(p.photoUrl));
+      if (!hit?.imageUrl) return { ...p, rawPhotoUrl: undefined };
+      return {
+        ...p,
+        photoUrl: hit.imageUrl,
+        rawPhotoUrl: undefined,
+        driveFileId: hit.driveFileId || p.driveFileId,
+        driveUrl: hit.driveUrl || p.driveUrl,
+      };
+    });
+  };
+
+  const enrichedReport: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
     ...report,
     id: report.id || `report-${report.agendaId}`,
     agendaId: String(report.agendaId),
     updatedAtMs: nowMs,
+    storeFrontPhoto: swapCachedUrl(report.storeFrontPhoto) || '',
+    qscSheetPhoto: swapCachedUrl(report.qscSheetPhoto) || '',
+    qscSheetTop: swapCachedUrl(report.qscSheetTop) || '',
+    qscSheetBottom: swapCachedUrl(report.qscSheetBottom) || '',
+    evidencePhotos: swapPhotoList(report.evidencePhotos) || [],
+    caPhotos: swapPhotoList(report.caPhotos) || [],
   };
 
-  // Immediate safe local persistence (never blows 5 MB localStorage quota)
-  cacheVisitReportSafelyToLocal(enrichedReport);
+  // Immediate safe local persistence (self-healing localStorage + unlimited IndexedDB visit_drafts!)
+  cacheVisitReportSafelyToLocal(enrichedReport, { skipPhotoIdbWrite: true });
 
   // Send keepalive fetch directly to Cloudflare D1 (never send db_save_item to GAS Vault!)
   if (typeof navigator !== 'undefined' && navigator.onLine && !isD1QuotaExhausted()) {

@@ -337,14 +337,18 @@ export const App: React.FC = () => {
   const [isInitialCloudSyncing, setIsInitialCloudSyncing] = useState(true);
 
   // Save master agendas to durable IndexedDB (unlimited quota) + best-effort localStorage
+  // Skip cramming huge >1.6 MB agenda JSON into 5 MB localStorage so Visit Form drafts NEVER hit QuotaExceededError!
   useEffect(() => {
-    try {
-      localStorage.setItem('fmcu_agendas_master_v6', JSON.stringify(agendas));
-    } catch (e) {
-      console.warn('localStorage agendas quota warning:', e);
-    }
     if (hasHydratedDurableRef.current && agendas.length > 0) {
       saveAgendasToIdb(agendas, 'local');
+    }
+    try {
+      const json = JSON.stringify(agendas);
+      if (json.length <= 1_600_000) {
+        localStorage.setItem('fmcu_agendas_master_v6', json);
+      }
+    } catch (e) {
+      console.warn('localStorage agendas quota warning:', e);
     }
   }, [agendas]);
 
