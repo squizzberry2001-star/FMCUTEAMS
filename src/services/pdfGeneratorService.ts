@@ -686,10 +686,84 @@ export function resolveDirectCaSpreadsheetUrl(report: Partial<VisitReportData>):
   return `https://drive.google.com/drive/search?q=${searchDirectQuery}`;
 }
 
+export interface PdfGenerationOptions {
+  /** Optimalkan resolusi foto agar ukuran PDF ringkas (~1-3 MB) dan cepat dikirim via email mobile */
+  compactForEmail?: boolean;
+  /** Dimensi maksimum sisi terpanjang foto saat mode compactForEmail (default 1080px) */
+  maxImageDim?: number;
+  /** Kualitas JPEG saat mode compactForEmail (default 0.72) */
+  imageQuality?: number;
+}
+
+/**
+ * Kompres & resize gambar base64 secara proporsional khusus untuk lampiran email
+ * agar PDF tetap tajam di layar & cetak namun 5-10x lebih ringan untuk upload mobile.
+ */
+async function compressImageDataUrlForEmail(
+  dataUrl: string,
+  maxDim = 1080,
+  quality = 0.72
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+  // Gambar kecil (< ~95 KB base64) tidak perlu di-rekompres
+  if (dataUrl.length < 130_000) return dataUrl;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        if (!srcW || !srcH) {
+          resolve(dataUrl);
+          return;
+        }
+        const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+        const targetW = Math.max(1, Math.round(srcW * scale));
+        const targetH = Math.max(1, Math.round(srcH * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressed = canvas.toDataURL('image/jpeg', quality);
+        // Lepas segera memori GPU canvas (penting di iOS Safari mobile)
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 /**
  * Generate standard corporate 16:9 Widescreen Landscape jsPDF doc
  */
-export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInstance> {
+export async function generatePdfDoc(
+  report: VisitReportData,
+  options?: PdfGenerationOptions
+): Promise<JsPDFInstance> {
+  const compactMode = Boolean(options?.compactForEmail);
+  const maxImgDim = options?.maxImageDim || 1080;
+  const imgQuality = options?.imageQuality || 0.72;
+
+  const loadPdfImage = async (src: string, customMaxDim?: number): Promise<string> => {
+    const raw = await loadImageAsBase64(src);
+    if (!compactMode || !raw) return raw;
+    return compressImageDataUrlForEmail(raw, customMaxDim || maxImgDim, imgQuality);
+  };
+
   // Pre-load essential graphic assets as Base64
   const [
     coverB64,
@@ -700,13 +774,13 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
     dividerCorrectiveActionB64,
     dividerAssignmentB64
   ] = await Promise.all([
-    loadImageAsBase64(report.storeFrontPhoto || '/assets/COVER1.jpg'),
+    loadPdfImage(report.storeFrontPhoto || '/assets/COVER1.jpg', Math.max(maxImgDim, 1200)),
     loadImageAsBase64('/assets/WTRMRK.png'),
-    loadImageAsBase64('/assets/divider-qsc-observation.jpg'),
-    loadImageAsBase64('/assets/divider-opi-project-observation.jpg'),
-    loadImageAsBase64('/assets/divider-finding-evidence.jpg'),
-    loadImageAsBase64('/assets/divider-corrective-action.jpg'),
-    loadImageAsBase64('/assets/divider-store-assignment.jpg')
+    loadPdfImage('/assets/divider-qsc-observation.jpg', 1200),
+    loadPdfImage('/assets/divider-opi-project-observation.jpg', 1200),
+    loadPdfImage('/assets/divider-finding-evidence.jpg', 1200),
+    loadPdfImage('/assets/divider-corrective-action.jpg', 1200),
+    loadPdfImage('/assets/divider-store-assignment.jpg', 1200)
   ]);
 
   const watermarkB64 = await convertImageToWhiteTransparent(rawWatermarkB64, 0.4);
@@ -844,8 +918,8 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
   }
 
   const [topQscB64, bottomQscB64] = await Promise.all([
-    loadImageAsBase64(topQscRaw),
-    loadImageAsBase64(bottomQscRaw),
+    loadPdfImage(topQscRaw, Math.max(maxImgDim, 1200)),
+    loadPdfImage(bottomQscRaw, Math.max(maxImgDim, 1200)),
   ]);
 
   if (topQscB64 && bottomQscB64 && topQscB64 !== bottomQscB64) {
@@ -1272,9 +1346,9 @@ export async function generatePdfDoc(report: VisitReportData): Promise<JsPDFInst
           const idx = cursor++;
           const item = photos[idx];
           if (!item) continue;
-          let b64 = await loadImageAsBase64(item.photoUrl);
+          let b64 = await loadPdfImage(item.photoUrl, Math.min(maxImgDim, 960));
           if ((!b64 || !b64.startsWith('data:image')) && item.rawPhotoUrl) {
-            b64 = await loadImageAsBase64(item.rawPhotoUrl);
+            b64 = await loadPdfImage(item.rawPhotoUrl, Math.min(maxImgDim, 960));
           }
           resolvedBase64[idx] = b64;
         }

@@ -154,7 +154,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
   const isOverAttachmentLimit = totalAttachmentBytes > MAX_EMAIL_ATTACHMENT_BYTES;
 
-  // Live HTML preview generated from current edited body + report findings
+  // Live HTML preview generated from current edited body + report findings + corporate CA button
   const htmlPreview = useMemo(() => {
     return buildVisitEmailHtml({
       report: data,
@@ -162,8 +162,9 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       trialMode,
       attachedFileNames: activeAttachments.map((a) => a.fileName),
       includeSummaryTable,
+      syncResult,
     });
-  }, [data, body, trialMode, activeAttachments, includeSummaryTable]);
+  }, [data, body, trialMode, activeAttachments, includeSummaryTable, syncResult]);
 
   // Revoke object URLs on unmount
   useEffect(() => {
@@ -601,6 +602,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         trialMode,
         attachedFileNames: activeAttachments.map((a) => a.fileName),
         includeSummaryTable,
+        syncResult,
       });
 
       setSendStageText(
@@ -618,6 +620,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         htmlBody: finalHtml,
         attachments: activeAttachments,
         syncResult,
+        onStageChange: (stage) => setSendStageText(stage),
       });
 
       setSendResult(res);
@@ -1407,12 +1410,12 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     </div>
                   </div>
                 ) : (
-                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-50">
+                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
                     <iframe
                       title="Preview Tampilan Email Laporan Visit"
                       srcDoc={htmlPreview}
                       sandbox=""
-                      className="w-full h-[300px] sm:h-[340px] bg-slate-50"
+                      className="w-full h-[380px] sm:h-[430px] bg-white"
                     />
                   </div>
                 )}
@@ -1494,6 +1497,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                         {pdfAttachment && !loadingPdfAtt && (
                           <div className="text-[10px] font-bold text-emerald-700 mt-0.5">
                             ✓ Terlampir • {formatFileSize(pdfAttachment.sizeBytes)}
+                            {pdfAttachment.optimizedForEmail ? ' (Dioptimalkan untuk kirim cepat)' : ''}
                           </div>
                         )}
                       </div>

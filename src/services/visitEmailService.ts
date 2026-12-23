@@ -76,6 +76,8 @@ export interface PreparedEmailAttachment {
   base64: string; // raw base64 (without data:...;base64, prefix)
   blobUrl: string;
   required?: boolean;
+  optimizedForEmail?: boolean;
+  originalSizeBytes?: number;
 }
 
 export interface VisitEmailBackendStatus {
@@ -230,6 +232,10 @@ export async function checkVisitEmailBackendStatus(url: string): Promise<VisitEm
     const sep = cleanUrl.includes('?') ? '&' : '?';
     const res = await fetch(`${cleanUrl}${sep}action=emailStatus&t=${Date.now()}`, {
       method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      redirect: 'follow',
+      cache: 'no-store',
       signal: controller ? controller.signal : undefined,
     });
     if (!res.ok) {
@@ -466,14 +472,6 @@ export function buildVisitEmailDraft(
   const dateCompact = formatDateDdMmYyyy(report.visitDate);
   const visitorName = String(report.visitorName || 'Regional Bestie').trim();
 
-  const directCaUrl =
-    options.syncResult?.caSpreadsheetUrl ||
-    resolveDirectCaSpreadsheetUrl(report) ||
-    '';
-  const hasDirectCaLink =
-    directCaUrl.includes('docs.google.com/spreadsheets') ||
-    directCaUrl.includes('drive.google.com/file');
-
   const trialPrefix = trialMode ? '[TRIAL] ' : '';
   const greeting = getGreetingByWibHour();
   const subjectStoreLabel = storeCode ? `${storeName} (${storeCode})` : storeName;
@@ -511,9 +509,6 @@ export function buildVisitEmailDraft(
       });
       lines.push('');
       lines.push('Mohon dibantu perbaikannya sesuai target tanggal di file CA ya.');
-      if (hasDirectCaLink) {
-        lines.push(`Link CA: ${directCaUrl}`);
-      }
       lines.push('');
       lines.push('Terima kasih,');
       lines.push(visitorName);
@@ -539,9 +534,6 @@ export function buildVisitEmailDraft(
       });
       lines.push('');
       lines.push('Jika ada kendala saat perbaikan di lapangan, silakan kabari ya.');
-      if (hasDirectCaLink) {
-        lines.push(`Link CA: ${directCaUrl}`);
-      }
     }
 
     lines.push('');
@@ -574,9 +566,6 @@ export function buildVisitEmailDraft(
       lines.push(
         'Mohon dapat segera ditindaklanjuti sesuai jadwal perbaikan pada file CA. Atas perhatian dan kerja samanya, saya ucapkan terima kasih.'
       );
-      if (hasDirectCaLink) {
-        lines.push(`Link CA: ${directCaUrl}`);
-      }
     }
 
     lines.push('');
@@ -599,25 +588,62 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function extractInlineCaUrlFromText(text: string): string {
+  const m = String(text || '').match(
+    /https?:\/\/(?:docs\.google\.com\/spreadsheets|drive\.google\.com\/file)\/[^\s<)]+/i
+  );
+  return m ? m[0].trim() : '';
+}
+
+function stripInlineCaLinkLines(text: string): string {
+  return String(text || '')
+    .split('\n')
+    .filter((line) => !/^\s*link\s*ca(?:\s*(?:drive|toko|store))?\s*:\s*https?:\/\//i.test(line))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function formatPlainTextToHtml(text: string): string {
   const escaped = escapeHtml(text);
   const linked = escaped.replace(
     /(https?:\/\/[^\s<]+)/g,
-    '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:#00856f;text-decoration:underline;word-break:break-all;">$1</a>'
+    '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:#0077b6;text-decoration:underline;word-break:break-all;">$1</a>'
   );
-  // Render paragraphs cleanly with comfortable spacing
   const blocks = linked.split(/\n{2,}/);
   return blocks
     .map((block, idx) => {
       const htmlLines = block.replace(/\n/g, '<br/>');
-      const marginTop = idx === 0 ? '0' : '12px';
-      return `<p style="margin:${marginTop} 0 0 0;padding:0;line-height:1.68;color:#1e293b;">${htmlLines}</p>`;
+      const marginTop = idx === 0 ? '0' : '14px';
+      return `<p style="margin:${marginTop} 0 0 0;padding:0;line-height:1.7;color:#1e293b;font-size:14px;">${htmlLines}</p>`;
     })
     .join('');
 }
 
+export function resolveEmailCaActionUrl(
+  report: VisitReportData,
+  syncResult?: GDriveSyncResult | null,
+  plainBody?: string
+): string {
+  const candidates = [
+    syncResult?.caSpreadsheetUrl,
+    resolveDirectCaSpreadsheetUrl(report),
+    plainBody ? extractInlineCaUrlFromText(plainBody) : '',
+  ];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim();
+    if (/^https?:\/\//i.test(clean)) return clean;
+  }
+  return '';
+}
+
 /**
- * Membangun HTML Email Minimalis & Natural (info kunjungan hanya Store & Tanggal Visit, tanpa footer)
+ * Membangun HTML Email Corporate FamilyMart Full-Canvas:
+ * - Warna korporasi FamilyMart (Biru #0095D9 & Hijau #009944)
+ * - Info kunjungan hanya Store & Tanggal Visit
+ * - Full-canvas lebar penuh (tidak kecil di tengah)
+ * - Tombol CTA "CA Assignment Store (Feedback Perbaikan)" + panduan singkat intuitif untuk tim store
+ * - Tanpa footer otomatis
  */
 export function buildVisitEmailHtml(params: {
   report: VisitReportData;
@@ -625,40 +651,57 @@ export function buildVisitEmailHtml(params: {
   trialMode: boolean;
   attachedFileNames: string[];
   includeSummaryTable?: boolean;
+  syncResult?: GDriveSyncResult | null;
+  caUrl?: string;
 }): string {
-  const { report, plainBody, trialMode, includeSummaryTable = false } = params;
+  const {
+    report,
+    plainBody,
+    trialMode,
+    includeSummaryTable = false,
+    syncResult,
+    caUrl,
+  } = params;
+
   const findings = extractVisitFindingsSummary(report);
   const storeName = escapeHtml(report.storeName || 'FamilyMart');
   const visitDateShort = escapeHtml(formatIndonesianDate(report.visitDate, false));
+  const resolvedCaUrl = String(
+    caUrl || resolveEmailCaActionUrl(report, syncResult, plainBody) || ''
+  ).trim();
+  const hasCaUrl = /^https?:\/\//i.test(resolvedCaUrl);
+
+  // Bersihkan baris raw "Link CA: https://..." dari paragraf HTML karena sudah diganti tombol CTA korporasi
+  const cleanHtmlBody = hasCaUrl ? stripInlineCaLinkLines(plainBody) : plainBody;
 
   const trialBadgeHtml = trialMode
-    ? `<span style="display:inline-block;margin-left:8px;padding:2px 7px;border-radius:999px;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-size:10px;font-weight:700;letter-spacing:0.4px;vertical-align:middle;">TRIAL</span>`
+    ? `<span style="display:inline-block;margin-left:10px;padding:3px 9px;border-radius:999px;background:#fef3c7;border:1px solid #fbbf24;color:#92400e;font-size:10px;font-weight:800;letter-spacing:0.6px;vertical-align:middle;">TRIAL</span>`
     : '';
 
   const findingsTableHtml =
     includeSummaryTable && findings.all.length > 0
       ? `
-      <div style="margin-top:16px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:12px;color:#334155;">
+      <div style="margin-top:20px;border:1px solid #dbeafe;border-radius:10px;overflow:hidden;">
+        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:13px;color:#334155;">
           <thead>
-            <tr style="background:#f8fafc;text-align:left;">
-              <th style="padding:7px 10px;border-bottom:1px solid #e2e8f0;width:28px;color:#64748b;font-weight:700;">#</th>
-              <th style="padding:7px 10px;border-bottom:1px solid #e2e8f0;color:#64748b;font-weight:700;">Garis Besar Temuan</th>
-              <th style="padding:7px 10px;border-bottom:1px solid #e2e8f0;width:96px;color:#64748b;font-weight:700;">Target</th>
+            <tr style="background:#f0f9ff;text-align:left;">
+              <th style="padding:9px 12px;border-bottom:1px solid #dbeafe;width:32px;color:#0369a1;font-weight:700;">#</th>
+              <th style="padding:9px 12px;border-bottom:1px solid #dbeafe;color:#0369a1;font-weight:700;">Garis Besar Temuan</th>
+              <th style="padding:9px 12px;border-bottom:1px solid #dbeafe;width:110px;color:#0369a1;font-weight:700;">Target</th>
             </tr>
           </thead>
           <tbody>
             ${findings.all
               .map((f, idx) => {
                 const borderBottom = idx === findings.all.length - 1 ? 'none' : '1px solid #f1f5f9';
-                return `<tr style="vertical-align:top;">
-                  <td style="padding:7px 10px;border-bottom:${borderBottom};color:#64748b;font-weight:600;">${
+                return `<tr style="vertical-align:top;background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
+                  <td style="padding:9px 12px;border-bottom:${borderBottom};color:#64748b;font-weight:700;">${
                     idx + 1
                   }</td>
-                  <td style="padding:7px 10px;border-bottom:${borderBottom};line-height:1.45;color:#0f172a;">
-                    ${escapeHtml(extractFindingOutline(f, 72))}
+                  <td style="padding:9px 12px;border-bottom:${borderBottom};line-height:1.5;color:#0f172a;">
+                    ${escapeHtml(extractFindingOutline(f, 80))}
                   </td>
-                  <td style="padding:7px 10px;border-bottom:${borderBottom};font-weight:600;color:#b91c1c;white-space:nowrap;">${escapeHtml(
+                  <td style="padding:9px 12px;border-bottom:${borderBottom};font-weight:700;color:#b91c1c;white-space:nowrap;">${escapeHtml(
                     f.deadlineFormatted
                   )}</td>
                 </tr>`;
@@ -669,32 +712,99 @@ export function buildVisitEmailHtml(params: {
       </div>`
       : '';
 
+  const caButtonHtml = hasCaUrl
+    ? `
+      <table cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px 0;">
+        <tr>
+          <td align="center" bgcolor="#009944" style="border-radius:8px;background:linear-gradient(90deg,#009944 0%,#0077b6 100%);">
+            <a href="${escapeHtml(
+              resolvedCaUrl
+            )}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:8px;letter-spacing:0.2px;">
+              CA Assignment Store (Feedback Perbaikan) &nbsp;&#8599;
+            </a>
+          </td>
+        </tr>
+      </table>`
+    : '';
+
+  const storeGuideHtml = `
+      <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;background:#f4faf7;border:1px solid #c6e9d5;border-left:4px solid #009944;border-radius:10px;border-collapse:separate;">
+        <tr>
+          <td style="padding:20px 22px;">
+            <div style="font-size:13px;font-weight:800;color:#006b35;letter-spacing:0.3px;text-transform:uppercase;margin-bottom:12px;">
+              Panduan Tindak Lanjut Tim Store
+            </div>
+            ${caButtonHtml}
+            <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:13px;line-height:1.55;color:#1e293b;">
+              <tr>
+                <td width="28" valign="top" style="padding:0 0 10px 0;">
+                  <span style="display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:999px;background:#009944;color:#ffffff;font-size:11px;font-weight:800;">1</span>
+                </td>
+                <td valign="top" style="padding:0 0 10px 6px;">
+                  <strong style="color:#0f172a;">Pelajari Detail Temuan</strong> &mdash; Buka dokumen <strong>PDF Laporan Kunjungan</strong> pada lampiran email untuk melihat detail observasi dan foto bukti di toko.
+                </td>
+              </tr>
+              <tr>
+                <td width="28" valign="top" style="padding:0 0 10px 0;">
+                  <span style="display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:999px;background:#0085b8;color:#ffffff;font-size:11px;font-weight:800;">2</span>
+                </td>
+                <td valign="top" style="padding:0 0 10px 6px;">
+                  <strong style="color:#0f172a;">Isi Feedback Perbaikan</strong> &mdash; ${
+                    hasCaUrl
+                      ? 'Klik tombol <strong>CA Assignment Store (Feedback Perbaikan)</strong> di atas atau gunakan file Excel CA terlampir untuk melaporkan progres perbaikan.'
+                      : 'Buka file <strong>Excel CA Assignment Store</strong> terlampir untuk mencatat progres perbaikan toko.'
+                  }
+                </td>
+              </tr>
+              <tr>
+                <td width="28" valign="top" style="padding:0;">
+                  <span style="display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:999px;background:#009944;color:#ffffff;font-size:11px;font-weight:800;">3</span>
+                </td>
+                <td valign="top" style="padding:0 0 0 6px;">
+                  <strong style="color:#0f172a;">Lengkapi Bukti Sebelum Target</strong> &mdash; Pastikan perbaikan beserta foto hasilnya diselesaikan sebelum batas tanggal yang tertera di setiap poin CA.
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>`;
+
   return `<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 </head>
-<body style="margin:0;padding:18px 12px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+<body style="margin:0;padding:0;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;width:100%!important;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:100%;margin:0;padding:0;background:#ffffff;border-collapse:collapse;">
     <tr>
-      <td style="height:3px;background:linear-gradient(90deg,#009944 0%,#008b8b 100%);font-size:0;line-height:0;">&nbsp;</td>
+      <td bgcolor="#0095d9" style="height:4px;background:#0095d9;font-size:0;line-height:0;">&nbsp;</td>
     </tr>
     <tr>
-      <td style="padding:18px 24px 14px 24px;border-bottom:1px solid #f1f5f9;">
-        <div style="font-size:17px;font-weight:800;color:#0f172a;line-height:1.3;">
+      <td bgcolor="#009944" style="height:4px;background:#009944;font-size:0;line-height:0;">&nbsp;</td>
+    </tr>
+    <tr>
+      <td bgcolor="#008446" style="background:linear-gradient(110deg,#006e38 0%,#009944 52%,#0077b6 100%);padding:22px 28px;color:#ffffff;">
+        <div style="font-size:11px;letter-spacing:1.3px;text-transform:uppercase;color:#d1fae5;font-weight:700;">
+          FamilyMart Indonesia &bull; Visit Store Report
+        </div>
+        <div style="margin-top:6px;font-size:22px;font-weight:800;color:#ffffff;line-height:1.25;">
           Store ${storeName}${trialBadgeHtml}
         </div>
-        <div style="margin-top:4px;font-size:12.5px;color:#64748b;">
-          Tanggal Visit: <strong style="color:#334155;">${visitDateShort}</strong>
+        <div style="margin-top:6px;font-size:13px;color:#ecfdf5;font-weight:500;">
+          Tanggal Visit: <strong style="color:#ffffff;">${visitDateShort}</strong>
         </div>
       </td>
     </tr>
     <tr>
-      <td style="padding:18px 24px 24px 24px;font-size:13.5px;color:#1e293b;">
-        ${formatPlainTextToHtml(plainBody)}
+      <td style="padding:26px 28px 28px 28px;background:#ffffff;color:#1e293b;">
+        ${formatPlainTextToHtml(cleanHtmlBody)}
         ${findingsTableHtml}
+        ${storeGuideHtml}
       </td>
+    </tr>
+    <tr>
+      <td bgcolor="#009944" style="height:3px;background:linear-gradient(90deg,#009944 0%,#0095d9 100%);font-size:0;line-height:0;">&nbsp;</td>
     </tr>
   </table>
 </body>
@@ -714,19 +824,70 @@ export function blobToRawBase64(blob: Blob): Promise<string> {
   });
 }
 
+function isMobileDeviceBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(navigator.userAgent || '');
+}
+
 /**
- * Siapkan Lampiran 1: PDF Laporan Visit (menggunakan blob cache dari Preview bila sudah tersedia agar instan)
+ * Siapkan Lampiran 1: PDF Laporan Visit.
+ * Otomatis mengoptimalkan ukuran PDF (kompresi foto tajam ~960px JPEG 0.68-0.72)
+ * bila file asli besar (>1.8 MB di mobile / >4.2 MB di desktop) agar upload email
+ * cepat dan tidak gagal/timeout pada browser mobile (iOS Safari / Chrome Android).
  */
 export async function preparePdfReportAttachment(
   report: VisitReportData,
-  cachedPdfBlob?: Blob | null
+  cachedPdfBlob?: Blob | null,
+  forceLighterPass = false
 ): Promise<PreparedEmailAttachment> {
-  let blob = cachedPdfBlob || null;
-  if (!blob || blob.size === 0) {
-    const doc = await generatePdfDoc(report);
-    const ab = doc.output('arraybuffer');
-    blob = new Blob([ab], { type: 'application/pdf' });
+  const isMobile = isMobileDeviceBrowser();
+  const optimizeThresholdBytes = isMobile ? 1.8 * 1024 * 1024 : 4.2 * 1024 * 1024;
+  const originalSizeBytes = cachedPdfBlob?.size || 0;
+
+  let blob: Blob | null = forceLighterPass ? null : cachedPdfBlob || null;
+  let optimizedForEmail = false;
+
+  if (!blob || blob.size === 0 || blob.size > optimizeThresholdBytes) {
+    try {
+      const firstPassMaxDim = forceLighterPass ? 760 : isMobile ? 920 : 1100;
+      const firstPassQuality = forceLighterPass ? 0.56 : isMobile ? 0.66 : 0.72;
+      const compactDoc = await generatePdfDoc(report, {
+        compactForEmail: true,
+        maxImageDim: firstPassMaxDim,
+        imageQuality: firstPassQuality,
+      });
+      const compactAb = compactDoc.output('arraybuffer');
+      let compactBlob = new Blob([compactAb], { type: 'application/pdf' });
+
+      // Jika laporan sangat banyak foto dan masih > 4.5 MB di mobile (atau > 9 MB di desktop), lakukan kompresi tahap 2
+      const secondPassLimit = isMobile ? 4.5 * 1024 * 1024 : 9 * 1024 * 1024;
+      if (!forceLighterPass && compactBlob.size > secondPassLimit) {
+        const lighterDoc = await generatePdfDoc(report, {
+          compactForEmail: true,
+          maxImageDim: isMobile ? 740 : 880,
+          imageQuality: isMobile ? 0.54 : 0.62,
+        });
+        const lighterAb = lighterDoc.output('arraybuffer');
+        const lighterBlob = new Blob([lighterAb], { type: 'application/pdf' });
+        if (lighterBlob.size > 0 && lighterBlob.size < compactBlob.size) {
+          compactBlob = lighterBlob;
+        }
+      }
+
+      if (!blob || blob.size === 0 || compactBlob.size < blob.size) {
+        blob = compactBlob;
+        optimizedForEmail = Boolean(originalSizeBytes > 0 && compactBlob.size < originalSizeBytes);
+      }
+    } catch (compactErr) {
+      console.warn('Email PDF optimization fallback to cached blob:', compactErr);
+      if (!blob || blob.size === 0) {
+        const doc = await generatePdfDoc(report);
+        const ab = doc.output('arraybuffer');
+        blob = new Blob([ab], { type: 'application/pdf' });
+      }
+    }
   }
+
   const base64 = await blobToRawBase64(blob);
   const fileName = getPdfFileName(report);
   const blobUrl = URL.createObjectURL(blob);
@@ -734,13 +895,15 @@ export async function preparePdfReportAttachment(
   return {
     id: 'pdf-report',
     label: 'PDF Laporan Visit',
-    description: 'Laporan Hasil Kunjungan 16:9 HD lengkap dengan foto bukti & temuan',
+    description: 'Laporan Hasil Kunjungan 16:9 lengkap dengan foto bukti & temuan',
     fileName,
     mimeType: 'application/pdf',
     sizeBytes: blob.size,
     base64,
     blobUrl,
     required: true,
+    optimizedForEmail,
+    originalSizeBytes: originalSizeBytes || blob.size,
   };
 }
 
@@ -827,6 +990,82 @@ function saveSentEmailLog(report: VisitReportData, entry: VisitEmailSentLogEntry
   }
 }
 
+function postJsonViaXhr(url: string, bodyStr: string, timeoutMs: number): Promise<any> {
+  return new Promise((resolve, reject) => {
+    if (typeof XMLHttpRequest === 'undefined') {
+      reject(new Error('XMLHttpRequest tidak tersedia pada browser ini.'));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = false;
+    xhr.timeout = timeoutMs;
+    xhr.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText || '{}'));
+        } catch {
+          reject(new Error('Respon server Google Apps Script tidak valid (bukan JSON).'));
+        }
+      } else {
+        reject(new Error(`Gagal menghubungi Google Apps Script (HTTP ${xhr.status}).`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Koneksi ke server email terputus saat mengunggah lampiran.'));
+    xhr.ontimeout = () => {
+      const err: any = new Error('XHR_TIMEOUT');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    xhr.send(bodyStr);
+  });
+}
+
+async function postJsonToGas(url: string, bodyStr: string, timeoutMs = 150_000): Promise<any> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      mode: 'cors',
+      credentials: 'omit',
+      redirect: 'follow',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: bodyStr,
+      signal: controller ? controller.signal : undefined,
+    });
+
+    if (!res.ok) {
+      throw new Error(`Gagal menghubungi Google Apps Script (HTTP ${res.status}).`);
+    }
+
+    const rawText = await res.text();
+    try {
+      return JSON.parse(rawText || '{}');
+    } catch {
+      throw new Error('Respon server Google Apps Script tidak dapat dibaca (pastikan akses Web App = Anyone).');
+    }
+  } catch (fetchErr: any) {
+    // Fallback khusus browser mobile (iOS Safari / Chrome Mobile) saat fetch 302 redirect gagal sebelum respon
+    const msg = String(fetchErr?.message || '');
+    const isTransportError =
+      fetchErr?.name === 'TypeError' ||
+      /failed to fetch|load failed|networkerror|network request failed/i.test(msg);
+
+    if (isTransportError && typeof XMLHttpRequest !== 'undefined') {
+      return await postJsonViaXhr(url, bodyStr, timeoutMs);
+    }
+    throw fetchErr;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Kirim email laporan visit beserta lampiran PDF Laporan & CA Assignment Store melalui GAS Web App
  * yang berjalan atas akun regional.bestie@familymartindonesia.com.
@@ -842,6 +1081,7 @@ export async function sendVisitReportEmail(params: {
   htmlBody: string;
   attachments: PreparedEmailAttachment[];
   syncResult?: GDriveSyncResult | null;
+  onStageChange?: (stage: string) => void;
 }): Promise<VisitEmailSendResult> {
   const {
     report,
@@ -854,6 +1094,7 @@ export async function sendVisitReportEmail(params: {
     htmlBody,
     attachments,
     syncResult,
+    onStageChange,
   } = params;
 
   const cleanUrl = String(gasUrl || '').trim();
@@ -877,7 +1118,29 @@ export async function sendVisitReportEmail(params: {
     throw new Error('Minimal satu alamat penerima (To) yang valid harus diisi.');
   }
 
-  const totalBytes = attachments.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
+  // Pastikan di mobile ukuran PDF lampiran selalu ringkas agar upload cepat & stabil
+  let workingAttachments = [...attachments];
+  const tempBlobUrlsToRevoke: string[] = [];
+  const isMobile = isMobileDeviceBrowser();
+  const pdfIdx = workingAttachments.findIndex((a) => a.id === 'pdf-report');
+  if (
+    isMobile &&
+    pdfIdx >= 0 &&
+    workingAttachments[pdfIdx].sizeBytes > 3.8 * 1024 * 1024
+  ) {
+    onStageChange?.('Mengoptimalkan ukuran PDF agar pengiriman di mobile lebih cepat...');
+    try {
+      const lighterPdf = await preparePdfReportAttachment(report, null, true);
+      tempBlobUrlsToRevoke.push(lighterPdf.blobUrl);
+      if (lighterPdf.sizeBytes > 0 && lighterPdf.sizeBytes < workingAttachments[pdfIdx].sizeBytes) {
+        workingAttachments[pdfIdx] = lighterPdf;
+      }
+    } catch (e) {
+      console.warn('Mobile pre-send PDF compression skipped:', e);
+    }
+  }
+
+  const totalBytes = workingAttachments.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
   if (totalBytes > MAX_EMAIL_ATTACHMENT_BYTES) {
     throw new Error(
       `Total ukuran lampiran (${formatFileSize(
@@ -886,48 +1149,74 @@ export async function sendVisitReportEmail(params: {
     );
   }
 
-  const payload = {
-    action: 'sendVisitEmail',
-    trialMode,
-    senderName: 'FMCU Regional Bestie',
-    replyTo: VISIT_EMAIL_FROM_ADDRESS,
-    to: finalTo,
-    cc: finalCc,
-    subject: subject.trim(),
-    plainBody: plainBody.trim(),
-    htmlBody,
-    attachments: attachments.map((att) => ({
-      fileName: att.fileName,
-      mimeType: att.mimeType,
-      base64: att.base64,
-    })),
-    metadata: {
-      storeCode: report.storeCode || '',
-      storeName: report.storeName || '',
-      visitDate: report.visitDate || '',
-      visitorName: report.visitorName || '',
-      agendaId: report.agendaId || '',
-    },
-  };
+  // Untuk email client non-HTML, sertakan link CA secara rapi di plainBody jika belum ada
+  const resolvedCaUrl = resolveEmailCaActionUrl(report, syncResult, plainBody);
+  const plainBodyWithCaFallback =
+    resolvedCaUrl && !plainBody.includes(resolvedCaUrl)
+      ? `${plainBody.trim()}\n\nCA Assignment Store (Feedback Perbaikan): ${resolvedCaUrl}`
+      : plainBody.trim();
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 90_000) : null;
-
-  try {
-    const res = await fetch(cleanUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
+  const buildPayloadString = (atts: PreparedEmailAttachment[]) =>
+    JSON.stringify({
+      action: 'sendVisitEmail',
+      trialMode,
+      senderName: 'FMCU Regional Bestie',
+      replyTo: VISIT_EMAIL_FROM_ADDRESS,
+      to: finalTo,
+      cc: finalCc,
+      subject: subject.trim(),
+      plainBody: plainBodyWithCaFallback,
+      htmlBody,
+      attachments: atts.map((att) => ({
+        fileName: att.fileName,
+        mimeType: att.mimeType,
+        base64: att.base64,
+      })),
+      metadata: {
+        storeCode: report.storeCode || '',
+        storeName: report.storeName || '',
+        visitDate: report.visitDate || '',
+        visitorName: report.visitorName || '',
+        agendaId: report.agendaId || '',
       },
-      body: JSON.stringify(payload),
-      signal: controller ? controller.signal : undefined,
     });
 
-    if (!res.ok) {
-      throw new Error(`Gagal menghubungi Google Apps Script (HTTP ${res.status}).`);
+  const payloadString = buildPayloadString(workingAttachments);
+  const payloadSizeLabel = formatFileSize(payloadString.length);
+  onStageChange?.(
+    `Mengirim email (${payloadSizeLabel}) via ${VISIT_EMAIL_FROM_ADDRESS}...`
+  );
+
+  try {
+    let json: any;
+    try {
+      json = await postJsonToGas(cleanUrl, payloadString, 150_000);
+    } catch (firstErr: any) {
+      // Jika gagal karena timeout/upload besar & PDF masih > 2 MB, kompres ulang otomatis lalu coba sekali lagi
+      const pdfIndex = workingAttachments.findIndex((a) => a.id === 'pdf-report');
+      const canRetryLighter =
+        pdfIndex >= 0 &&
+        workingAttachments[pdfIndex].sizeBytes > 2 * 1024 * 1024 &&
+        (firstErr?.name === 'AbortError' ||
+          /terputus|failed to fetch|load failed|network/i.test(String(firstErr?.message || '')));
+
+      if (!canRetryLighter) {
+        throw firstErr;
+      }
+
+      onStageChange?.('Mengompres PDF lebih ringan untuk koneksi mobile & mencoba kirim ulang...');
+      const lighterPdf = await preparePdfReportAttachment(report, null, true);
+      tempBlobUrlsToRevoke.push(lighterPdf.blobUrl);
+      if (lighterPdf.sizeBytes > 0 && lighterPdf.sizeBytes < workingAttachments[pdfIndex].sizeBytes) {
+        workingAttachments[pdfIndex] = lighterPdf;
+      }
+      const retryBody = buildPayloadString(workingAttachments);
+      onStageChange?.(
+        `Mengirim ulang (${formatFileSize(retryBody.length)}) via ${VISIT_EMAIL_FROM_ADDRESS}...`
+      );
+      json = await postJsonToGas(cleanUrl, retryBody, 150_000);
     }
 
-    const json = await res.json();
     if (!json || json.ok !== true || json.status !== 'SENT') {
       throw new Error(
         json?.error ||
@@ -936,6 +1225,7 @@ export async function sendVisitReportEmail(params: {
       );
     }
 
+    const finalTotalBytes = workingAttachments.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
     const result: VisitEmailSendResult = {
       ok: true,
       status: 'SENT',
@@ -945,11 +1235,11 @@ export async function sendVisitReportEmail(params: {
       to: Array.isArray(json.to) ? json.to : finalTo,
       cc: Array.isArray(json.cc) ? json.cc : finalCc,
       subject: String(json.subject || subject),
-      attachmentCount: Number(json.attachmentCount ?? attachments.length),
+      attachmentCount: Number(json.attachmentCount ?? workingAttachments.length),
       attachmentNames: Array.isArray(json.attachmentNames)
         ? json.attachmentNames
-        : attachments.map((a) => a.fileName),
-      totalAttachmentBytes: Number(json.totalAttachmentBytes ?? totalBytes),
+        : workingAttachments.map((a) => a.fileName),
+      totalAttachmentBytes: Number(json.totalAttachmentBytes ?? finalTotalBytes),
       remainingDailyQuota:
         typeof json.remainingDailyQuota === 'number' ? json.remainingDailyQuota : null,
       sentAtIso: String(json.sentAtIso || new Date().toISOString()),
@@ -978,12 +1268,16 @@ export async function sendVisitReportEmail(params: {
   } catch (err: any) {
     if (err?.name === 'AbortError') {
       throw new Error(
-        'Pengiriman timeout (>90 detik). Periksa koneksi internet atau ukuran file lampiran lalu coba lagi.'
+        `Pengiriman melewati batas waktu (${payloadSizeLabel}). Coba ulangi atau periksa kestabilan upload jaringan.`
       );
     }
     throw err;
   } finally {
-    if (timer) clearTimeout(timer);
+    tempBlobUrlsToRevoke.forEach((u) => {
+      try {
+        URL.revokeObjectURL(u);
+      } catch {}
+    });
   }
 }
 
