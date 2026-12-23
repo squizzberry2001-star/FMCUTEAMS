@@ -183,6 +183,9 @@ export function filterReportWithTombstones(report: VisitReportData & { updatedAt
 let cachedReportsList: (VisitReportData & { updatedAtMs?: number })[] | null = null;
 let lastCacheFetchTime = 0;
 let inFlightReportsFetch: Promise<(VisitReportData & { updatedAtMs?: number })[]> | null = null;
+// Per-agenda monotonic push sequence prevents older slow photo-upload pushes from
+// overwriting newer photo captions or observations in D1 / GAS / localStorage!
+const latestPushSeqByAgenda = new Map<string, number>();
 const CACHE_TTL_MS = 60_000; // 60 seconds TTL (protects D1 quota & prevents GAS 22 MB storms)
 const KEEP_ALIVE_MAX_BYTES = 48_000;
 
@@ -670,6 +673,12 @@ export function cacheVisitReportSafelyToLocal(
       const localMs = Number(existingParsed?.updatedAtMs || 0);
       const remoteMs = Number(report.updatedAtMs || 0);
       if (localMs > remoteMs && remoteMs > 0) return;
+      if (
+        localMs === remoteMs &&
+        computeVisitReportRichness(existingParsed) > computeVisitReportRichness(report)
+      ) {
+        return;
+      }
     }
   } catch {
     // ignore parse error
@@ -878,16 +887,44 @@ export function computeVisitReportRichness(report?: Partial<VisitReportData> | n
   if (!report) return 0;
   let score = 0;
   if (report.status === 'SUBMITTED') score += 1000;
-  const obsCount = Array.isArray(report.observations)
-    ? report.observations.filter((o) =>
-        Boolean(o?.auditFinding || o?.actionPlan || o?.title || o?.operationalImpact || o?.rootCause)
-      ).length
-    : 0;
-  score += obsCount * 30;
-  const photoCount = Array.isArray(report.evidencePhotos) ? report.evidencePhotos.length : 0;
-  score += photoCount * 10;
-  const caPhotoCount = Array.isArray(report.caPhotos) ? report.caPhotos.length : 0;
-  score += caPhotoCount * 10;
+  const obsList = Array.isArray(report.observations) ? report.observations : [];
+  let obsTextChars = 0;
+  let obsCount = 0;
+  for (const o of obsList) {
+    const fields = [
+      o?.auditFinding,
+      o?.actionPlan,
+      o?.operationalImpact,
+      o?.idealCondition,
+      o?.rootCause,
+      o?.expectedResult,
+    ];
+    let itemChars = 0;
+    for (const f of fields) {
+      const clean = String(f || '').replace(/<[^>]+>/g, '').trim();
+      itemChars += clean.length;
+    }
+    if (itemChars > 0 || o?.title) {
+      obsCount++;
+      obsTextChars += itemChars;
+    }
+  }
+  score += obsCount * 30 + Math.min(200, Math.floor(obsTextChars / 15));
+
+  const evList = Array.isArray(report.evidencePhotos) ? report.evidencePhotos : [];
+  const caList = Array.isArray(report.caPhotos) ? report.caPhotos : [];
+  score += evList.length * 10 + caList.length * 10;
+
+  let captionChars = 0;
+  for (const p of [...evList, ...caList]) {
+    const cap = String(p?.caption || '').replace(/<[^>]+>/g, '').trim();
+    if (cap.length > 0) {
+      score += 4;
+      captionChars += cap.length;
+    }
+  }
+  score += Math.min(120, Math.floor(captionChars / 15));
+
   if (report.qscSheetTop || report.qscSheetBottom || report.qscSheetPhoto) score += 25;
   if (report.storeFrontPhoto) score += 20;
   if (report.actualIn) score += 15;
@@ -1078,12 +1115,16 @@ export function findBestLocalVisitReport(
 export async function pushVisitReportToCloud(report: VisitReportData): Promise<boolean> {
   if (!report || !report.agendaId) return false;
 
+  const agendaKey = String(report.agendaId);
+  const myPushSeq = (latestPushSeqByAgenda.get(agendaKey) || 0) + 1;
+  latestPushSeqByAgenda.set(agendaKey, myPushSeq);
+
   const nowMs = report.updatedAtMs || Date.now();
   const sanitized = sanitizeReportForCloud(report);
   const enrichedReport: VisitReportData & { id: string; updatedAtMs: number } = {
     ...filterReportWithTombstones(sanitized),
     id: report.id || `report-${report.agendaId}`,
-    agendaId: String(report.agendaId),
+    agendaId: agendaKey,
     updatedAtMs: nowMs,
   };
 
@@ -1096,7 +1137,7 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
   // Update memory cache immediately
   if (cachedReportsList) {
     const filtered = cachedReportsList.filter(
-      (r) => String(r.agendaId) !== String(report.agendaId) && String(r.id) !== String(enrichedReport.id)
+      (r) => String(r.agendaId) !== agendaKey && String(r.id) !== String(enrichedReport.id)
     );
     cachedReportsList = [enrichedReport, ...filtered];
   } else {
@@ -1119,11 +1160,20 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
 
   // 3. Offload heavy inline base64 photos to Google Drive so cloud JSON drops from ~10 MB to ~10 KB
   const cloudReport = await offloadVisitReportPhotosToGDrive(enrichedReport);
+
+  // CRITICAL STALE-PUSH GUARD:
+  // Photo offloading can take 5-25s while the user continues typing captions & observations.
+  // If a newer push has already superseded this call, NEVER overwrite local cache, D1, or GAS
+  // with this older snapshot (its uploaded photo URLs are already cached in uploadedPhotoCache!).
+  if (latestPushSeqByAgenda.get(agendaKey) !== myPushSeq) {
+    return true;
+  }
+
   if (cloudReport !== enrichedReport) {
     cacheVisitReportSafelyToLocal(cloudReport);
     if (cachedReportsList) {
       const filtered = cachedReportsList.filter(
-        (r) => String(r.agendaId) !== String(report.agendaId) && String(r.id) !== String(cloudReport.id)
+        (r) => String(r.agendaId) !== agendaKey && String(r.id) !== String(cloudReport.id)
       );
       cachedReportsList = [cloudReport, ...filtered];
     }
@@ -1203,6 +1253,11 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
             }
           } else {
             return false;
+          }
+
+          // Re-check staleness after slow GAS read so we never overwrite newer edits!
+          if (latestPushSeqByAgenda.get(agendaKey) !== myPushSeq) {
+            return true;
           }
 
           const merged = [

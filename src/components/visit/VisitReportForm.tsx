@@ -145,6 +145,13 @@ interface AutoResizeTextareaProps {
   placeholder?: string;
   disabled?: boolean;
   readOnly?: boolean;
+  registerFlush?: (fn: () => void) => () => void;
+}
+
+function isRichHtmlEmpty(raw?: string): boolean {
+  if (!raw) return true;
+  if (/<img\b/i.test(raw) || /<li\b/i.test(raw)) return false;
+  return raw.replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim() === '';
 }
 
 const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
@@ -160,13 +167,23 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
     placeholder,
     disabled,
     readOnly,
+    registerFlush,
   }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const isUserTypingRef = useRef(false);
+  const isFocusedRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const hasMountedDomRef = useRef(false);
+  const lastEmittedValueRef = useRef<string>(value || '');
+  const prevPropValueRef = useRef<string>(value || '');
+  const recentCommitsRef = useRef<Set<string>>(new Set());
+  const lastLocalCommitAtRef = useRef<number>(0);
+  const pendingHtmlRef = useRef<string | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const [isFocused, setIsFocused] = useState(false);
+  const [hasLocalContent, setHasLocalContent] = useState<boolean>(() => !isRichHtmlEmpty(value));
   const blurTimeoutRef = useRef<any>(null);
   const [activeFormats, setActiveFormats] = useState({
     bold: false,
@@ -280,17 +297,110 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
     } catch (_) {}
   }, []);
 
-  // Sync external value changes into the contenteditable element
+  const extractCurrentHtml = useCallback((el: HTMLDivElement): string => {
+    let html = el.innerHTML;
+    const textContent = el.textContent || '';
+    const hasList = el.querySelector('li') !== null;
+    if (!textContent.trim() && !hasList && !el.querySelector('img')) {
+      html = '';
+    }
+    return html;
+  }, []);
+
+  const commitPendingNow = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    let valToCommit: string | null = null;
+    if (pendingHtmlRef.current !== null) {
+      valToCommit = pendingHtmlRef.current;
+      pendingHtmlRef.current = null;
+    } else if (editorRef.current && isFocusedRef.current && !isComposingRef.current) {
+      const liveHtml = extractCurrentHtml(editorRef.current);
+      if (
+        liveHtml !== lastEmittedValueRef.current &&
+        liveHtml !== toHtml(lastEmittedValueRef.current)
+      ) {
+        valToCommit = liveHtml;
+      }
+    }
+
+    if (valToCommit !== null) {
+      lastEmittedValueRef.current = valToCommit;
+      recentCommitsRef.current.add(valToCommit);
+      if (recentCommitsRef.current.size > 12) {
+        const first = recentCommitsRef.current.values().next().value;
+        if (first !== undefined) recentCommitsRef.current.delete(first);
+      }
+      lastLocalCommitAtRef.current = Date.now();
+      setHasLocalContent(!isRichHtmlEmpty(valToCommit));
+      if (onChangeRef.current) {
+        onChangeRef.current({ target: { value: valToCommit } } as any);
+      }
+    }
+  }, [extractCurrentHtml, toHtml]);
+
+  // Register synchronous flush hook so section switch / TARO AI / Preview / Back NEVER lose uncommitted typing
+  useEffect(() => {
+    const unregister = registerFlush ? registerFlush(commitPendingNow) : undefined;
+    return () => {
+      if (unregister) unregister();
+      commitPendingNow();
+    };
+  }, [registerFlush, commitPendingNow]);
+
+  // Sync ONLY genuine external value changes (initial mount, TARO AI, Preset, Voice Dictation, Cloud Sync)
+  // NEVER overwrite DOM while user is typing, composing IME text, or when delayed prop echoes arrive!
   useLayoutEffect(() => {
     const el = editorRef.current;
     if (!el) return;
 
-    if (isUserTypingRef.current) {
-      isUserTypingRef.current = false;
+    const incoming = value || '';
+    if (!hasMountedDomRef.current) {
+      hasMountedDomRef.current = true;
+      lastEmittedValueRef.current = incoming;
+      prevPropValueRef.current = incoming;
+      const initialHtml = toHtml(incoming);
+      if (el.innerHTML !== initialHtml) {
+        el.innerHTML = initialHtml;
+      }
+      setHasLocalContent(!isRichHtmlEmpty(incoming));
       return;
     }
 
-    const targetHtml = toHtml(value || '');
+    const prevProp = prevPropValueRef.current;
+    prevPropValueRef.current = incoming;
+
+    // 1. Prop caught up with our latest local commit -> clean up echo tracking & leave DOM untouched
+    if (incoming === lastEmittedValueRef.current) {
+      recentCommitsRef.current.clear();
+      setHasLocalContent(!isRichHtmlEmpty(incoming));
+      return;
+    }
+
+    // 2. Uncommitted local typing or active mobile IME composition -> NEVER clobber DOM!
+    if (pendingHtmlRef.current !== null || isComposingRef.current) {
+      return;
+    }
+
+    // 3. Stale delayed echo from an earlier local commit still propagating through React -> IGNORE!
+    if (
+      recentCommitsRef.current.has(incoming) &&
+      Date.now() - lastLocalCommitAtRef.current < 4000
+    ) {
+      return;
+    }
+
+    // 4. Unrelated parent re-render while focused -> leave DOM untouched
+    if (isFocusedRef.current && incoming === prevProp) {
+      return;
+    }
+
+    // 5. Genuine external update (e.g. TARO AI Auto-Isi, Preset Template, Voice Dictation, Remote Sync)
+    const targetHtml = toHtml(incoming);
+    lastEmittedValueRef.current = incoming;
+    setHasLocalContent(!isRichHtmlEmpty(incoming));
     if (el.innerHTML !== targetHtml) {
       el.innerHTML = targetHtml;
     }
@@ -299,38 +409,40 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
   const handleInput = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
-    isUserTypingRef.current = true;
 
-    // Auto-convert any typed markdown asterisks (e.g. **word** -> <b>word</b>)
-    let inner = el.innerHTML;
-    if (/\*\*(.+?)\*\*/.test(inner) || /(?<!\*)\*([^*<>\n]+?)\*(?!\*)/.test(inner)) {
-      inner = inner
-        .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-        .replace(/(?<!\*)\*([^*<>\n]+?)\*(?!\*)/g, '<i>$1</i>');
-      el.innerHTML = inner;
+    const html = extractCurrentHtml(el);
+    setHasLocalContent(!isRichHtmlEmpty(html));
+
+    // Wait for mobile IME composition to finish before committing to parent state
+    if (isComposingRef.current) {
+      return;
     }
 
-    let html = el.innerHTML;
-    const textContent = el.textContent || '';
-    const hasList = el.querySelector('li') !== null;
-    if (!textContent.trim() && !hasList && !el.querySelector('img')) {
-      html = '';
-    }
+    pendingHtmlRef.current = html;
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      commitPendingNow();
+    }, 180);
 
-    if (onChangeRef.current) {
-      onChangeRef.current({ target: { value: html } } as any);
-    }
     updateActiveFormats();
-  }, [updateActiveFormats]);
+  }, [extractCurrentHtml, commitPendingNow, updateActiveFormats]);
 
   const handleFocus = (e: React.FocusEvent<HTMLDivElement>) => {
     if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+    isFocusedRef.current = true;
     setIsFocused(true);
     updateActiveFormats();
     if (onFocus) onFocus(e);
   };
 
   const handleBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    isFocusedRef.current = false;
+    isComposingRef.current = false;
+    // Immediately flush latest DOM HTML synchronously on blur so mobile autocorrect commits are NEVER lost!
+    if (editorRef.current) {
+      pendingHtmlRef.current = extractCurrentHtml(editorRef.current);
+    }
+    commitPendingNow();
     blurTimeoutRef.current = setTimeout(() => {
       setIsFocused(false);
     }, 220);
@@ -547,7 +659,8 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
       }
     }
 
-    handleInput();
+    pendingHtmlRef.current = extractCurrentHtml(el);
+    commitPendingNow();
     updateActiveFormats();
   };
 
@@ -572,7 +685,7 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
     );
   }
 
-  const isEmpty = !value || value.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim() === '';
+  const isEmpty = !hasLocalContent;
 
   return (
     <div
@@ -761,6 +874,16 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
           onFocus={handleFocus}
           onBlur={handleBlur}
           onInput={handleInput}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+            if (editorRef.current) {
+              pendingHtmlRef.current = extractCurrentHtml(editorRef.current);
+              commitPendingNow();
+            }
+          }}
           onKeyDown={handleKeyDown}
           onKeyUp={updateActiveFormats}
           onMouseUp={updateActiveFormats}
@@ -918,6 +1041,7 @@ interface EvidencePhotoCardProps {
   onUpdateCaption: (id: string, caption: string, isCa: boolean) => void;
   onRemovePhoto: (id: string, isCa: boolean, indexDisplay: number) => void;
   onToggleVoice: (voiceKey: string, currentVal: string, onAppend: (val: string) => void) => void;
+  registerFlush?: (fn: () => void) => () => void;
 }
 
 const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
@@ -931,13 +1055,18 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
     onUpdateCaption,
     onRemovePhoto,
     onToggleVoice,
+    registerFlush,
   }) => {
-    const [localCaption, setLocalCaption] = useState<string>(() =>
-      normalizeCaptionPlainText(photo.caption)
-    );
+    const initialCaption = normalizeCaptionPlainText(photo.caption);
+    const [localCaption, setLocalCaption] = useState<string>(() => initialCaption);
     const isFocusedRef = useRef(false);
+    const isComposingRef = useRef(false);
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingCaptionRef = useRef<string | null>(null);
+    const lastCommittedCaptionRef = useRef<string>(initialCaption);
+    const prevPropCaptionRef = useRef<string>(initialCaption);
+    const recentCommitsRef = useRef<Set<string>>(new Set());
+    const lastLocalCommitAtRef = useRef<number>(0);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const onUpdateCaptionRef = useRef(onUpdateCaption);
     onUpdateCaptionRef.current = onUpdateCaption;
@@ -949,49 +1078,7 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
       el.style.height = `${Math.max(54, Math.min(el.scrollHeight, 260))}px`;
     }, []);
 
-    // Sync from external updates (voice dictation, modal edit, cloud sync) when not actively typing
-    useEffect(() => {
-      if (isFocusedRef.current) return;
-      const incoming = normalizeCaptionPlainText(photo.caption);
-      setLocalCaption((prev) => (prev === incoming ? prev : incoming));
-    }, [photo.caption]);
-
-    useLayoutEffect(() => {
-      resizeTextarea();
-    }, [localCaption, resizeTextarea]);
-
-    // Flush any unsaved debounced caption cleanly on unmount (e.g. switching section)
-    useEffect(() => {
-      return () => {
-        if (debounceRef.current) {
-          clearTimeout(debounceRef.current);
-          debounceRef.current = null;
-        }
-        if (pendingCaptionRef.current !== null) {
-          const valToFlush = pendingCaptionRef.current;
-          pendingCaptionRef.current = null;
-          onUpdateCaptionRef.current(photo.id, valToFlush, isCa);
-        }
-      };
-    }, [photo.id, isCa]);
-
-    const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      const nextVal = e.target.value;
-      setLocalCaption(nextVal);
-      pendingCaptionRef.current = nextVal;
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => {
-        debounceRef.current = null;
-        if (pendingCaptionRef.current !== null) {
-          const valToCommit = pendingCaptionRef.current;
-          pendingCaptionRef.current = null;
-          onUpdateCaptionRef.current(photo.id, valToCommit, isCa);
-        }
-      }, 320);
-    };
-
-    const handleBlur = () => {
-      isFocusedRef.current = false;
+    const commitCaptionNow = useCallback(() => {
       if (debounceRef.current) {
         clearTimeout(debounceRef.current);
         debounceRef.current = null;
@@ -999,11 +1086,76 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
       if (pendingCaptionRef.current !== null) {
         const valToCommit = pendingCaptionRef.current;
         pendingCaptionRef.current = null;
+        lastCommittedCaptionRef.current = valToCommit;
+        recentCommitsRef.current.add(valToCommit);
+        if (recentCommitsRef.current.size > 12) {
+          const first = recentCommitsRef.current.values().next().value;
+          if (first !== undefined) recentCommitsRef.current.delete(first);
+        }
+        lastLocalCommitAtRef.current = Date.now();
         onUpdateCaptionRef.current(photo.id, valToCommit, isCa);
       }
+    }, [photo.id, isCa]);
+
+    // Sync ONLY genuine external updates (Edit Modal, Voice Dictation, Cloud Sync).
+    // NEVER revert localCaption back to a stale earlier prop echo after blur!
+    useEffect(() => {
+      const incoming = normalizeCaptionPlainText(photo.caption);
+      const prevProp = prevPropCaptionRef.current;
+      prevPropCaptionRef.current = incoming;
+
+      if (incoming === lastCommittedCaptionRef.current) {
+        recentCommitsRef.current.clear();
+        return;
+      }
+      if (isFocusedRef.current || isComposingRef.current || pendingCaptionRef.current !== null) {
+        return;
+      }
+      if (
+        recentCommitsRef.current.has(incoming) &&
+        Date.now() - lastLocalCommitAtRef.current < 4000
+      ) {
+        return;
+      }
+      if (incoming === prevProp) {
+        return;
+      }
+      lastCommittedCaptionRef.current = incoming;
+      setLocalCaption((prev) => (prev === incoming ? prev : incoming));
+    }, [photo.caption]);
+
+    useLayoutEffect(() => {
+      resizeTextarea();
+    }, [localCaption, resizeTextarea]);
+
+    // Register synchronous flush hook + flush cleanly on unmount (e.g. switching section / Preview / Back)
+    useEffect(() => {
+      const unregister = registerFlush ? registerFlush(commitCaptionNow) : undefined;
+      return () => {
+        if (unregister) unregister();
+        commitCaptionNow();
+      };
+    }, [registerFlush, commitCaptionNow]);
+
+    const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      const nextVal = e.target.value;
+      setLocalCaption(nextVal);
+      pendingCaptionRef.current = nextVal;
+      if (isComposingRef.current) return;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => {
+        commitCaptionNow();
+      }, 180);
+    };
+
+    const handleBlur = () => {
+      isFocusedRef.current = false;
+      isComposingRef.current = false;
+      commitCaptionNow();
     };
 
     const handleVoiceClick = () => {
+      commitCaptionNow();
       onToggleVoice(`ev-${photo.id}`, localCaption, (mergedText) => {
         setLocalCaption(mergedText);
         pendingCaptionRef.current = null;
@@ -1011,6 +1163,9 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
           clearTimeout(debounceRef.current);
           debounceRef.current = null;
         }
+        lastCommittedCaptionRef.current = mergedText;
+        recentCommitsRef.current.add(mergedText);
+        lastLocalCommitAtRef.current = Date.now();
         onUpdateCaptionRef.current(photo.id, mergedText, isCa);
       });
     };
@@ -1028,7 +1183,8 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
               onClick={(e) => {
                 e.stopPropagation();
                 e.preventDefault();
-                onEditPhoto(photo, index, isCa);
+                commitCaptionNow();
+                onEditPhoto({ ...photo, caption: localCaption }, index, isCa);
               }}
               className="absolute top-1.5 left-1.5 z-30 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-slate-900/90 hover:bg-black text-white flex items-center justify-center shadow-md transition active:scale-90 cursor-pointer border border-white/40 touch-manipulation"
               title="Edit Foto (Potong, Beri Tanda, Putar 90°, Keterangan)"
@@ -1047,7 +1203,10 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
                 loading="lazy"
                 decoding="async"
                 className="relative z-10 max-w-full max-h-full object-contain cursor-zoom-in select-none"
-                onClick={() => onZoomPhoto(index, isCa)}
+                onClick={() => {
+                  commitCaptionNow();
+                  onZoomPhoto(index, isCa);
+                }}
               />
             ) : (
               <div className="flex flex-col items-center justify-center text-slate-400 text-[10px] gap-1">
@@ -1099,6 +1258,16 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
                 isFocusedRef.current = true;
               }}
               onBlur={handleBlur}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                isComposingRef.current = false;
+                const val = (e.target as HTMLTextAreaElement).value;
+                setLocalCaption(val);
+                pendingCaptionRef.current = val;
+                commitCaptionNow();
+              }}
               onChange={handleChange}
               placeholder="Deskripsi temuan foto..."
               className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2 text-[11px] sm:text-xs text-slate-800 focus:bg-white focus:border-teal-500 outline-none leading-[1.4] resize-none overflow-hidden"
@@ -1129,8 +1298,38 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   const draftKey = `fmcu_visit_report_${agenda.id}`;
   const matchedLocalDraftKeyRef = useRef<string>(draftKey);
   const skipInitialAutoSaveRef = useRef<boolean>(true);
-  const skipNextRemoteHydrationSaveRef = useRef<boolean>(false);
+  const lastHydratedUpdatedAtMsRef = useRef<number>(-1);
+  const lastLocalEditMsRef = useRef<number>(0);
   const lastSavedIdbPhotoSigRef = useRef<string>('');
+  const pendingEditorFlushersRef = useRef<Set<() => void>>(new Set());
+
+  const registerEditorFlush = useCallback((fn: () => void) => {
+    pendingEditorFlushersRef.current.add(fn);
+    return () => {
+      pendingEditorFlushersRef.current.delete(fn);
+    };
+  }, []);
+
+  const flushAllEditors = useCallback(() => {
+    pendingEditorFlushersRef.current.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // ignore individual editor flush errors
+      }
+    });
+  }, []);
+
+  const isAnyFormEditorFocused = useCallback((): boolean => {
+    if (typeof document === 'undefined') return false;
+    const active = document.activeElement as HTMLElement | null;
+    if (!active) return false;
+    return (
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'INPUT' ||
+      active.isContentEditable
+    );
+  }, []);
 
   const getCurrentWibTime = () => formatTimeWib(getTrustedNow().now);
 
@@ -1368,21 +1567,29 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   const handleApplyMasterStore = (storeCode: string) => {
     const found = findMasterStoreByCodeOrName(storeCode);
     if (!found) return;
-    const updatedCrews = [...formData.crews];
-    if (updatedCrews[0] && found.storeHead) {
-      updatedCrews[0].name = found.storeHead;
-    }
-    setFormData((prev) => ({
-      ...prev,
-      storeCode: found.code,
-      storeName: found.name,
-      storeType: found.type || 'CVS',
-      storeHead: found.storeHead || prev.storeHead,
-      areaManager: found.areaManager || prev.areaManager,
-      regionalManager: found.regionalManager || prev.regionalManager,
-      storeEmail: found.email || prev.storeEmail,
-      crews: updatedCrews,
-    }));
+    const now = Date.now();
+    lastLocalEditMsRef.current = now;
+    lastSyncTimestampRef.current = now;
+    setFormData((prev) => {
+      const updatedCrews = [...prev.crews];
+      if (updatedCrews[0] && found.storeHead) {
+        updatedCrews[0] = { ...updatedCrews[0], name: found.storeHead };
+      }
+      const next: VisitReportData = {
+        ...prev,
+        updatedAtMs: now,
+        storeCode: found.code,
+        storeName: found.name,
+        storeType: found.type || 'CVS',
+        storeHead: found.storeHead || prev.storeHead,
+        areaManager: found.areaManager || prev.areaManager,
+        regionalManager: found.regionalManager || prev.regionalManager,
+        storeEmail: found.email || prev.storeEmail,
+        crews: updatedCrews,
+      };
+      formDataRef.current = next;
+      return next;
+    });
     setShowStorePickerBar(false);
   };
 
@@ -1394,14 +1601,18 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     ).find((s) => s.name.trim().toLowerCase() === trimmed.toLowerCase());
     if (!exactMaster) return;
 
+    const now = Date.now();
     setFormData((prev) => {
       if (prev.storeCode === exactMaster.code) return prev;
+      lastLocalEditMsRef.current = now;
+      lastSyncTimestampRef.current = now;
       const updatedCrews = [...prev.crews];
       if (updatedCrews[0] && !updatedCrews[0].name && exactMaster.storeHead) {
         updatedCrews[0] = { ...updatedCrews[0], name: exactMaster.storeHead };
       }
-      return {
+      const next: VisitReportData = {
         ...prev,
+        updatedAtMs: now,
         storeCode: exactMaster.code,
         storeType: exactMaster.type || prev.storeType || 'CVS',
         storeHead: prev.storeHead || exactMaster.storeHead || '',
@@ -1410,6 +1621,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         storeEmail: prev.storeEmail || exactMaster.email || '',
         crews: updatedCrews,
       };
+      formDataRef.current = next;
+      return next;
     });
   };
 
@@ -1440,6 +1653,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   } | null>(null);
 
   const handleSwitchSection = (nextSection: number) => {
+    // Synchronously flush every active photo caption & observation editor BEFORE unmounting section
+    flushAllEditors();
     const container = formScrollContainerRef.current;
     const currentScrollY = container
       ? container.scrollTop
@@ -1575,33 +1790,121 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   useEffect(() => {
     let mounted = true;
 
-    // Helper to safely merge remote photos without losing local base64/IDB URLs
-    // or overwriting valid local Base64 with legacy private (text/html) Drive links!
+    // Helper to safely merge remote photos WITHOUT losing local base64/IDB URLs,
+    // newly added local photos, or newer local photo captions!
     const mergePhotosSafely = (
       remoteList?: EvidencePhoto[],
-      localList: EvidencePhoto[] = []
+      localList: EvidencePhoto[] = [],
+      preferLocalText = false
     ): EvidencePhoto[] => {
       if (!Array.isArray(remoteList) || remoteList.length === 0) return localList;
-      return remoteList.map((rp) => {
-        const localMatch = localList.find((lp) => lp.id === rp.id);
+      const deletedSet = getDeletedPhotoIds(agenda.id);
+      const localMap = new Map<string, EvidencePhoto>();
+      for (const lp of localList) {
+        if (lp?.id && !deletedSet.has(lp.id)) localMap.set(lp.id, lp);
+      }
+
+      const seenIds = new Set<string>();
+      const merged: EvidencePhoto[] = [];
+
+      for (const rp of remoteList) {
+        if (!rp || deletedSet.has(rp.id)) continue;
+        seenIds.add(rp.id);
+        const localMatch = localMap.get(rp.id);
         const localHasInlineData = Boolean(
           localMatch?.photoUrl && localMatch.photoUrl.startsWith('data:image')
         );
-        if (
-          !rp.photoUrl ||
-          rp.photoUrl === '__IDB__' ||
-          (isLikelyPrivateDrivePhotoUrl(rp) && localHasInlineData)
-        ) {
-          if (localMatch?.photoUrl && localMatch.photoUrl !== '__IDB__') {
-            return {
-              ...rp,
-              photoUrl: localMatch.photoUrl,
-              driveUrl: isLikelyPrivateDrivePhotoUrl(rp) ? undefined : rp.driveUrl,
-            };
-          }
+        const useLocalUrl =
+          Boolean(localMatch?.photoUrl && localMatch.photoUrl !== '__IDB__') &&
+          (!rp.photoUrl ||
+            rp.photoUrl === '__IDB__' ||
+            (isLikelyPrivateDrivePhotoUrl(rp) && localHasInlineData));
+
+        const localCap = String(localMatch?.caption || '').trim();
+        const remoteCap = String(rp.caption || '').trim();
+        const finalCaption =
+          preferLocalText && localCap
+            ? localMatch!.caption
+            : !remoteCap && localCap
+            ? localMatch!.caption
+            : rp.caption ?? localMatch?.caption ?? '';
+
+        merged.push({
+          ...rp,
+          caption: finalCaption,
+          photoUrl: useLocalUrl ? localMatch!.photoUrl : rp.photoUrl,
+          driveUrl:
+            isLikelyPrivateDrivePhotoUrl(rp) && localHasInlineData
+              ? undefined
+              : rp.driveUrl || localMatch?.driveUrl,
+          rawPhotoUrl: rp.rawPhotoUrl || localMatch?.rawPhotoUrl,
+        });
+      }
+
+      // Preserve any locally added photos that haven't landed in remote yet
+      for (const lp of localList) {
+        if (lp?.id && !seenIds.has(lp.id) && !deletedSet.has(lp.id)) {
+          merged.push(lp);
         }
-        return rp;
-      });
+      }
+
+      return merged;
+    };
+
+    // Helper to safely merge remote observations WITHOUT wiping out local unsynced text/cards!
+    const mergeObservationsSafely = (
+      remoteList?: ObservationFinding[],
+      localList: ObservationFinding[] = [],
+      preferLocalText = false
+    ): ObservationFinding[] => {
+      if (!Array.isArray(remoteList) || remoteList.length === 0) return localList;
+      const deletedObs = getDeletedObsIds(agenda.id);
+      const localMap = new Map<string, ObservationFinding>();
+      for (const lo of localList) {
+        if (lo?.id && !deletedObs.has(lo.id)) localMap.set(lo.id, lo);
+      }
+
+      const pickText = (localVal?: string, remoteVal?: string): string => {
+        const lClean = String(localVal || '').replace(/<[^>]+>/g, '').trim();
+        const rClean = String(remoteVal || '').replace(/<[^>]+>/g, '').trim();
+        if (preferLocalText && lClean) return localVal || '';
+        if (!rClean && lClean) return localVal || '';
+        return remoteVal ?? localVal ?? '';
+      };
+
+      const seenIds = new Set<string>();
+      const merged: ObservationFinding[] = [];
+
+      for (const ro of remoteList) {
+        if (!ro || deletedObs.has(ro.id)) continue;
+        seenIds.add(ro.id);
+        const lo = localMap.get(ro.id);
+        if (!lo) {
+          merged.push(ro);
+        } else {
+          merged.push({
+            ...ro,
+            title: pickText(lo.title, ro.title),
+            category: pickText(lo.category, ro.category) || ro.category,
+            auditFinding: pickText(lo.auditFinding, ro.auditFinding),
+            operationalImpact: pickText(lo.operationalImpact, ro.operationalImpact),
+            idealCondition: pickText(lo.idealCondition, ro.idealCondition),
+            actionPlan: pickText(lo.actionPlan, ro.actionPlan),
+            rootCause: pickText(lo.rootCause, ro.rootCause),
+            expectedResult: pickText(lo.expectedResult, ro.expectedResult),
+            deadline: preferLocalText ? lo.deadline || ro.deadline : ro.deadline || lo.deadline,
+          });
+        }
+      }
+
+      // Preserve any newly created local observation cards not yet in remote
+      for (const lo of localList) {
+        if (lo?.id && !seenIds.has(lo.id) && !deletedObs.has(lo.id)) {
+          merged.push(lo);
+        }
+      }
+
+      return merged;
     };
 
     // Helper to merge IndexedDB photo binaries into existing localStorage draft WITHOUT overwriting newer captions!
@@ -1628,6 +1931,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           return {
             ...idbMatch,
             ...dp,
+            caption: dp.caption || idbMatch.caption || '',
             photoUrl:
               !preferIdb && dp.photoUrl && dp.photoUrl !== '__IDB__'
                 ? dp.photoUrl
@@ -1646,7 +1950,6 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     loadPhotosFromIdb(idbSourceKey).then((cached) => {
       if (mounted && cached) {
         const deletedPhotos = getDeletedPhotoIds(agenda.id);
-        skipNextRemoteHydrationSaveRef.current = true;
         setFormData((prev) => {
           const restoredEvidence = Array.isArray(cached.evidencePhotos) && cached.evidencePhotos.length > 0
             ? mergeIdbPhotosIntoDraft(prev.evidencePhotos, cached.evidencePhotos as EvidencePhoto[], deletedPhotos)
@@ -1676,7 +1979,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             evidencePhotos: restoredEvidence,
             caPhotos: restoredCa,
           };
+          lastHydratedUpdatedAtMsRef.current = nextState.updatedAtMs || 0;
           lastSavedIdbPhotoSigRef.current = computeVisitPhotosBinarySignature(nextState);
+          formDataRef.current = nextState;
           return nextState;
         });
       }
@@ -1695,19 +2000,39 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
       const remoteMs = cloudReport.updatedAtMs || 0;
       const localMs = lastSyncTimestampRef.current;
+      const userEditedLocally = lastLocalEditMsRef.current > 0;
       const localRichness = computeVisitReportRichness(formDataRef.current);
       const remoteRichness = computeVisitReportRichness(cloudReport);
       const isLocalEmpty = localRichness === 0;
 
       // Hydrate whenever cloud is richer OR strictly newer OR local device has no content yet.
-      // NEVER let an empty newly-opened form block a richer saved cloud report!
+      // If user ALREADY started typing while cloud fetch was in flight, merge non-destructively
+      // with preferLocalText=true so newly typed text can NEVER vanish!
       if (remoteRichness > localRichness || remoteMs > localMs || isLocalEmpty) {
         const cleanReport = filterReportWithTombstones(cloudReport);
-        lastSyncTimestampRef.current = remoteMs || Date.now();
-        skipNextRemoteHydrationSaveRef.current = true;
+        const hydratedTs = userEditedLocally
+          ? Math.max(lastLocalEditMsRef.current, remoteMs || Date.now())
+          : (remoteMs || Date.now());
+        lastSyncTimestampRef.current = hydratedTs;
+        if (!userEditedLocally) {
+          lastHydratedUpdatedAtMsRef.current = hydratedTs;
+        }
         setFormData((prev) => {
-          const finalEvidence = mergePhotosSafely(cleanReport.evidencePhotos, prev.evidencePhotos);
-          const finalCa = mergePhotosSafely(cleanReport.caPhotos, prev.caPhotos);
+          const finalEvidence = mergePhotosSafely(
+            cleanReport.evidencePhotos,
+            prev.evidencePhotos,
+            userEditedLocally
+          );
+          const finalCa = mergePhotosSafely(
+            cleanReport.caPhotos,
+            prev.caPhotos,
+            userEditedLocally
+          );
+          const finalObs = mergeObservationsSafely(
+            cleanReport.observations,
+            prev.observations,
+            userEditedLocally
+          );
           const finalStoreFront =
             cleanReport.storeFrontPhoto && cleanReport.storeFrontPhoto !== '__IDB__'
               ? cleanReport.storeFrontPhoto
@@ -1730,8 +2055,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             ...cleanReport,
             id: cleanReport.id || prev.id || `report-${agenda.id}`,
             agendaId: agenda.id,
+            updatedAtMs: hydratedTs,
             crews: Array.isArray(cleanReport.crews) && cleanReport.crews.length >= 2 ? cleanReport.crews : prev.crews,
-            observations: Array.isArray(cleanReport.observations) ? cleanReport.observations : prev.observations,
+            observations: finalObs,
             evidencePhotos: finalEvidence,
             caPhotos: finalCa,
             storeFrontPhoto: finalStoreFront,
@@ -1741,6 +2067,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             gasSyncStatus: 'synced',
           };
           savePhotosToIdbIfChanged(nextState);
+          formDataRef.current = nextState;
           return nextState;
         });
       }
@@ -1752,12 +2079,31 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       () => lastSyncTimestampRef.current,
       (remoteReport) => {
         if (!mounted || !remoteReport) return;
+
+        // CRITICAL WRITE-PROTECTION GUARD:
+        // NEVER overwrite form state while the user is actively typing in an input/editor
+        // or within 10 seconds of a local edit! (Prevents mobile window.focus / 60s poll
+        // from reverting freshly typed photo descriptions & observation findings!)
+        if (
+          isAnyFormEditorFocused() ||
+          (lastLocalEditMsRef.current > 0 && Date.now() - lastLocalEditMsRef.current < 10_000)
+        ) {
+          return;
+        }
+
         const cleanReport = filterReportWithTombstones(remoteReport);
-        lastSyncTimestampRef.current = cleanReport.updatedAtMs || Date.now();
-        skipNextRemoteHydrationSaveRef.current = true;
+        const remoteTs = cleanReport.updatedAtMs || Date.now();
+        // Also ignore stale remote updates older than or equal to our latest local edit
+        if (lastLocalEditMsRef.current > 0 && remoteTs <= lastLocalEditMsRef.current + 1500) {
+          return;
+        }
+
+        lastSyncTimestampRef.current = remoteTs;
+        lastHydratedUpdatedAtMsRef.current = remoteTs;
         setFormData((prev) => {
-          const finalEvidence = mergePhotosSafely(cleanReport.evidencePhotos, prev.evidencePhotos);
-          const finalCa = mergePhotosSafely(cleanReport.caPhotos, prev.caPhotos);
+          const finalEvidence = mergePhotosSafely(cleanReport.evidencePhotos, prev.evidencePhotos, false);
+          const finalCa = mergePhotosSafely(cleanReport.caPhotos, prev.caPhotos, false);
+          const finalObs = mergeObservationsSafely(cleanReport.observations, prev.observations, false);
           const finalStoreFront =
             cleanReport.storeFrontPhoto && cleanReport.storeFrontPhoto !== '__IDB__'
               ? cleanReport.storeFrontPhoto
@@ -1780,8 +2126,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             ...cleanReport,
             id: cleanReport.id || prev.id || `report-${agenda.id}`,
             agendaId: agenda.id,
+            updatedAtMs: remoteTs,
             crews: Array.isArray(cleanReport.crews) && cleanReport.crews.length >= 2 ? cleanReport.crews : prev.crews,
-            observations: Array.isArray(cleanReport.observations) ? cleanReport.observations : prev.observations,
+            observations: finalObs,
             evidencePhotos: finalEvidence,
             caPhotos: finalCa,
             storeFrontPhoto: finalStoreFront,
@@ -1791,6 +2138,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             gasSyncStatus: 'synced',
           };
           savePhotosToIdbIfChanged(nextState);
+          formDataRef.current = nextState;
           return nextState;
         });
       },
@@ -2027,15 +2375,16 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     formDataRef.current = formData;
   }, [formData]);
 
-  // Immediate flush on tab close / reload / background (lightweight stub only -> zero main-thread lag!)
-  useEffect(() => {
-    const handleImmediateFlush = () => {
+  // Immediate flush helper (flushes all active photo/observation editors + persists lightweight draft + pushes to Cloud)
+  const flushNowToLocalAndCloud = useCallback(
+    (pushFullAsync = false) => {
+      flushAllEditors();
       const cur = formDataRef.current;
       if (!cur || !agenda.id) return;
       // CRITICAL GUARD: NEVER flush an untouched empty form over a saved cloud report!
       if (computeVisitReportRichness(cur) === 0 && !cur.updatedAtMs) return;
       const now = cur.updatedAtMs || Date.now();
-      const reportToSave: VisitReportData & { updatedAtMs: number } = {
+      const reportToSave: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
         ...cur,
         id: cur.id || `report-${agenda.id}`,
         agendaId: agenda.id,
@@ -2043,7 +2392,35 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       };
 
       saveLightDraftToLocalStorage(reportToSave);
-      flushVisitReportImmediate(reportToSave);
+      if (pushFullAsync) {
+        void pushVisitReportToCloud(reportToSave);
+      } else {
+        flushVisitReportImmediate(reportToSave);
+      }
+    },
+    [agenda.id, flushAllEditors, saveLightDraftToLocalStorage]
+  );
+
+  const handleBackSafe = useCallback(() => {
+    flushNowToLocalAndCloud(true);
+    onBack();
+  }, [flushNowToLocalAndCloud, onBack]);
+
+  const handleOpenPreviewSafe = useCallback(
+    (withConfetti = false) => {
+      flushNowToLocalAndCloud(true);
+      setShowPreview(true);
+      if (withConfetti) {
+        confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
+      }
+    },
+    [flushNowToLocalAndCloud]
+  );
+
+  // Immediate flush on tab close / reload / background / unmount (lightweight stub only -> zero main-thread lag!)
+  useEffect(() => {
+    const handleImmediateFlush = () => {
+      flushNowToLocalAndCloud(false);
     };
 
     window.addEventListener('beforeunload', handleImmediateFlush);
@@ -2056,11 +2433,13 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     document.addEventListener('visibilitychange', onVisChange);
 
     return () => {
+      // Flush any unsaved typing cleanly when leaving VisitReportForm
+      flushNowToLocalAndCloud(true);
       window.removeEventListener('beforeunload', handleImmediateFlush);
       window.removeEventListener('pagehide', handleImmediateFlush);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [agenda.id, draftKey, saveLightDraftToLocalStorage]);
+  }, [flushNowToLocalAndCloud]);
 
   // Lightweight Auto-save draft + Debounced Cross-Device Cloud Sync (ZERO typing jank / ZERO OOM!)
   useEffect(() => {
@@ -2077,9 +2456,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       return;
     }
 
-    // 2. If this state change came from cloud/IDB hydration, persist light stub locally but skip cloud echo-push
-    const isFromRemoteHydration = skipNextRemoteHydrationSaveRef.current;
-    skipNextRemoteHydrationSaveRef.current = false;
+    // 2. If this state matches the exact remote/IDB hydration timestamp, persist locally without cloud echo-push
+    const isFromRemoteHydration =
+      lastHydratedUpdatedAtMsRef.current >= 0 &&
+      (formData.updatedAtMs || 0) === lastHydratedUpdatedAtMsRef.current &&
+      lastLocalEditMsRef.current < lastHydratedUpdatedAtMsRef.current;
 
     const now = formData.updatedAtMs || Date.now();
     lastSyncTimestampRef.current = now;
@@ -2099,26 +2480,28 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       return;
     }
 
-    // 2. Debounced lightweight localStorage save (~3 KB stub without Base64 photos)
+    // 2. Fast debounced lightweight localStorage save (~3 KB stub without Base64 photos)
     const localDraftTimer = setTimeout(() => {
       saveLightDraftToLocalStorage(reportWithTime);
-    }, 350);
+    }, 150);
 
-    // 3. Debounced Cloud Push (2000ms) for Cross-Device Continuity (Mobile <-> Desktop)
+    // 3. Debounced Cloud Push (1500ms) for Cross-Device Continuity (Mobile <-> Desktop)
     const syncTimer = setTimeout(() => {
       pushVisitReportToCloud(reportWithTime).then((ok) => {
         if (ok) {
           setFormData((prev) => {
             if (prev.gasSyncStatus === 'synced') return prev;
-            return {
+            const next = {
               ...prev,
-              gasSyncStatus: 'synced',
+              gasSyncStatus: 'synced' as const,
               lastSyncedAt: getCurrentWibTime(),
             };
+            formDataRef.current = next;
+            return next;
           });
         }
       });
-    }, 2000);
+    }, 1500);
 
     return () => {
       clearTimeout(localDraftTimer);
@@ -2496,40 +2879,52 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       const { top: topSplit, bottom: bottomSplit } = await splitImageIntoTopAndBottom(fullStamped);
 
       const now = Date.now();
-      const nextReport: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
-        ...formData,
-        id: formData.id || `report-${agenda.id}`,
-        agendaId: agenda.id,
-        updatedAtMs: now,
-        qscSheetPhoto: fullStamped,
-        qscSheetTop: topSplit,
-        qscSheetBottom: bottomSplit,
-        gasSyncStatus: 'syncing',
-      };
-      setFormData(nextReport);
+      lastLocalEditMsRef.current = now;
       lastSyncTimestampRef.current = now;
-      savePhotosToIdbIfChanged(nextReport, true);
-      saveLightDraftToLocalStorage(nextReport);
-      pushVisitReportToCloud(nextReport);
+      let latestMeta = formDataRef.current;
+      setFormData((prev) => {
+        const nextReport: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
+          ...prev,
+          id: prev.id || `report-${agenda.id}`,
+          agendaId: agenda.id,
+          updatedAtMs: now,
+          qscSheetPhoto: fullStamped,
+          qscSheetTop: topSplit,
+          qscSheetBottom: bottomSplit,
+          gasSyncStatus: 'syncing',
+        };
+        formDataRef.current = nextReport;
+        latestMeta = nextReport;
+        savePhotosToIdbIfChanged(nextReport, true);
+        saveLightDraftToLocalStorage(nextReport);
+        queueMicrotask(() => {
+          pushVisitReportToCloud(nextReport);
+        });
+        return nextReport;
+      });
 
       // Async upload full photo to Google Drive
       uploadPhotoToGasGDrive({
         base64Data: fullStamped,
-        filename: `LEMBAR_QSC_${formData.storeCode}_${formData.visitDate}.jpg`,
-        storeCode: formData.storeCode,
-        storeName: formData.storeName,
-        visitorName: formData.visitorName,
-        visitDate: formData.visitDate,
+        filename: `LEMBAR_QSC_${latestMeta.storeCode}_${latestMeta.visitDate}.jpg`,
+        storeCode: latestMeta.storeCode,
+        storeName: latestMeta.storeName,
+        visitorName: latestMeta.visitorName,
+        visitDate: latestMeta.visitDate,
         section: 'QSC_SHEET',
       }).then((uploadRes) => {
-        setFormData((prev) => ({
-          ...prev,
-          qscDriveUrl: uploadRes.driveUrl,
-          qscTopDriveUrl: uploadRes.driveUrl,
-          qscBottomDriveUrl: uploadRes.driveUrl,
-          gasSyncStatus: uploadRes.synced ? 'synced' : 'offline-queued',
-          lastSyncedAt: getCurrentWibTime(),
-        }));
+        setFormData((prev) => {
+          const next = {
+            ...prev,
+            qscDriveUrl: uploadRes.driveUrl,
+            qscTopDriveUrl: uploadRes.driveUrl,
+            qscBottomDriveUrl: uploadRes.driveUrl,
+            gasSyncStatus: (uploadRes.synced ? 'synced' : 'offline-queued') as 'synced' | 'offline-queued',
+            lastSyncedAt: getCurrentWibTime(),
+          };
+          formDataRef.current = next;
+          return next;
+        });
       }).catch(console.warn);
 
       setUploadStatusMsg('Foto Lembar QSC berhasil diunggah & otomatis di-split!');
@@ -2547,6 +2942,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   const handleDeleteQsc = () => {
     if (confirm('Hapus foto lembar QSC ini?')) {
       const now = Date.now();
+      lastLocalEditMsRef.current = now;
       lastSyncTimestampRef.current = now;
       setFormData((prev) => {
         const nextReport: VisitReportData = {
@@ -2559,6 +2955,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           qscBottomDriveUrl: '',
           updatedAtMs: now,
         };
+        formDataRef.current = nextReport;
         saveLightDraftToLocalStorage(nextReport);
         savePhotosToIdbIfChanged(nextReport, true);
         queueMicrotask(() => {
@@ -2572,6 +2969,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   // Crew Management
   const handleAddCrew = () => {
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
     const newCrew: StoreCrew = {
       id: `c-${agenda.id}-${Date.now()}`,
@@ -2579,24 +2977,31 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       name: '',
       jobLevel: '',
     };
-    setFormData((prev) => ({
-      ...prev,
-      updatedAtMs: now,
-      crews: [...prev.crews, newCrew],
-    }));
+    setFormData((prev) => {
+      const next = {
+        ...prev,
+        updatedAtMs: now,
+        crews: [...prev.crews, newCrew],
+      };
+      formDataRef.current = next;
+      return next;
+    });
   };
 
   const handleUpdateCrew = (idx: number, field: keyof StoreCrew, val: string) => {
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
     setFormData((prev) => {
       const updated = [...prev.crews];
       updated[idx] = { ...updated[idx], [field]: val };
-      return {
+      const next = {
         ...prev,
         updatedAtMs: now,
         crews: updated,
       };
+      formDataRef.current = next;
+      return next;
     });
   };
 
@@ -2607,6 +3012,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       markCrewDeletedLocally(agenda.id, crewToRemove.id);
     }
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
     setFormData((prev) => {
       const updated = prev.crews.filter((_, i) => i !== idx);
@@ -2616,6 +3022,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         deletedCrewIds: Array.from(getDeletedCrewIds(agenda.id)),
         updatedAtMs: now,
       };
+      formDataRef.current = nextReport;
       saveLightDraftToLocalStorage(nextReport);
       queueMicrotask(() => {
         pushVisitReportToCloud(nextReport);
@@ -2626,6 +3033,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   // Observations Management
   const handleAddObservation = (type: 'QSC' | 'OPI') => {
+    flushAllEditors();
     const newId = `obs-${agenda.id}-${Date.now()}`;
     const newObs: ObservationFinding = {
       id: newId,
@@ -2643,6 +3051,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     };
 
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
     setFormData((prev) => {
       const updated = [...prev.observations, newObs];
@@ -2653,8 +3062,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         updatedAtMs: now,
         observations: updated,
       };
+      formDataRef.current = nextReport;
       saveLightDraftToLocalStorage(nextReport);
-      pushVisitReportToCloud(nextReport);
+      queueMicrotask(() => {
+        pushVisitReportToCloud(nextReport);
+      });
       const filtered = updated.filter((o) => o.type.toUpperCase() === type);
       setTimeout(() => {
         setActiveObsIdx(Math.max(0, filtered.length - 1));
@@ -2680,19 +3092,26 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     }
   };
 
-  const handleUpdateObs = (id: string, field: keyof ObservationFinding, val: string) => {
+  const handleUpdateObs = useCallback((id: string, field: keyof ObservationFinding, val: string) => {
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
-    setFormData((prev) => ({
-      ...prev,
-      updatedAtMs: now,
-      observations: prev.observations.map((o) => (o.id === id ? { ...o, [field]: val } : o)),
-    }));
-  };
+    setFormData((prev) => {
+      const next = {
+        ...prev,
+        updatedAtMs: now,
+        observations: prev.observations.map((o) => (o.id === id ? { ...o, [field]: val } : o)),
+      };
+      formDataRef.current = next;
+      return next;
+    });
+  }, []);
 
   const executeRemoveObs = (id: string) => {
+    flushAllEditors();
     markObsDeletedLocally(agenda.id, id);
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
     setFormData((prev) => {
       const updated = prev.observations.filter((o) => o.id !== id);
@@ -2702,6 +3121,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         deletedObsIds: Array.from(getDeletedObsIds(agenda.id)),
         updatedAtMs: now,
       };
+      formDataRef.current = nextReport;
       saveLightDraftToLocalStorage(nextReport);
       queueMicrotask(() => {
         pushVisitReportToCloud(nextReport);
@@ -2727,9 +3147,13 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const preset = FINDING_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
 
+    const now = Date.now();
+    lastLocalEditMsRef.current = now;
+    lastSyncTimestampRef.current = now;
     setFormData((prev) => {
-      const nextReport = {
+      const nextReport: VisitReportData = {
         ...prev,
+        updatedAtMs: now,
         observations: prev.observations.map((o) =>
           o.id === obsId
             ? {
@@ -2745,8 +3169,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             : o
         ),
       };
-      lastSyncTimestampRef.current = Date.now();
-      pushVisitReportToCloud(nextReport);
+      formDataRef.current = nextReport;
+      saveLightDraftToLocalStorage(nextReport);
+      queueMicrotask(() => {
+        pushVisitReportToCloud(nextReport);
+      });
       return nextReport;
     });
   };
@@ -2754,7 +3181,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   // AI Auto-Isi (T.A.R.O AI) MURNI Menggunakan Hasil Analisa API Key
   // Aturan Wajib: Jika kolom temuan belum diisi, AI TIDAK memproses
   const handleAiAutoFill = async (obsIdx: number, obs: ObservationFinding) => {
-    const sourceText = obs.auditFinding?.trim() || '';
+    flushAllEditors();
+    const latestObs =
+      formDataRef.current.observations.find((o) => o.id === obs.id) || obs;
+    const sourceText = latestObs.auditFinding?.replace(/<[^>]+>/g, ' ').trim() || '';
 
     if (!sourceText) {
       alert('Kolom temuan wajib diisi terlebih dahulu sebelum AI dapat menganalisa.');
@@ -2766,26 +3196,35 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     try {
       const aiResult = await generateTaroObservationAnalysis(
         sourceText,
-        (obs.type?.toUpperCase() === 'OPI' ? 'OPI' : 'QSC') as 'QSC' | 'OPI'
+        (latestObs.type?.toUpperCase() === 'OPI' ? 'OPI' : 'QSC') as 'QSC' | 'OPI'
       );
 
       if (aiResult) {
-        setFormData((prev) => ({
-          ...prev,
-          observations: prev.observations.map((o) =>
-            o.id === obs.id
-              ? {
-                  ...o,
-                  category: aiResult.category || o.category,
-                  idealCondition: aiResult.idealCondition,
-                  operationalImpact: aiResult.operationalImpact,
-                  rootCause: aiResult.rootCause,
-                  actionPlan: aiResult.actionPlan,
-                  expectedResult: aiResult.expectedResult,
-                }
-              : o
-          ),
-        }));
+        const now = Date.now();
+        lastLocalEditMsRef.current = now;
+        lastSyncTimestampRef.current = now;
+        setFormData((prev) => {
+          const nextReport: VisitReportData = {
+            ...prev,
+            updatedAtMs: now,
+            observations: prev.observations.map((o) =>
+              o.id === obs.id
+                ? {
+                    ...o,
+                    category: aiResult.category || o.category,
+                    idealCondition: aiResult.idealCondition,
+                    operationalImpact: aiResult.operationalImpact,
+                    rootCause: aiResult.rootCause,
+                    actionPlan: aiResult.actionPlan,
+                    expectedResult: aiResult.expectedResult,
+                  }
+                : o
+            ),
+          };
+          formDataRef.current = nextReport;
+          saveLightDraftToLocalStorage(nextReport);
+          return nextReport;
+        });
 
         confetti({ particleCount: 30, spread: 50, origin: { y: 0.6 } });
       } else {
@@ -2801,7 +3240,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   // Global T.A.R.O AI Auto-Compile: Menganalisa Kumpulan Semua Deskripsi Foto Bukti Secara Holistik & Mengklasifikasikannya Menjadi Temuan / Summary
   const handleTaroAiAutoCompile = async () => {
-    const validEvidences = formData.evidencePhotos
+    flushAllEditors();
+    const latestEvidencePhotos = formDataRef.current.evidencePhotos || [];
+    const validEvidences = latestEvidencePhotos
       .map((p, idx) => ({ index: idx + 1, caption: (p.caption || '').trim() }))
       .filter((p) => p.caption.length > 0);
 
@@ -2834,16 +3275,25 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           status: 'OPEN',
         }));
 
-        setFormData((prev) => ({
-          ...prev,
-          enableQsc: true,
-          observations: [...newObservations, ...prev.observations],
-          assignmentNotes: prev.assignmentNotes
-            ? `${prev.assignmentNotes}\n\n[Summary TARO AI]:\n${batchResult.summary}`
-            : batchResult.summary
-            ? `[Summary TARO AI]:\n${batchResult.summary}`
-            : prev.assignmentNotes,
-        }));
+        const now = Date.now();
+        lastLocalEditMsRef.current = now;
+        lastSyncTimestampRef.current = now;
+        setFormData((prev) => {
+          const nextReport: VisitReportData = {
+            ...prev,
+            updatedAtMs: now,
+            enableQsc: true,
+            observations: [...newObservations, ...prev.observations],
+            assignmentNotes: prev.assignmentNotes
+              ? `${prev.assignmentNotes}\n\n[Summary TARO AI]:\n${batchResult.summary}`
+              : batchResult.summary
+              ? `[Summary TARO AI]:\n${batchResult.summary}`
+              : prev.assignmentNotes,
+          };
+          formDataRef.current = nextReport;
+          saveLightDraftToLocalStorage(nextReport);
+          return nextReport;
+        });
 
         confetti({ particleCount: 50, spread: 65, origin: { y: 0.6 } });
       } else {
@@ -2864,6 +3314,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const files: File[] = Array.from(fileList);
     e.target.value = '';
 
+    flushAllEditors();
+
     try {
       const createdPhotos: EvidencePhoto[] = [];
 
@@ -2877,27 +3329,37 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           photoUrl: stamped,
           caption: '', // DEFAULT KOSONG SESUAI PERMINTAAN USER!
           timestamp: getCurrentWibTime(),
-          gpsLocation: formData.liveGps || 'Verified',
+          gpsLocation: formDataRef.current.liveGps || 'Verified',
           isCa,
         });
       }
 
-      // 1. INSTANT ATTACH KE FORM DATA & IMMEDIATE CROSS-DEVICE SYNC
+      // 1. INSTANT ATTACH KE FORM DATA (functional updater so NEVER clobbers concurrent caption/obs typing!)
+      flushAllEditors();
       const now = Date.now();
-      const nextReport: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
-        ...formData,
-        id: formData.id || `report-${agenda.id}`,
-        agendaId: agenda.id,
-        updatedAtMs: now,
-        ...(isCa
-          ? { caPhotos: [...(formData.caPhotos || []), ...createdPhotos] }
-          : { evidencePhotos: [...formData.evidencePhotos, ...createdPhotos] }),
-      };
-      setFormData(nextReport);
+      lastLocalEditMsRef.current = now;
       lastSyncTimestampRef.current = now;
-      savePhotosToIdbIfChanged(nextReport, true);
-      saveLightDraftToLocalStorage(nextReport);
-      pushVisitReportToCloud(nextReport);
+      let latestMeta = formDataRef.current;
+
+      setFormData((prev) => {
+        const nextReport: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
+          ...prev,
+          id: prev.id || `report-${agenda.id}`,
+          agendaId: agenda.id,
+          updatedAtMs: now,
+          ...(isCa
+            ? { caPhotos: [...(prev.caPhotos || []), ...createdPhotos] }
+            : { evidencePhotos: [...prev.evidencePhotos, ...createdPhotos] }),
+        };
+        formDataRef.current = nextReport;
+        latestMeta = nextReport;
+        savePhotosToIdbIfChanged(nextReport, true);
+        saveLightDraftToLocalStorage(nextReport);
+        queueMicrotask(() => {
+          pushVisitReportToCloud(nextReport);
+        });
+        return nextReport;
+      });
 
       setUploadStatusMsg(`${createdPhotos.length} foto berhasil ter-attach ke form visit & tersinkron!`);
       setTimeout(() => setUploadStatusMsg(null), 3000);
@@ -2908,40 +3370,48 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         try {
           for (let i = 0; i < createdPhotos.length; i++) {
             const p = createdPhotos[i];
-            const filename = `${isCa ? 'CA' : 'EVIDENCE'}_${formData.storeCode}_${formData.visitDate}_${Date.now()}_${i + 1}.jpg`;
+            const filename = `${isCa ? 'CA' : 'EVIDENCE'}_${latestMeta.storeCode}_${latestMeta.visitDate}_${Date.now()}_${i + 1}.jpg`;
             const gdriveRes = await uploadPhotoToGasGDrive({
               base64Data: p.photoUrl,
               filename,
-              storeCode: formData.storeCode,
-              storeName: formData.storeName,
-              visitorName: formData.visitorName,
-              visitDate: formData.visitDate,
+              storeCode: latestMeta.storeCode,
+              storeName: latestMeta.storeName,
+              visitorName: latestMeta.visitorName,
+              visitDate: latestMeta.visitDate,
               section: isCa ? 'CORRECTIVE_ACTION' : 'EVIDENCE_FINDING',
             });
 
             if (gdriveRes.synced) {
               if (isCa) {
-                setFormData((prev) => ({
-                  ...prev,
-                  caPhotos: prev.caPhotos?.map((cp) =>
-                    cp.id === p.id
-                      ? { ...cp, driveFileId: gdriveRes.driveFileId, driveUrl: gdriveRes.driveUrl }
-                      : cp
-                  ),
-                  gasSyncStatus: 'synced',
-                  lastSyncedAt: getCurrentWibTime(),
-                }));
+                setFormData((prev) => {
+                  const next = {
+                    ...prev,
+                    caPhotos: prev.caPhotos?.map((cp) =>
+                      cp.id === p.id
+                        ? { ...cp, driveFileId: gdriveRes.driveFileId, driveUrl: gdriveRes.driveUrl }
+                        : cp
+                    ),
+                    gasSyncStatus: 'synced' as const,
+                    lastSyncedAt: getCurrentWibTime(),
+                  };
+                  formDataRef.current = next;
+                  return next;
+                });
               } else {
-                setFormData((prev) => ({
-                  ...prev,
-                  evidencePhotos: prev.evidencePhotos.map((ep) =>
-                    ep.id === p.id
-                      ? { ...ep, driveFileId: gdriveRes.driveFileId, driveUrl: gdriveRes.driveUrl }
-                      : ep
-                  ),
-                  gasSyncStatus: 'synced',
-                  lastSyncedAt: getCurrentWibTime(),
-                }));
+                setFormData((prev) => {
+                  const next = {
+                    ...prev,
+                    evidencePhotos: prev.evidencePhotos.map((ep) =>
+                      ep.id === p.id
+                        ? { ...ep, driveFileId: gdriveRes.driveFileId, driveUrl: gdriveRes.driveUrl }
+                        : ep
+                    ),
+                    gasSyncStatus: 'synced' as const,
+                    lastSyncedAt: getCurrentWibTime(),
+                  };
+                  formDataRef.current = next;
+                  return next;
+                });
               }
             }
           }
@@ -2958,25 +3428,36 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   const handleUpdateEvidenceCaption = useCallback((id: string, caption: string, isCa = false) => {
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
     if (isCa) {
-      setFormData((prev) => ({
-        ...prev,
-        updatedAtMs: now,
-        caPhotos: prev.caPhotos?.map((p) => (p.id === id ? { ...p, caption } : p)),
-      }));
+      setFormData((prev) => {
+        const next = {
+          ...prev,
+          updatedAtMs: now,
+          caPhotos: prev.caPhotos?.map((p) => (p.id === id ? { ...p, caption } : p)),
+        };
+        formDataRef.current = next;
+        return next;
+      });
     } else {
-      setFormData((prev) => ({
-        ...prev,
-        updatedAtMs: now,
-        evidencePhotos: prev.evidencePhotos.map((p) => (p.id === id ? { ...p, caption } : p)),
-      }));
+      setFormData((prev) => {
+        const next = {
+          ...prev,
+          updatedAtMs: now,
+          evidencePhotos: prev.evidencePhotos.map((p) => (p.id === id ? { ...p, caption } : p)),
+        };
+        formDataRef.current = next;
+        return next;
+      });
     }
   }, []);
 
   const executeRemoveEvidencePhoto = (id: string, isCa = false) => {
+    flushAllEditors();
     markPhotoDeletedLocally(agenda.id, id);
     const now = Date.now();
+    lastLocalEditMsRef.current = now;
     lastSyncTimestampRef.current = now;
     setFormData((prev) => {
       const nextReport: VisitReportData = {
@@ -2987,6 +3468,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         deletedPhotoIds: Array.from(getDeletedPhotoIds(agenda.id)),
         updatedAtMs: now,
       };
+      formDataRef.current = nextReport;
       saveLightDraftToLocalStorage(nextReport);
       savePhotosToIdbIfChanged(nextReport, true);
       queueMicrotask(() => {
@@ -3085,32 +3567,46 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const rawClean = updated.photoUrl;
     const stamped = await stampMinimalistTimestamp(rawClean);
 
+    const now = Date.now();
+    lastLocalEditMsRef.current = now;
+    lastSyncTimestampRef.current = now;
+
     if (editingPhotoState.isCa) {
       setFormData((prev) => {
         const nextReport: VisitReportData = {
           ...prev,
+          updatedAtMs: now,
           caPhotos: (prev.caPhotos || []).map((p) =>
             p.id === editingPhotoState.photoId
               ? { ...p, photoUrl: stamped, caption: updated.caption }
               : p
           ),
         };
-        lastSyncTimestampRef.current = Date.now();
-        pushVisitReportToCloud(nextReport);
+        formDataRef.current = nextReport;
+        saveLightDraftToLocalStorage(nextReport);
+        savePhotosToIdbIfChanged(nextReport, true);
+        queueMicrotask(() => {
+          pushVisitReportToCloud(nextReport);
+        });
         return nextReport;
       });
     } else {
       setFormData((prev) => {
         const nextReport: VisitReportData = {
           ...prev,
+          updatedAtMs: now,
           evidencePhotos: prev.evidencePhotos.map((p) =>
             p.id === editingPhotoState.photoId
               ? { ...p, photoUrl: stamped, caption: updated.caption }
               : p
           ),
         };
-        lastSyncTimestampRef.current = Date.now();
-        pushVisitReportToCloud(nextReport);
+        formDataRef.current = nextReport;
+        saveLightDraftToLocalStorage(nextReport);
+        savePhotosToIdbIfChanged(nextReport, true);
+        queueMicrotask(() => {
+          pushVisitReportToCloud(nextReport);
+        });
         return nextReport;
       });
     }
@@ -3328,15 +3824,24 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               }
             }).catch(() => {});
 
-            setFormData((prev) => ({
-              ...prev,
-              gasSyncStatus: 'synced',
-              status: 'SUBMITTED',
-              submittedAt: prev.submittedAt || getTrustedNow().now.toISOString(),
-              pdfUrl: syncRes?.pdfUrl || prev.pdfUrl,
-              qscPdfUrl: syncRes?.qscPdfUrl || prev.qscPdfUrl,
-              spreadsheetUrl: syncRes?.caSpreadsheetUrl || prev.spreadsheetUrl,
-            }));
+            const submitNow = Date.now();
+            lastLocalEditMsRef.current = submitNow;
+            lastSyncTimestampRef.current = submitNow;
+            setFormData((prev) => {
+              const next: VisitReportData = {
+                ...prev,
+                updatedAtMs: submitNow,
+                gasSyncStatus: 'synced',
+                status: 'SUBMITTED',
+                submittedAt: prev.submittedAt || getTrustedNow().now.toISOString(),
+                pdfUrl: syncRes?.pdfUrl || prev.pdfUrl,
+                qscPdfUrl: syncRes?.qscPdfUrl || prev.qscPdfUrl,
+                spreadsheetUrl: syncRes?.caSpreadsheetUrl || prev.spreadsheetUrl,
+              };
+              formDataRef.current = next;
+              saveLightDraftToLocalStorage(next);
+              return next;
+            });
           }}
         />
       </div>
@@ -3619,7 +4124,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           {/* Tombol Back: Authentic Floating Liquid Glass Round Button */}
           <button
             type="button"
-            onClick={onBack}
+            onClick={handleBackSafe}
             title="Kembali ke Beranda"
             className="w-11 h-11 rounded-full iphone-glass-icon-btn flex items-center justify-center text-slate-800 hover:text-black active:scale-95 transition-transform duration-150 cursor-pointer shrink-0 pointer-events-auto shadow-md"
           >
@@ -3660,7 +4165,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             {/* Tombol PDF: Icon + Title PDF Kecil di bawahnya */}
             <button
               type="button"
-              onClick={() => setShowPreview(true)}
+              onClick={() => handleOpenPreviewSafe(false)}
               title="Pratinjau & Cetak Laporan PDF"
               className="w-9 h-9 rounded-full hover:bg-black/5 flex flex-col items-center justify-center text-slate-800 active:scale-95 transition-transform duration-150 cursor-pointer group"
             >
@@ -4268,7 +4773,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             {/* Sub-section Switcher Tabs: Bukti Temuan vs Hasil Perbaikan */}
             <div className="grid grid-cols-2 gap-2.5 p-1.5 bg-slate-100 rounded-2xl border border-slate-200">
               <div
-                onClick={() => setEvidenceSubTab('finding')}
+                onClick={() => {
+                  flushAllEditors();
+                  setEvidenceSubTab('finding');
+                }}
                 className={`flex items-center justify-between px-3 sm:px-4 py-2.5 rounded-xl transition cursor-pointer ${
                   evidenceSubTab === 'finding'
                     ? 'bg-white text-slate-900 font-black shadow-xs border border-emerald-200/80'
@@ -4285,7 +4793,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               </div>
 
               <div
-                onClick={() => setEvidenceSubTab('ca')}
+                onClick={() => {
+                  flushAllEditors();
+                  setEvidenceSubTab('ca');
+                }}
                 className={`flex items-center justify-between px-3 sm:px-4 py-2.5 rounded-xl transition cursor-pointer ${
                   evidenceSubTab === 'ca'
                     ? 'bg-white text-slate-900 font-black shadow-xs border border-blue-200/80'
@@ -4335,6 +4846,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                     onUpdateCaption={handleUpdateEvidenceCaption}
                     onRemovePhoto={handleRemoveEvidencePhoto}
                     onToggleVoice={handleToggleVoiceDictation}
+                    registerFlush={registerEditorFlush}
                   />
                 )
               )}
@@ -4477,6 +4989,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  flushAllEditors();
                   setObsSubTab('qsc');
                   setActiveObsIdx(0);
                 }}
@@ -4502,6 +5015,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  flushAllEditors();
                   setObsSubTab('opi');
                   setActiveObsIdx(0);
                 }}
@@ -4682,6 +5196,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                               minRows={2}
                               value={obs.auditFinding}
                               onChange={(e) => handleUpdateObs(obs.id, 'auditFinding', e.target.value)}
+                              registerFlush={registerEditorFlush}
                               placeholder="Tuliskan temuan observasi di lapangan (atau klik Dikte Suara)..."
                               className="w-full bg-amber-50/40 border border-amber-300 rounded-xl p-2.5 text-[11.6px] font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-amber-500 transition leading-[1.45]"
                             />
@@ -4717,6 +5232,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                                 minRows={2}
                                 value={obs.operationalImpact}
                                 onChange={(e) => handleUpdateObs(obs.id, 'operationalImpact', e.target.value)}
+                                registerFlush={registerEditorFlush}
                                 placeholder="Dampak terhadap kualitas atau operasional..."
                                 className="w-full bg-slate-50/70 border border-slate-200 focus:bg-white focus:border-teal-500 rounded-xl p-2.5 text-[11.6px] text-slate-800 focus:outline-none transition leading-[1.45]"
                               />
@@ -4750,6 +5266,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                                 minRows={2}
                                 value={obs.idealCondition}
                                 onChange={(e) => handleUpdateObs(obs.id, 'idealCondition', e.target.value)}
+                                registerFlush={registerEditorFlush}
                                 placeholder="Standar kondisi ideal yang diharapkan..."
                                 className="w-full bg-slate-50/70 border border-slate-200 focus:bg-white focus:border-teal-500 rounded-xl p-2.5 text-[11.6px] text-slate-800 focus:outline-none transition leading-[1.45]"
                               />
@@ -4783,6 +5300,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                                 minRows={2}
                                 value={obs.actionPlan}
                                 onChange={(e) => handleUpdateObs(obs.id, 'actionPlan', e.target.value)}
+                                registerFlush={registerEditorFlush}
                                 placeholder="Tindakan perbaikan yang harus dilakukan..."
                                 className="w-full bg-slate-50/70 border border-slate-200 focus:bg-white focus:border-teal-500 rounded-xl p-2.5 text-[11.6px] text-slate-800 focus:outline-none transition leading-[1.45]"
                               />
@@ -4816,6 +5334,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                                 minRows={2}
                                 value={obs.rootCause}
                                 onChange={(e) => handleUpdateObs(obs.id, 'rootCause', e.target.value)}
+                                registerFlush={registerEditorFlush}
                                 placeholder="Akar penyebab temuan..."
                                 className="w-full bg-slate-50/70 border border-slate-200 focus:bg-white focus:border-teal-500 rounded-xl p-2.5 text-[11.6px] text-slate-800 focus:outline-none transition leading-[1.45]"
                               />
@@ -4829,6 +5348,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                                 minRows={1}
                                 value={obs.expectedResult}
                                 onChange={(e) => handleUpdateObs(obs.id, 'expectedResult', e.target.value)}
+                                registerFlush={registerEditorFlush}
                                 placeholder="Hasil tindak lanjut..."
                                 className="w-full bg-slate-50/70 border border-slate-200 focus:bg-white focus:border-teal-500 rounded-xl p-2.5 text-[11.6px] text-slate-800 focus:outline-none transition leading-[1.45]"
                               />
@@ -4853,10 +5373,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
               <button
                 type="button"
-                onClick={() => {
-                  setShowPreview(true);
-                  confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
-                }}
+                onClick={() => handleOpenPreviewSafe(true)}
                 className="px-6 py-3 rounded-2xl bg-slate-900 hover:bg-black text-white font-black text-xs sm:text-sm shadow-md transition flex items-center gap-2 cursor-pointer"
               >
                 <FileText className="w-4 h-4 text-rose-400" />

@@ -210,7 +210,10 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [syncResult, setSyncResult] = useState<GDriveSyncResult | null>(null);
   const [isReportSaved, setIsReportSaved] = useState<boolean>(() => {
-    return Boolean(data.gasSyncStatus === 'synced');
+    return Boolean(
+      data.status === 'SUBMITTED' ||
+        (data.pdfUrl && String(data.pdfUrl).startsWith('http'))
+    );
   });
   // Top Banner: Unduh PDF & CA Assignment otomatis muncul HANYA disaat user tutup modal loading save
   const [hasClosedSaveModalAfterSync, setHasClosedSaveModalAfterSync] = useState<boolean>(false);
