@@ -25,7 +25,13 @@ import { notifyMonitoringSheetVisitSubmit } from './monitoringSheetSyncService';
 
 export const VISIT_EMAIL_FROM_ADDRESS = 'regional.bestie@familymartindonesia.com';
 export const VISIT_EMAIL_TRIAL_RECIPIENT = 'regional.bestie@familymartindonesia.com';
-export const VISIT_EMAIL_DEFAULT_TRIAL_MODE = true;
+export const VISIT_EMAIL_DEFAULT_TRIAL_MODE = false;
+export const VISIT_EMAIL_DEFAULT_CC_LIST: string[] = [
+  'mekarsari.pramawati@familymartindonesia.com',
+  'frans.fhasca@familymartindonesia.com',
+  'septiana.indasari@familymartindonesia.com',
+  'putri.ayu@familymartindonesia.com',
+];
 export const MAX_EMAIL_ATTACHMENT_BYTES = 24 * 1024 * 1024; // 24 MB (Gmail limit: 25 MB)
 
 const STORAGE_KEY_EMAIL_GAS_URL = 'fmcu_visit_email_gas_url_v1';
@@ -311,6 +317,26 @@ export function resolveVisitRecipientHints(report: VisitReportData): VisitRecipi
 }
 
 /**
+ * Menyusun penerima otomatis produksi:
+ * - To : Email Toko (Master Store / Form Visit)
+ * - CC : 4 Email Manajemen Tetap + Area Manager + Regional Manager (deduplikasi otomatis)
+ */
+export function buildDefaultVisitRecipients(report: VisitReportData): {
+  to: string[];
+  cc: string[];
+  hints: VisitRecipientHints;
+} {
+  const hints = resolveVisitRecipientHints(report);
+  const to = normalizeEmailList([hints.storeEmail]);
+  const cc = normalizeEmailList([
+    ...VISIT_EMAIL_DEFAULT_CC_LIST,
+    hints.areaManagerEmail,
+    hints.regionalManagerEmail,
+  ]);
+  return { to, cc, hints };
+}
+
+/**
  * Normalisasi seluruh temuan QSC & OPI dari VisitReportData agar bersih untuk isi email
  */
 export function extractVisitFindingsSummary(report: VisitReportData): VisitFindingsSummary {
@@ -508,12 +534,13 @@ export function buildVisitEmailDraft(
   } = {}
 ): { subject: string; body: string } {
   const preset: EmailTemplatePreset = options.preset || 'ringkas';
-  const trialMode = options.trialMode !== false;
+  const trialMode = Boolean(options.trialMode);
   const findings = extractVisitFindingsSummary(report);
 
-  const storeNameRaw = String(report.storeName || 'FamilyMart').trim();
-  const storeNameUpper = storeNameRaw.toUpperCase();
-  const storeNameTitle = formatStoreNameTitleCase(storeNameRaw);
+  const storeNameRaw = String(report.storeName || '').trim();
+  const storeNameClean = storeNameRaw.replace(/^family\s*mart\s+/i, '').trim() || 'Store';
+  const storeNameUpper = storeNameClean.toUpperCase();
+  const storeNameTitle = formatStoreNameTitleCase(storeNameClean);
   const storeCode = String(report.storeCode || '').trim();
   const visitDateFullId = formatFullDateId(report.visitDate);
   const visitDateShort = formatIndonesianDate(report.visitDate, false);
@@ -532,17 +559,17 @@ export function buildVisitEmailDraft(
 
   let subject = '';
   if (preset === 'followup') {
-    subject = `${trialPrefix}Follow-Up CA Store ${subjectStoreLabel} - ${
+    subject = `${trialPrefix}Follow-Up CA Store FamilyMart ${subjectStoreLabel} - ${
       findings.nearestDeadlineFormatted || dateCompact
     }`;
   } else {
-    subject = `${trialPrefix}Laporan Kunjungan Store ${subjectStoreLabel} - ${visitDateShort}`;
+    subject = `${trialPrefix}Laporan Kunjungan Store FamilyMart ${subjectStoreLabel} - ${visitDateShort}`;
   }
 
   const lines: string[] = [];
 
   if (preset === 'ringkas') {
-    lines.push(`Dear Team Store ${storeNameTitle},`);
+    lines.push(`Dear Team Store FamilyMart ${storeNameTitle},`);
     lines.push('');
     lines.push('Terlampir hasil visit terkait implementasi standar Quality & Cleanliness.');
     lines.push(
@@ -557,7 +584,7 @@ export function buildVisitEmailDraft(
     lines.push(visitorName);
     lines.push('Regional Bestie');
   } else if (preset === 'followup') {
-    lines.push(`Dear Team Store ${storeNameTitle},`);
+    lines.push(`Dear Team Store FamilyMart ${storeNameTitle},`);
     lines.push('');
     lines.push(
       `Menindaklanjuti kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}, mohon dibantu penyelesaian poin berikut:`
@@ -591,7 +618,7 @@ export function buildVisitEmailDraft(
     lines.push('Regional Bestie');
   } else {
     // DENGAN POIN TEMUAN
-    lines.push(`Dear Tim Store ${storeNameUpper} & Operasional,`);
+    lines.push(`Dear Tim Store FamilyMart ${storeNameUpper} & Operasional,`);
     lines.push('');
     lines.push(
       `Berikut kami lampirkan laporan hasil kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}.`
@@ -807,7 +834,11 @@ export function buildVisitEmailHtml(params: {
   } = params;
 
   const findings = extractVisitFindingsSummary(report);
-  const storeName = escapeHtml(String(report.storeName || 'FamilyMart').trim().toUpperCase());
+  const storeNameBase = String(report.storeName || '')
+    .trim()
+    .replace(/^family\s*mart\s+/i, '')
+    .trim();
+  const storeName = escapeHtml((storeNameBase || 'Store').toUpperCase());
   const visitDateFull = escapeHtml(formatFullDateId(report.visitDate));
   const resolvedCaUrl = String(
     caUrl || resolveEmailCaActionUrl(report, syncResult, plainBody) || ''
@@ -932,7 +963,7 @@ export function buildVisitEmailHtml(params: {
           FamilyMart Indonesia &bull; Visit Store Report
         </div>
         <div style="margin-top:6px;font-size:22px;font-weight:800;color:#ffffff;line-height:1.25;">
-          Store ${storeName}${trialBadgeHtml}
+          Store FamilyMart ${storeName}${trialBadgeHtml}
         </div>
         <div style="margin-top:6px;font-size:13px;color:#ecfdf5;font-weight:500;">
           Tanggal Visit: <strong style="color:#ffffff;">${visitDateFull}</strong>

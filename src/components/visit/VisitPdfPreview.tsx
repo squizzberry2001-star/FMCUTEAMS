@@ -41,7 +41,6 @@ import {
   getCaAssignmentFileName
 } from '../../services/caAssignmentExcelService';
 import {
-  VISIT_EMAIL_TRIAL_RECIPIENT,
   VisitEmailSendResult,
   getLastSentEmailForReport
 } from '../../services/visitEmailService';
@@ -816,18 +815,15 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
             <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end flex-wrap sm:flex-nowrap">
               {!hasClosedSaveModalAfterSync ? (
                 <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                  {/* Kirim Email Laporan Button (Always accessible for Trial & Final Step) */}
+                  {/* Kirim Email Laporan Button */}
                   <button
                     type="button"
                     onClick={() => setShowEmailModal(true)}
                     className="h-10 sm:h-11 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0"
-                    title="Kirim Email Laporan Visit (Auto-Attach PDF + CA Assignment)"
+                    title="Kirim Email Laporan Visit (PDF + CA Assignment)"
                   >
                     <Mail className="w-4 h-4 text-indigo-100 shrink-0" />
                     <span className="whitespace-nowrap">Kirim Email</span>
-                    <span className="hidden md:inline px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-100 text-[9.5px] font-black border border-amber-300/40">
-                      TRIAL
-                    </span>
                   </button>
 
                   {/* Primary Large & Proportional Save Button */}
@@ -1068,8 +1064,8 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
             <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-teal-950 rounded-3xl border border-white/15 p-5 sm:p-6 shadow-2xl text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-2 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-black tracking-wide">
-                    LANGKAH AKHIR • MODE TRIAL
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-300/40 text-emerald-200 text-[10px] font-black tracking-wide">
+                    LANGKAH AKHIR
                   </span>
                   {emailSentInfo && (
                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
@@ -1085,14 +1081,9 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                 </h3>
 
                 <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
-                  Tulis & kirim email laporan dengan template pesan otomatis sesuai daftar temuan{' '}
-                  <strong className="text-white">({data.observations?.length || 0} temuan)</strong>,
-                  field <strong className="text-white">To & CC</strong>, serta lampiran otomatis{' '}
+                  Kirim email laporan kunjungan ke tim Store, Area Manager, Regional Manager, dan tim Operasional lengkap dengan lampiran{' '}
                   <strong className="text-emerald-300">PDF Laporan</strong> +{' '}
                   <strong className="text-emerald-300">CA Store Assignment (.xlsx)</strong>.
-                  <span className="block text-[11px] text-amber-200/90 mt-1">
-                    Uji coba aman: {VISIT_EMAIL_TRIAL_RECIPIENT} → {VISIT_EMAIL_TRIAL_RECIPIENT}
-                  </span>
                 </p>
 
                 <div className="flex items-center gap-2 flex-wrap pt-0.5 text-[11px] text-slate-300">
@@ -1437,7 +1428,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                   </button>
                 </div>
 
-                {/* Primary CTA: Lanjut Kirim Email Laporan Visit (Auto-Attach PDF + CA Excel) */}
+                {/* Primary CTA: Lanjut Kirim Email Laporan Visit */}
                 <button
                   type="button"
                   onClick={() => {
@@ -1447,10 +1438,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                   className="w-full h-11 rounded-xl bg-gradient-to-r from-indigo-600 via-blue-600 to-teal-600 hover:brightness-105 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md transition active:scale-95 cursor-pointer"
                 >
                   <Mail className="w-4 h-4 text-white" />
-                  <span>Kirim Email Laporan (Auto-Attach PDF & CA Store)</span>
-                  <span className="px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-100 text-[9.5px] font-black border border-amber-300/40">
-                    TRIAL
-                  </span>
+                  <span>Kirim Email Laporan (PDF & CA Store)</span>
                 </button>
 
                 <div className="flex items-center justify-between pt-1 border-t border-slate-100">

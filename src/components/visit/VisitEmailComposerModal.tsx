@@ -10,9 +10,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   Loader2,
-  Sparkles,
-  Eye,
-  Edit3,
   Copy,
   Check,
   Settings2,
@@ -20,27 +17,21 @@ import {
   Download,
   RefreshCw,
   Plus,
-  Info,
   Clock,
-  Lock,
-  Unlock,
 } from 'lucide-react';
 import { VisitReportData } from '../../types/visitReport';
 import { GDriveSyncResult } from '../../services/pdfGeneratorService';
 import {
   VISIT_EMAIL_FROM_ADDRESS,
-  VISIT_EMAIL_TRIAL_RECIPIENT,
-  VISIT_EMAIL_DEFAULT_TRIAL_MODE,
   MAX_EMAIL_ATTACHMENT_BYTES,
   VISIT_EMAIL_GAS_SCRIPT_SNIPPET,
-  EmailTemplatePreset,
   PreparedEmailAttachment,
   VisitEmailBackendStatus,
   VisitEmailSendResult,
+  buildDefaultVisitRecipients,
   buildVisitEmailDraft,
   buildVisitEmailHtml,
   checkVisitEmailBackendStatus,
-  extractVisitFindingsSummary,
   formatFileSize,
   getConfiguredVisitEmailGasUrl,
   getLastSentEmailForReport,
@@ -65,12 +56,6 @@ interface VisitEmailComposerModalProps {
   onEmailSent?: (result: VisitEmailSendResult) => void;
 }
 
-const TEMPLATE_PRESETS: { id: EmailTemplatePreset; label: string; desc: string }[] = [
-  { id: 'ringkas', label: 'Standar QSC', desc: 'Format ringkas QSC & komitmen perbaikan nyata' },
-  { id: 'formal', label: 'Dengan Poin Temuan', desc: 'Menampilkan garis besar temuan & link CA' },
-  { id: 'followup', label: 'Follow-Up CA', desc: 'Pengingat singkat tindak lanjut & batas waktu CA' },
-];
-
 export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = ({
   isOpen,
   onClose,
@@ -79,22 +64,15 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   cachedPdfBlob,
   onEmailSent,
 }) => {
-  // Trial Mode (default ON: regional.bestie -> regional.bestie)
-  const [trialMode, setTrialMode] = useState<boolean>(VISIT_EMAIL_DEFAULT_TRIAL_MODE);
-  const [showProdConfirm, setShowProdConfirm] = useState<boolean>(false);
-
-  // Email Compose Fields
-  const [toList, setToList] = useState<string[]>([VISIT_EMAIL_TRIAL_RECIPIENT]);
+  // Email Compose Fields (Auto-filled on open: To = Store Email, CC = 4 Default CC + AM + RM)
+  const [toList, setToList] = useState<string[]>([]);
   const [toInput, setToInput] = useState<string>('');
   const [ccList, setCcList] = useState<string[]>([]);
   const [ccInput, setCcInput] = useState<string>('');
   const [fieldWarning, setFieldWarning] = useState<string>('');
 
-  const [preset, setPreset] = useState<EmailTemplatePreset>('ringkas');
   const [subject, setSubject] = useState<string>('');
   const [body, setBody] = useState<string>('');
-  const [includeSummaryTable, setIncludeSummaryTable] = useState<boolean>(false);
-  const [editorTab, setEditorTab] = useState<'edit' | 'preview'>('edit');
 
   // Auto-Attachments State
   const [pdfAttachment, setPdfAttachment] = useState<PreparedEmailAttachment | null>(null);
@@ -133,7 +111,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   latestSyncResultRef.current = syncResult;
   latestCachedPdfBlobRef.current = cachedPdfBlob;
 
-  const findings = useMemo(() => extractVisitFindingsSummary(data), [data]);
   const recipientHints = useMemo(() => resolveVisitRecipientHints(data), [data]);
   const lastSentLog = useMemo(() => getLastSentEmailForReport(data), [data, sendResult]);
   const hasQscSheetPhoto = Boolean(data.qscSheetPhoto || data.qscSheetTop || data.qscSheetBottom);
@@ -154,18 +131,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
   const isOverAttachmentLimit = totalAttachmentBytes > MAX_EMAIL_ATTACHMENT_BYTES;
 
-  // Live HTML preview generated from current edited body + report findings + corporate CA button
-  const htmlPreview = useMemo(() => {
-    return buildVisitEmailHtml({
-      report: data,
-      plainBody: body,
-      trialMode,
-      attachedFileNames: activeAttachments.map((a) => a.fileName),
-      includeSummaryTable,
-      syncResult,
-    });
-  }, [data, body, trialMode, activeAttachments, includeSummaryTable, syncResult]);
-
   // Revoke object URLs on unmount
   useEffect(() => {
     return () => {
@@ -178,13 +143,9 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     };
   }, []);
 
-  // Initialize Draft, Backend Status, and Auto-Attachments ONCE per modal open
-  // (immune to background GPS/attendance object identity ticks from parent VisitReportForm)
+  // Initialize Recipients, Draft, Backend Status, and Auto-Attachments ONCE per modal open
   useEffect(() => {
-    if (!isOpen) {
-      setShowProdConfirm(false);
-      return;
-    }
+    if (!isOpen) return;
 
     let cancelled = false;
     const currentData = latestDataRef.current;
@@ -194,18 +155,24 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     setSendError('');
     setFieldWarning('');
     setSendResult(null);
-    setEditorTab('edit');
 
-    // 1. Auto-generate subject & body from current Visit findings
+    // 1. Auto-populate To (Email Toko) & CC (4 Email Default + AM + RM)
+    const defaults = buildDefaultVisitRecipients(currentData);
+    setToList(defaults.to);
+    setCcList(defaults.cc);
+    setToInput('');
+    setCcInput('');
+
+    // 2. Auto-generate subject & body
     const draft = buildVisitEmailDraft(currentData, {
-      preset,
-      trialMode,
+      preset: 'ringkas',
+      trialMode: false,
       syncResult: currentSyncResult,
     });
     setSubject(draft.subject);
     setBody(draft.body);
 
-    // 2. Resolve & verify Email GAS Backend
+    // 3. Resolve & verify Email GAS Backend
     const initBackend = async () => {
       setIsCheckingBackend(true);
       try {
@@ -230,7 +197,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     };
     initBackend();
 
-    // 3. Auto-Prepare BOTH mandatory attachments: PDF Laporan + CA Assignment (.xlsx)
+    // 4. Auto-Prepare BOTH mandatory attachments: PDF Laporan + CA Assignment (.xlsx)
     const prepareMandatoryAttachments = async () => {
       setAttachmentError('');
       setLoadingPdfAtt(true);
@@ -248,7 +215,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         setPdfAttachment(pdfRes.value);
       } else {
         console.error('Failed to prepare PDF attachment:', pdfRes.reason);
-        setAttachmentError('Sebagian lampiran PDF gagal disiapkan otomatis. Klik Muat Ulang Lampiran.');
+        setAttachmentError('Sebagian lampiran PDF gagal disiapkan. Klik Muat Ulang Lampiran.');
       }
       setLoadingPdfAtt(false);
 
@@ -260,7 +227,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         setAttachmentError((prev) =>
           prev
             ? prev
-            : 'Lampiran CA Assignment (.xlsx) gagal disiapkan otomatis. Klik Muat Ulang Lampiran.'
+            : 'Lampiran CA Assignment (.xlsx) gagal disiapkan. Klik Muat Ulang Lampiran.'
         );
       }
       setLoadingCaAtt(false);
@@ -328,53 +295,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     }
   };
 
-  // Switch template preset & regenerate auto-message
-  const handleApplyTemplate = (nextPreset: EmailTemplatePreset, nextTrialMode = trialMode) => {
-    setPreset(nextPreset);
-    const attachedNames = [
-      ...(includePdf && pdfAttachment ? [pdfAttachment.fileName] : []),
-      ...(includeCaExcel && caAttachment ? [caAttachment.fileName] : []),
-      ...(includeQscPdf && qscAttachment ? [qscAttachment.fileName] : []),
-    ];
-    const draft = buildVisitEmailDraft(data, {
-      preset: nextPreset,
-      trialMode: nextTrialMode,
-      syncResult,
-      attachedFileNames: attachedNames.length > 0 ? attachedNames : undefined,
-    });
-    setSubject(draft.subject);
-    setBody(draft.body);
-  };
-
-  // Switch between Trial Mode and Production Mode
-  const handleEnableTrialMode = () => {
-    setTrialMode(true);
-    setShowProdConfirm(false);
-    setToList([VISIT_EMAIL_TRIAL_RECIPIENT]);
-    setCcList((prev) =>
-      prev.filter((addr) => addr.toLowerCase() === VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase())
-    );
-    setFieldWarning('');
-    setSubject((prev) => (prev && !/\[TRIAL\]/i.test(prev) ? `[TRIAL] ${prev}` : prev));
-  };
-
-  const handleConfirmProductionMode = () => {
-    setTrialMode(false);
-    setShowProdConfirm(false);
-    setFieldWarning('');
-    // Auto-populate Store Email in To and AM/RM in CC if available
-    const prodTo = normalizeEmailList([
-      recipientHints.storeEmail || VISIT_EMAIL_TRIAL_RECIPIENT,
-    ]);
-    const prodCc = normalizeEmailList([
-      recipientHints.areaManagerEmail,
-      recipientHints.regionalManagerEmail,
-    ]);
-    setToList(prodTo);
-    setCcList(prodCc);
-    setSubject((prev) => prev.replace(/^\[TRIAL\]\s*/i, ''));
-  };
-
   // Commit email chip into To or CC
   const commitEmailInput = (target: 'to' | 'cc', rawValue?: string) => {
     const raw = (rawValue !== undefined ? rawValue : target === 'to' ? toInput : ccInput).trim();
@@ -386,16 +306,11 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       .filter(Boolean);
 
     const invalid: string[] = [];
-    const blockedByTrial: string[] = [];
     const valid: string[] = [];
 
     parts.forEach((email) => {
       if (!isValidEmailAddress(email)) {
         invalid.push(email);
-        return;
-      }
-      if (trialMode && email.toLowerCase() !== VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase()) {
-        blockedByTrial.push(email);
         return;
       }
       valid.push(email);
@@ -412,13 +327,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     if (target === 'to') setToInput('');
     else setCcInput('');
 
-    if (blockedByTrial.length > 0) {
-      setFieldWarning(
-        `Mode Trial aktif: hanya ${VISIT_EMAIL_TRIAL_RECIPIENT} yang diizinkan sebagai tujuan agar tidak salah kirim ke toko (${blockedByTrial.join(
-          ', '
-        )} diabaikan).`
-      );
-    } else if (invalid.length > 0) {
+    if (invalid.length > 0) {
       setFieldWarning(`Format alamat email tidak valid: ${invalid.join(', ')}`);
     } else {
       setFieldWarning('');
@@ -427,11 +336,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
   const handleRemoveChip = (target: 'to' | 'cc', email: string) => {
     if (target === 'to') {
-      // In Trial Mode, keep trial recipient locked in To so user always has valid target
-      if (trialMode && toList.length <= 1 && email.toLowerCase() === VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase()) {
-        setFieldWarning(`Pada Mode Trial, penerima To tetap diarahkan ke ${VISIT_EMAIL_TRIAL_RECIPIENT}.`);
-        return;
-      }
       setToList((prev) => prev.filter((item) => item.toLowerCase() !== email.toLowerCase()));
     } else {
       setCcList((prev) => prev.filter((item) => item.toLowerCase() !== email.toLowerCase()));
@@ -441,12 +345,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
   const handleQuickAddRecipient = (target: 'to' | 'cc', email: string) => {
     if (!email || !isValidEmailAddress(email)) return;
-    if (trialMode && email.toLowerCase() !== VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase()) {
-      setFieldWarning(
-        `Mode Trial aktif — nonaktifkan Mode Trial terlebih dahulu untuk menambahkan ${email}.`
-      );
-      return;
-    }
     if (target === 'to') {
       setToList((prev) => normalizeEmailList([...prev, email]));
     } else {
@@ -488,7 +386,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       setCopiedScript(true);
       setTimeout(() => setCopiedScript(false), 2500);
     } catch {
-      // Fallback textarea copy
       const ta = document.createElement('textarea');
       ta.value = VISIT_EMAIL_GAS_SCRIPT_SNIPPET;
       document.body.appendChild(ta);
@@ -521,7 +418,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   const handleSendEmail = async () => {
     setSendError('');
 
-    // Commit any typed-but-not-pressed-Enter text in To/CC inputs
     let effectiveTo = [...toList];
     let effectiveCc = [...ccList];
 
@@ -531,7 +427,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         .map((s) => s.trim())
         .filter((s) => isValidEmailAddress(s));
       effectiveTo = normalizeEmailList([...effectiveTo, ...extra]);
-      setToList(trialMode ? [VISIT_EMAIL_TRIAL_RECIPIENT] : effectiveTo);
+      setToList(effectiveTo);
       setToInput('');
     }
     if (ccInput.trim()) {
@@ -540,19 +436,8 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         .map((s) => s.trim())
         .filter((s) => isValidEmailAddress(s));
       effectiveCc = normalizeEmailList([...effectiveCc, ...extra]);
-      setCcList(
-        trialMode
-          ? effectiveCc.filter((x) => x.toLowerCase() === VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase())
-          : effectiveCc
-      );
+      setCcList(effectiveCc);
       setCcInput('');
-    }
-
-    if (trialMode) {
-      effectiveTo = [VISIT_EMAIL_TRIAL_RECIPIENT];
-      effectiveCc = effectiveCc.filter(
-        (x) => x.toLowerCase() === VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase()
-      );
     }
 
     if (effectiveTo.length === 0) {
@@ -599,9 +484,9 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       const finalHtml = buildVisitEmailHtml({
         report: data,
         plainBody: body,
-        trialMode,
+        trialMode: false,
         attachedFileNames: activeAttachments.map((a) => a.fileName),
-        includeSummaryTable,
+        includeSummaryTable: false,
         syncResult,
       });
 
@@ -612,7 +497,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       const res = await sendVisitReportEmail({
         report: data,
         gasUrl: activeGasUrl,
-        trialMode,
+        trialMode: false,
         to: effectiveTo,
         cc: effectiveCc,
         subject,
@@ -646,6 +531,16 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       })
     : '';
 
+  const showStoreQuickAdd =
+    Boolean(recipientHints.storeEmail) &&
+    !toList.some((e) => e.toLowerCase() === recipientHints.storeEmail.toLowerCase());
+  const showAmQuickAdd =
+    Boolean(recipientHints.areaManagerEmail) &&
+    !ccList.some((e) => e.toLowerCase() === recipientHints.areaManagerEmail.toLowerCase());
+  const showRmQuickAdd =
+    Boolean(recipientHints.regionalManagerEmail) &&
+    !ccList.some((e) => e.toLowerCase() === recipientHints.regionalManagerEmail.toLowerCase());
+
   return (
     <div
       onClick={(e) => {
@@ -666,29 +561,20 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
               <Mail className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm sm:text-base font-black tracking-tight truncate">
-                  Kirim Email Laporan Visit
-                </h2>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black tracking-wide border ${
-                    trialMode
-                      ? 'bg-amber-400/20 text-amber-200 border-amber-400/40'
-                      : 'bg-emerald-400/20 text-emerald-200 border-emerald-400/40'
-                  }`}
-                >
-                  {trialMode ? 'MODE TRIAL' : 'PRODUKSI'}
-                </span>
-              </div>
+              <h2 className="text-sm sm:text-base font-black tracking-tight truncate">
+                Kirim Email Laporan Visit
+              </h2>
               <p className="text-[11px] text-slate-300 truncate mt-0.5">
-                {data.storeName || 'Store'} ({data.storeCode || '-'}) • {findings.all.length} Temuan (
-                {findings.qsc.length} QSC, {findings.opi.length} OPI)
+                FamilyMart{' '}
+                {String(data.storeName || 'Store')
+                  .replace(/^family\s*mart\s+/i, '')
+                  .trim()}{' '}
+                ({data.storeCode || '-'})
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Backend Status Pill */}
             <button
               type="button"
               onClick={() => setShowSetupPanel((v) => !v)}
@@ -760,9 +646,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     Email Laporan Visit Berhasil Terkirim!
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">
-                    {sendResult.trialMode
-                      ? 'Pengiriman Uji Coba (Mode Trial) selesai dan masuk ke Inbox & Sent Gmail.'
-                      : 'Email laporan resmi beserta lampiran telah dikirimkan ke penerima.'}
+                    Email laporan resmi beserta lampiran telah dikirimkan ke penerima.
                   </p>
                 </div>
 
@@ -808,7 +692,8 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                   </div>
                   <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-slate-200/70 text-[11px] text-slate-500">
                     <span>
-                      Engine: <strong className="text-slate-700">{sendResult.deliveryEngine || 'GmailApp'}</strong>
+                      Engine:{' '}
+                      <strong className="text-slate-700">{sendResult.deliveryEngine || 'GmailApp'}</strong>
                     </span>
                     {typeof sendResult.remainingDailyQuota === 'number' && (
                       <span>
@@ -840,90 +725,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
           ) : (
             <div className="divide-y divide-slate-200/80">
               {/* ============================================================ */}
-              {/* TRIAL MODE SAFEGUARD BAR                                     */}
-              {/* ============================================================ */}
-              <div
-                className={`px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
-                  trialMode
-                    ? 'bg-amber-50/95 text-amber-950'
-                    : 'bg-emerald-50/90 text-emerald-950'
-                }`}
-              >
-                <div className="flex items-start sm:items-center gap-2 min-w-0">
-                  {trialMode ? (
-                    <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
-                  ) : (
-                    <Unlock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
-                  )}
-                  <div className="min-w-0 leading-snug">
-                    {trialMode ? (
-                      <>
-                        <span className="font-black">Uji Coba Aman (Trial):</span>{' '}
-                        <span className="text-amber-900">
-                          Pengiriman dikunci dari{' '}
-                          <strong className="underline decoration-amber-400">
-                            {VISIT_EMAIL_FROM_ADDRESS}
-                          </strong>{' '}
-                          ke{' '}
-                          <strong className="underline decoration-amber-400">
-                            {VISIT_EMAIL_TRIAL_RECIPIENT}
-                          </strong>
-                          .
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="font-black">Mode Produksi Aktif:</span>{' '}
-                        <span className="text-emerald-900">
-                          Email akan dikirim langsung ke alamat Store / AM / RM pada kolom To & CC.
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div className="shrink-0 flex items-center gap-1.5">
-                  {trialMode ? (
-                    !showProdConfirm ? (
-                      <button
-                        type="button"
-                        onClick={() => setShowProdConfirm(true)}
-                        className="px-2.5 py-1 rounded-lg bg-amber-200/70 hover:bg-amber-200 text-amber-950 font-bold text-[11px] transition cursor-pointer whitespace-nowrap"
-                      >
-                        Ubah ke Produksi
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleConfirmProductionMode}
-                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] transition cursor-pointer"
-                        >
-                          Ya, Mode Produksi
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowProdConfirm(false)}
-                          className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold text-[11px] cursor-pointer"
-                        >
-                          Batal
-                        </button>
-                      </div>
-                    )
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleEnableTrialMode}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-200/80 hover:bg-emerald-200 text-emerald-950 font-bold text-[11px] transition cursor-pointer whitespace-nowrap"
-                    >
-                      Kembali ke Trial
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* ============================================================ */}
-              {/* COLLAPSIBLE GAS BACKEND SETUP PANEL (1-Minute Setup)         */}
+              {/* COLLAPSIBLE GAS BACKEND SETUP PANEL (Shown only if needed)   */}
               {/* ============================================================ */}
               {showSetupPanel && (
                 <div className="px-4 sm:px-5 py-4 bg-slate-900 text-slate-100 space-y-3">
@@ -931,7 +733,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                       <h3 className="text-xs font-black tracking-wide uppercase text-white">
-                        Koneksi Pengirim Gmail (Google Apps Script — {VISIT_EMAIL_FROM_ADDRESS})
+                        Koneksi Pengirim Gmail ({VISIT_EMAIL_FROM_ADDRESS})
                       </h3>
                     </div>
                     <button
@@ -944,20 +746,9 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                   </div>
 
                   <p className="text-[11px] text-slate-300 leading-relaxed">
-                    Agar email benar-benar terkirim dari akun{' '}
-                    <strong className="text-emerald-300">{VISIT_EMAIL_FROM_ADDRESS}</strong> lengkap
-                    dengan lampiran PDF & Excel (.xlsx) serta masuk ke folder <strong>Sent</strong>,
-                    deploy 1x script <code className="text-amber-300">VisitEmailSender.gs</code> di{' '}
-                    <a
-                      href="https://script.google.com"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-teal-300 underline"
-                    >
-                      script.google.com
-                    </a>{' '}
-                    (Execute as: <strong>Me</strong>, Who has access: <strong>Anyone</strong>), lalu
-                    tempel Web App URL-nya di bawah:
+                    Tempel Web App URL <code className="text-amber-300">VisitEmailSender.gs</code>{' '}
+                    yang di-deploy menggunakan akun{' '}
+                    <strong className="text-emerald-300">{VISIT_EMAIL_FROM_ADDRESS}</strong>:
                   </p>
 
                   <div className="flex flex-col sm:flex-row gap-2">
@@ -1053,7 +844,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                   </div>
                 </div>
 
-                {/* TO ROW */}
+                {/* TO ROW (Auto Email Toko) */}
                 <div className="px-4 sm:px-5 py-2.5 flex items-start gap-3">
                   <label
                     htmlFor="visit-email-to-input"
@@ -1066,23 +857,17 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                       {toList.map((email) => (
                         <span
                           key={email}
-                          className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full text-xs font-bold border max-w-full ${
-                            trialMode
-                              ? 'bg-amber-50 text-amber-950 border-amber-300'
-                              : 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                          }`}
+                          className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-emerald-50 text-emerald-900 border border-emerald-200 text-xs font-bold max-w-full"
                         >
                           <span className="truncate">{email}</span>
-                          {!trialMode && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveChip('to', email)}
-                              className="w-4 h-4 rounded-full hover:bg-black/10 flex items-center justify-center cursor-pointer shrink-0"
-                              title="Hapus penerima"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveChip('to', email)}
+                            className="w-4 h-4 rounded-full hover:bg-black/10 flex items-center justify-center cursor-pointer shrink-0"
+                            title="Hapus penerima"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
                         </span>
                       ))}
                       <input
@@ -1101,18 +886,12 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                         onBlur={() => {
                           if (toInput.trim()) commitEmailInput('to');
                         }}
-                        disabled={trialMode}
-                        placeholder={
-                          trialMode
-                            ? 'Terkunci ke regional.bestie@familymartindonesia.com (Mode Trial)'
-                            : 'Ketik alamat email lalu Enter...'
-                        }
-                        className="flex-1 min-w-[160px] text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent py-1 disabled:cursor-not-allowed disabled:opacity-70"
+                        placeholder="Ketik alamat email toko lalu Enter..."
+                        className="flex-1 min-w-[160px] text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent py-1"
                       />
                     </div>
 
-                    {/* Quick suggestion chip for Store email in Production mode */}
-                    {!trialMode && recipientHints.storeEmail && (
+                    {showStoreQuickAdd && (
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           type="button"
@@ -1127,7 +906,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                   </div>
                 </div>
 
-                {/* CC ROW */}
+                {/* CC ROW (Auto 4 Email Manajemen + AM + RM) */}
                 <div className="px-4 sm:px-5 py-2.5 flex items-start gap-3">
                   <label
                     htmlFor="visit-email-cc-input"
@@ -1169,85 +948,39 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                         onBlur={() => {
                           if (ccInput.trim()) commitEmailInput('cc');
                         }}
-                        placeholder={
-                          trialMode
-                            ? 'Opsional: klik chip trial di bawah untuk uji CC...'
-                            : 'Tambah CC (AM / RM / PIC) lalu Enter...'
-                        }
-                        className="flex-1 min-w-[160px] text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent py-1"
+                        placeholder="Tambah CC lalu Enter..."
+                        className="flex-1 min-w-[140px] text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none bg-transparent py-1"
                       />
                     </div>
 
-                    {/* Quick CC chips */}
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {trialMode ? (
-                        <>
-                          {!ccList.some(
-                            (e) => e.toLowerCase() === VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase()
-                          ) && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleQuickAddRecipient('cc', VISIT_EMAIL_TRIAL_RECIPIENT)
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10.5px] font-bold text-amber-900 transition cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>Uji CC: {VISIT_EMAIL_TRIAL_RECIPIENT}</span>
-                            </button>
-                          )}
-                          {(recipientHints.storeEmail ||
-                            recipientHints.areaManagerEmail ||
-                            recipientHints.regionalManagerEmail) && (
-                            <span
-                              className="inline-flex items-center gap-1 text-[10px] text-slate-400"
-                              title={`Referensi Produksi — Store: ${recipientHints.storeEmail || '-'} | AM: ${
-                                recipientHints.areaManagerEmail || '-'
-                              } | RM: ${recipientHints.regionalManagerEmail || '-'}`}
-                            >
-                              <Info className="w-3 h-3 shrink-0" />
-                              <span className="truncate max-w-[280px] sm:max-w-[440px]">
-                                Ref. Produksi (nonaktif):{' '}
-                                {[
-                                  recipientHints.storeEmail,
-                                  recipientHints.areaManagerEmail,
-                                  recipientHints.regionalManagerEmail,
-                                ]
-                                  .filter(Boolean)
-                                  .join(', ')}
-                              </span>
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          {recipientHints.areaManagerEmail && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleQuickAddRecipient('cc', recipientHints.areaManagerEmail)
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 hover:bg-sky-50 hover:text-sky-800 border border-slate-200 text-[10.5px] font-semibold text-slate-600 transition cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>AM: {recipientHints.areaManagerEmail}</span>
-                            </button>
-                          )}
-                          {recipientHints.regionalManagerEmail && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleQuickAddRecipient('cc', recipientHints.regionalManagerEmail)
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 hover:bg-sky-50 hover:text-sky-800 border border-slate-200 text-[10.5px] font-semibold text-slate-600 transition cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>RM: {recipientHints.regionalManagerEmail}</span>
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </div>
+                    {(showAmQuickAdd || showRmQuickAdd) && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {showAmQuickAdd && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleQuickAddRecipient('cc', recipientHints.areaManagerEmail)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 hover:bg-sky-50 hover:text-sky-800 border border-slate-200 text-[10.5px] font-semibold text-slate-600 transition cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>AM: {recipientHints.areaManagerEmail}</span>
+                          </button>
+                        )}
+                        {showRmQuickAdd && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleQuickAddRecipient('cc', recipientHints.regionalManagerEmail)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 hover:bg-sky-50 hover:text-sky-800 border border-slate-200 text-[10.5px] font-semibold text-slate-600 transition cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>RM: {recipientHints.regionalManagerEmail}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1278,159 +1011,45 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
               )}
 
               {/* ============================================================ */}
-              {/* TEMPLATE & AUTO-MESSAGE TOOLBAR + BODY EDITOR / PREVIEW      */}
+              {/* CLEAN BODY EDITOR                                            */}
               {/* ============================================================ */}
-              <div className="bg-white px-4 sm:px-5 py-3.5 space-y-3">
-                {/* Toolbar Row */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  {/* Template Preset Pills */}
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[11px] font-extrabold text-slate-500 flex items-center gap-1 mr-0.5">
-                      <Sparkles className="w-3.5 h-3.5 text-teal-600" />
-                      <span>Template:</span>
-                    </span>
-                    {TEMPLATE_PRESETS.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleApplyTemplate(item.id)}
-                        title={item.desc}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer border ${
-                          preset === item.id
-                            ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
-                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Regenerate + Edit/Preview Toggle */}
-                  <div className="flex items-center gap-1.5 justify-between sm:justify-end">
-                    <button
-                      type="button"
-                      onClick={() => handleApplyTemplate(preset)}
-                      className="h-7 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] flex items-center gap-1 transition cursor-pointer"
-                      title="Susun ulang isi pesan otomatis dari daftar temuan visit"
-                    >
-                      <RefreshCw className="w-3 h-3 text-teal-600" />
-                      <span>Auto-Isi Ulang</span>
-                    </button>
-
-                    <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200">
-                      <button
-                        type="button"
-                        onClick={() => setEditorTab('edit')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 transition cursor-pointer ${
-                          editorTab === 'edit'
-                            ? 'bg-white text-slate-900 shadow-2xs'
-                            : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        <Edit3 className="w-3 h-3" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditorTab('preview')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 transition cursor-pointer ${
-                          editorTab === 'preview'
-                            ? 'bg-white text-teal-700 shadow-2xs'
-                            : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        <Eye className="w-3 h-3" />
-                        <span>Preview</span>
-                      </button>
-                    </div>
-                  </div>
+              <div className="bg-white px-4 sm:px-5 py-3.5">
+                <textarea
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  rows={9}
+                  placeholder="Isi pesan email laporan kunjungan..."
+                  className="w-full min-h-[200px] sm:min-h-[225px] p-3.5 rounded-2xl border border-slate-200 bg-slate-50/40 focus:bg-white text-xs sm:text-[13px] leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 resize-y font-sans"
+                />
+                <div className="mt-1.5 flex items-center justify-end text-[10.5px] text-slate-400">
+                  <button
+                    type="button"
+                    onClick={handleCopyEmailBody}
+                    className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 font-bold cursor-pointer"
+                  >
+                    {copiedBody ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        <span className="text-emerald-700">Tersalin</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        <span>Salin Teks</span>
+                      </>
+                    )}
+                  </button>
                 </div>
-
-                {/* Auto-Findings Summary Bar */}
-                <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-xl bg-teal-50/70 border border-teal-200/70 text-[11px]">
-                  <div className="flex items-center gap-2 flex-wrap text-teal-900 font-semibold">
-                    <span className="font-black text-teal-800">Auto-Message Temuan:</span>
-                    <span className="px-2 py-0.5 rounded-full bg-white border border-teal-200 text-emerald-800 font-bold">
-                      {findings.qsc.length} QSC
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-white border border-sky-200 text-sky-800 font-bold">
-                      {findings.opi.length} OPI
-                    </span>
-                    <span className="text-teal-700/80">
-                      • {findings.evidencePhotosCount} Foto Bukti
-                      {findings.nearestDeadlineFormatted
-                        ? ` • Target terdekat: ${findings.nearestDeadlineFormatted}`
-                        : ''}
-                    </span>
-                  </div>
-
-                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-teal-900 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={includeSummaryTable}
-                      onChange={(e) => setIncludeSummaryTable(e.target.checked)}
-                      className="rounded border-teal-400 text-teal-600 focus:ring-teal-500"
-                    />
-                    <span>Tabel Temuan HTML</span>
-                  </label>
-                </div>
-
-                {/* Body Textarea or HTML Preview Iframe */}
-                {editorTab === 'edit' ? (
-                  <div className="relative">
-                    <textarea
-                      value={body}
-                      onChange={(e) => setBody(e.target.value)}
-                      rows={8}
-                      placeholder="Isi pesan email laporan kunjungan..."
-                      className="w-full min-h-[185px] sm:min-h-[210px] p-3.5 rounded-2xl border border-slate-200 bg-slate-50/40 focus:bg-white text-xs sm:text-[13px] leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 resize-y font-sans"
-                    />
-                    <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-slate-400">
-                      <span>
-                        Pesan ringkas otomatis sesuai temuan — bebas diedit sebelum kirim.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleCopyEmailBody}
-                        className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 font-bold cursor-pointer"
-                      >
-                        {copiedBody ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-600" />
-                            <span className="text-emerald-700">Tersalin</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Salin Teks</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
-                    <iframe
-                      title="Preview Tampilan Email Laporan Visit"
-                      srcDoc={htmlPreview}
-                      sandbox=""
-                      className="w-full h-[380px] sm:h-[430px] bg-white"
-                    />
-                  </div>
-                )}
               </div>
 
               {/* ============================================================ */}
-              {/* AUTO-ATTACHMENTS SECTION (PDF LAPORAN + CA ASSIGNMENT .XLSX) */}
+              {/* ATTACHMENTS SECTION (PDF LAPORAN + CA ASSIGNMENT .XLSX)      */}
               {/* ============================================================ */}
               <div className="bg-slate-50/90 px-4 sm:px-5 py-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2">
                     <Paperclip className="w-4 h-4 text-slate-600" />
-                    <span className="text-xs font-black text-slate-800">
-                      Lampiran
-                    </span>
+                    <span className="text-xs font-black text-slate-800">Lampiran</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${
                         isOverAttachmentLimit
@@ -1567,7 +1186,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                   </div>
                 </div>
 
-                {/* Optional Attachment 3: Lembar QSC PDF (only shown if QSC sheet exists) */}
+                {/* Optional Attachment 3: Lembar QSC PDF */}
                 {hasQscSheetPhoto && (
                   <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/80 border border-slate-200/80 text-[11px]">
                     <label className="flex items-center gap-2 cursor-pointer select-none min-w-0">
@@ -1619,7 +1238,6 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                   <Clock className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">
                     Terakhir dikirim {formattedLastSentTime} WIB ke {lastSentLog.to[0]}
-                    {lastSentLog.trialMode ? ' (Trial)' : ''}
                   </span>
                 </span>
               ) : (
@@ -1643,11 +1261,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                 type="button"
                 disabled={isSending || isPreparingAnyAttachment || isOverAttachmentLimit}
                 onClick={handleSendEmail}
-                className={`h-10 px-5 rounded-xl font-black text-xs text-white flex items-center justify-center gap-2 shadow-md transition active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                  trialMode
-                    ? 'bg-gradient-to-r from-amber-600 via-orange-600 to-amber-600 hover:brightness-105'
-                    : 'bg-gradient-to-r from-emerald-600 via-teal-600 to-[#009944] hover:brightness-105'
-                }`}
+                className="h-10 px-5 rounded-xl font-black text-xs text-white flex items-center justify-center gap-2 shadow-md transition active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed bg-gradient-to-r from-emerald-600 via-teal-600 to-[#009944] hover:brightness-105"
               >
                 {isSending ? (
                   <>
@@ -1662,7 +1276,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                 ) : (
                   <>
                     <Send className="w-4 h-4" />
-                    <span>{trialMode ? 'Kirim Email (Trial)' : 'Kirim Email Laporan'}</span>
+                    <span>Kirim Email Laporan</span>
                   </>
                 )}
               </button>
