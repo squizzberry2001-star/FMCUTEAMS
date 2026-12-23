@@ -104,6 +104,23 @@ function nsoLocalApiPlugin(): Plugin {
           res.end(JSON.stringify({ ok: false, message: err?.message || 'Sync error' }));
         }
       });
+
+      server.middlewares.use('/api/email/config', (_req, res) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Content-Type', 'application/json');
+        const gasUrl = String(
+          process.env.VISIT_EMAIL_GAS_URL || process.env.VITE_VISIT_EMAIL_GAS_URL || ''
+        ).trim();
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            ok: Boolean(gasUrl),
+            gasUrl,
+            fromAddress: 'regional.bestie@familymartindonesia.com',
+            trialModeDefault: true,
+          })
+        );
+      });
     },
   };
 }

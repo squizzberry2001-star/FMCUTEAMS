@@ -95,7 +95,8 @@ export function notifyMonitoringSheetAttendance(agenda: ScheduleAgenda): void {
  */
 export function notifyMonitoringSheetVisitSubmit(
   report: VisitReportData,
-  syncRes?: { pdfUrl?: string; qscPdfUrl?: string; caSpreadsheetUrl?: string }
+  syncRes?: { pdfUrl?: string; qscPdfUrl?: string; caSpreadsheetUrl?: string },
+  emailSent = false
 ): void {
   if (!report) return;
   const payload = {
@@ -113,7 +114,7 @@ export function notifyMonitoringSheetVisitSubmit(
     pdfUrl: syncRes?.pdfUrl || report.pdfUrl || '',
     qscPdfUrl: syncRes?.qscPdfUrl || report.qscPdfUrl || '',
     caSpreadsheetUrl: syncRes?.caSpreadsheetUrl || report.spreadsheetUrl || '',
-    emailSent: false,
+    emailSent: Boolean(emailSent),
     sentAtIso: new Date().toISOString(),
   };
   void postMonitoringWebhook(payload);

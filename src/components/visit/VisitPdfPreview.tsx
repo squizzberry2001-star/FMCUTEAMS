@@ -17,7 +17,10 @@ import {
   Check,
   Eye,
   Maximize2,
-  Loader2
+  Loader2,
+  Mail,
+  Send,
+  Paperclip
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { VisitReportData } from '../../types/visitReport';
@@ -37,6 +40,12 @@ import {
   downloadCAAssignmentExcel,
   getCaAssignmentFileName
 } from '../../services/caAssignmentExcelService';
+import {
+  VISIT_EMAIL_TRIAL_RECIPIENT,
+  VisitEmailSendResult,
+  getLastSentEmailForReport
+} from '../../services/visitEmailService';
+import { VisitEmailComposerModal } from './VisitEmailComposerModal';
 import {
   syncMobileStatusBarTheme,
   APP_THEME_COLOR_LIGHT,
@@ -215,6 +224,12 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   const [totalPagesCount, setTotalPagesCount] = useState<number>(0);
   const [pdfScale, setPdfScale] = useState<number>(1.25);
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [cachedPdfBlob, setCachedPdfBlob] = useState<Blob | null>(null);
+  const [showEmailModal, setShowEmailModal] = useState<boolean>(false);
+  const [emailSentInfo, setEmailSentInfo] = useState<{ to: string[]; trialMode: boolean; sentAtIso: string } | null>(() => {
+    const prev = getLastSentEmailForReport(data);
+    return prev ? { to: prev.to, trialMode: prev.trialMode, sentAtIso: prev.sentAtIso } : null;
+  });
   const [useIframeFallback, setUseIframeFallback] = useState<boolean>(false);
   const [refreshKey, setRefreshKey] = useState<number>(0);
   const renderGenerationRef = useRef<number>(0);
@@ -474,6 +489,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
         // 2. Output ArrayBuffer once (instant blob creation, avoiding double serialization)
         const arrayBuffer = doc.output('arraybuffer');
         const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
+        setCachedPdfBlob(blob);
         const bUrl = URL.createObjectURL(blob);
         setPdfBlobUrl(bUrl);
 
@@ -796,21 +812,37 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
               </button>
             </div>
 
-            {/* Right Core Actions: Arahkan user untuk Simpan Laporan Dahulu, setelah tutup modal baru berikan Unduh PDF & CA Assignment */}
-            <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
+            {/* Right Core Actions: Simpan Google Drive, Unduh PDF/CA & Kirim Email Laporan */}
+            <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end flex-wrap sm:flex-nowrap">
               {!hasClosedSaveModalAfterSync ? (
-                /* Primary Large & Proportional Save Button */
-                <button
-                  type="button"
-                  onClick={handleOpenGdriveSync}
-                  className="w-full sm:w-auto h-10 sm:h-11 px-5 sm:px-8 rounded-xl sm:rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-[#009944] hover:brightness-105 text-white font-black text-xs sm:text-sm tracking-wide transition-all flex items-center justify-center gap-2.5 cursor-pointer shadow-md hover:shadow-lg active:scale-98 shrink-0 ring-2 ring-emerald-400/40"
-                  title="Simpan Laporan & Sinkronisasikan ke Google Drive Toko"
-                >
-                  <CloudUpload className="w-4 h-4 sm:w-5 sm:h-5 text-white animate-pulse" />
-                  <span className="whitespace-nowrap">SIMPAN KE GOOGLE DRIVE</span>
-                </button>
+                <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                  {/* Kirim Email Laporan Button (Always accessible for Trial & Final Step) */}
+                  <button
+                    type="button"
+                    onClick={() => setShowEmailModal(true)}
+                    className="h-10 sm:h-11 px-3.5 sm:px-4 rounded-xl sm:rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs sm:text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0"
+                    title="Kirim Email Laporan Visit (Auto-Attach PDF + CA Assignment)"
+                  >
+                    <Mail className="w-4 h-4 text-indigo-100 shrink-0" />
+                    <span className="whitespace-nowrap">Kirim Email</span>
+                    <span className="hidden md:inline px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-100 text-[9.5px] font-black border border-amber-300/40">
+                      TRIAL
+                    </span>
+                  </button>
+
+                  {/* Primary Large & Proportional Save Button */}
+                  <button
+                    type="button"
+                    onClick={handleOpenGdriveSync}
+                    className="flex-1 sm:flex-initial h-10 sm:h-11 px-4 sm:px-7 rounded-xl sm:rounded-2xl bg-gradient-to-r from-emerald-600 via-teal-600 to-[#009944] hover:brightness-105 text-white font-black text-xs sm:text-sm tracking-wide transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md hover:shadow-lg active:scale-98 shrink-0 ring-2 ring-emerald-400/40"
+                    title="Simpan Laporan & Sinkronisasikan ke Google Drive Toko"
+                  >
+                    <CloudUpload className="w-4 h-4 sm:w-5 sm:h-5 text-white animate-pulse shrink-0" />
+                    <span className="whitespace-nowrap">SIMPAN KE DRIVE</span>
+                  </button>
+                </div>
               ) : (
-                /* Download Buttons appear automatically once user completes save & closes modal */
+                /* Download & Email Buttons appear automatically once user completes save & closes modal */
                 <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap justify-end animate-in fade-in duration-300">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-black shrink-0">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -822,7 +854,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                     type="button"
                     onClick={handleDownloadPdf}
                     disabled={isGeneratingPdf}
-                    className="h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl bg-slate-900 hover:bg-black text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50 shrink-0"
+                    className="h-9 sm:h-10 px-3 sm:px-3.5 rounded-xl bg-slate-900 hover:bg-black text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50 shrink-0"
                     title="Unduh Berkas PDF Lengkap (16:9 Landscape)"
                   >
                     {isGeneratingPdf ? (
@@ -830,7 +862,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                     ) : (
                       <Download className="w-3.5 h-3.5 text-emerald-400" />
                     )}
-                    <span>{isGeneratingPdf ? 'Membuat...' : 'Unduh PDF'}</span>
+                    <span>{isGeneratingPdf ? 'Membuat...' : 'PDF'}</span>
                   </button>
 
                   {/* Unduh CA Assignment Excel (.xlsx) Button */}
@@ -838,7 +870,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                     type="button"
                     onClick={handleDownloadCaExcel}
                     disabled={isGeneratingExcel}
-                    className="h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50 shrink-0"
+                    className="h-9 sm:h-10 px-3 sm:px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50 shrink-0"
                     title="Unduh Berkas CA Assignment Excel (.xlsx) dengan Temuan & Target Selesai Otomatis"
                   >
                     {isGeneratingExcel ? (
@@ -847,7 +879,28 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                       <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-200" />
                     )}
                     <span className="whitespace-nowrap">
-                      {isGeneratingExcel ? 'Membuat...' : 'CA Assignment (.xlsx)'}
+                      {isGeneratingExcel ? 'Membuat...' : 'CA (.xlsx)'}
+                    </span>
+                  </button>
+
+                  {/* Kirim Email Laporan Button */}
+                  <button
+                    type="button"
+                    onClick={() => setShowEmailModal(true)}
+                    className={`h-9 sm:h-10 px-3.5 sm:px-4 rounded-xl text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0 ${
+                      emailSentInfo
+                        ? 'bg-teal-600 hover:bg-teal-700'
+                        : 'bg-indigo-600 hover:bg-indigo-700'
+                    }`}
+                    title="Buka Composer Email Laporan Visit (Auto-Attach PDF + CA Assignment)"
+                  >
+                    {emailSentInfo ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5 text-indigo-100" />
+                    )}
+                    <span className="whitespace-nowrap">
+                      {emailSentInfo ? 'Email Terkirim' : 'Kirim Email'}
                     </span>
                   </button>
 
@@ -1004,6 +1057,69 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
               title="Pratinjau PDF Asli"
               className="w-full h-[82vh] rounded-2xl border border-slate-100"
             />
+          </div>
+        )}
+
+        {/* ================================================================== */}
+        {/* FINAL STEP SECTION: EMAIL LAPORAN VISIT (BAGIAN AKHIR LAPORAN)     */}
+        {/* ================================================================== */}
+        {!isLoadingPdf && (
+          <div className="max-w-5xl mx-auto w-full pt-2 pb-16 print:hidden">
+            <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-teal-950 rounded-3xl border border-white/15 p-5 sm:p-6 shadow-2xl text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="space-y-2 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-black tracking-wide">
+                    LANGKAH AKHIR • MODE TRIAL
+                  </span>
+                  {emailSentInfo && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Terkirim ke {emailSentInfo.to[0]}</span>
+                    </span>
+                  )}
+                </div>
+
+                <h3 className="text-base sm:text-lg font-black tracking-tight flex items-center gap-2">
+                  <Mail className="w-5 h-5 text-emerald-400 shrink-0" />
+                  <span>Kirim Email Laporan Visit Store {data.storeName || ''}</span>
+                </h3>
+
+                <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
+                  Tulis & kirim email laporan dengan template pesan otomatis sesuai daftar temuan{' '}
+                  <strong className="text-white">({data.observations?.length || 0} temuan)</strong>,
+                  field <strong className="text-white">To & CC</strong>, serta lampiran otomatis{' '}
+                  <strong className="text-emerald-300">PDF Laporan</strong> +{' '}
+                  <strong className="text-emerald-300">CA Store Assignment (.xlsx)</strong>.
+                  <span className="block text-[11px] text-amber-200/90 mt-1">
+                    Uji coba aman: {VISIT_EMAIL_TRIAL_RECIPIENT} → {VISIT_EMAIL_TRIAL_RECIPIENT}
+                  </span>
+                </p>
+
+                <div className="flex items-center gap-2 flex-wrap pt-0.5 text-[11px] text-slate-300">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/10 border border-white/10">
+                    <Paperclip className="w-3 h-3 text-rose-300" />
+                    <span className="truncate max-w-[200px] sm:max-w-[260px]">{pdfFileName}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/10 border border-white/10">
+                    <FileSpreadsheet className="w-3 h-3 text-emerald-300" />
+                    <span className="truncate max-w-[200px] sm:max-w-[260px]">
+                      {getCaAssignmentFileName(data)}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowEmailModal(true)}
+                  className="w-full md:w-auto h-11 px-5 sm:px-6 rounded-2xl bg-gradient-to-r from-indigo-500 via-blue-600 to-teal-500 hover:brightness-110 text-white font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{emailSentInfo ? 'Buka & Kirim Ulang Email' : 'Kirim Email Laporan'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1321,6 +1437,22 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                   </button>
                 </div>
 
+                {/* Primary CTA: Lanjut Kirim Email Laporan Visit (Auto-Attach PDF + CA Excel) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseSyncModal();
+                    setShowEmailModal(true);
+                  }}
+                  className="w-full h-11 rounded-xl bg-gradient-to-r from-indigo-600 via-blue-600 to-teal-600 hover:brightness-105 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md transition active:scale-95 cursor-pointer"
+                >
+                  <Mail className="w-4 h-4 text-white" />
+                  <span>Kirim Email Laporan (Auto-Attach PDF & CA Store)</span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-400/25 text-amber-100 text-[9.5px] font-black border border-amber-300/40">
+                    TRIAL
+                  </span>
+                </button>
+
                 <div className="flex items-center justify-between pt-1 border-t border-slate-100">
                   <div className="flex items-center gap-3">
                     {syncResult?.caSpreadsheetUrl && (
@@ -1394,6 +1526,29 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
           </div>
         </div>
       )}
+
+      {/* ================================================================== */}
+      {/* VISIT REPORT EMAIL COMPOSER MODAL (TRIAL & PRODUCTION)             */}
+      {/* ================================================================== */}
+      <VisitEmailComposerModal
+        isOpen={showEmailModal}
+        onClose={() => setShowEmailModal(false)}
+        data={data}
+        syncResult={syncResult}
+        cachedPdfBlob={cachedPdfBlob}
+        onEmailSent={(res: VisitEmailSendResult) => {
+          setEmailSentInfo({
+            to: res.to,
+            trialMode: res.trialMode,
+            sentAtIso: res.sentAtIso,
+          });
+          showToast(
+            `Email laporan berhasil dikirim ke ${res.to.join(', ')} (${res.attachmentCount} lampiran)!`,
+            'success'
+          );
+          triggerCelebrationConfetti();
+        }}
+      />
     </div>
   );
 };
