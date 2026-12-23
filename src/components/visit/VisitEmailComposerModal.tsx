@@ -66,9 +66,9 @@ interface VisitEmailComposerModalProps {
 }
 
 const TEMPLATE_PRESETS: { id: EmailTemplatePreset; label: string; desc: string }[] = [
-  { id: 'formal', label: 'Formal Lengkap', desc: 'Format resmi + detail semua temuan QSC & OPI' },
-  { id: 'ringkas', label: 'Ringkas Eksekutif', desc: 'Ringkasan padat poin temuan & deadline' },
-  { id: 'followup', label: 'Follow-Up CA', desc: 'Fokus tindak lanjut & batas waktu perbaikan' },
+  { id: 'ringkas', label: 'Ringkas', desc: 'Singkat, padat, langsung ke poin temuan & target' },
+  { id: 'formal', label: 'Formal Singkat', desc: 'Bahasa formal ringkas + poin perbaikan' },
+  { id: 'followup', label: 'Follow-Up CA', desc: 'Pengingat singkat tindak lanjut & batas waktu CA' },
 ];
 
 export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = ({
@@ -90,10 +90,10 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   const [ccInput, setCcInput] = useState<string>('');
   const [fieldWarning, setFieldWarning] = useState<string>('');
 
-  const [preset, setPreset] = useState<EmailTemplatePreset>('formal');
+  const [preset, setPreset] = useState<EmailTemplatePreset>('ringkas');
   const [subject, setSubject] = useState<string>('');
   const [body, setBody] = useState<string>('');
-  const [includeSummaryTable, setIncludeSummaryTable] = useState<boolean>(true);
+  const [includeSummaryTable, setIncludeSummaryTable] = useState<boolean>(false);
   const [editorTab, setEditorTab] = useState<'edit' | 'preview'>('edit');
 
   // Auto-Attachments State
@@ -1379,13 +1379,13 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     <textarea
                       value={body}
                       onChange={(e) => setBody(e.target.value)}
-                      rows={11}
+                      rows={8}
                       placeholder="Isi pesan email laporan kunjungan..."
-                      className="w-full min-h-[230px] sm:min-h-[260px] p-3.5 rounded-2xl border border-slate-200 bg-slate-50/40 focus:bg-white text-xs sm:text-[13px] leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 resize-y font-sans"
+                      className="w-full min-h-[185px] sm:min-h-[210px] p-3.5 rounded-2xl border border-slate-200 bg-slate-50/40 focus:bg-white text-xs sm:text-[13px] leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/40 focus:border-teal-500 resize-y font-sans"
                     />
                     <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-slate-400">
                       <span>
-                        Pesan otomatis terisi sesuai temuan form visit — bebas diedit sebelum kirim.
+                        Pesan ringkas otomatis sesuai temuan — bebas diedit sebelum kirim.
                       </span>
                       <button
                         type="button"
@@ -1407,12 +1407,12 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     </div>
                   </div>
                 ) : (
-                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-100">
+                  <div className="rounded-2xl border border-slate-200 overflow-hidden bg-slate-50">
                     <iframe
                       title="Preview Tampilan Email Laporan Visit"
                       srcDoc={htmlPreview}
                       sandbox=""
-                      className="w-full h-[320px] sm:h-[360px] bg-white"
+                      className="w-full h-[300px] sm:h-[340px] bg-slate-50"
                     />
                   </div>
                 )}

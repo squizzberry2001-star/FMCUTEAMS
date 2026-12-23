@@ -381,6 +381,15 @@ function getGreetingByWibHour(): string {
   }
 }
 
+function summarizeCompactText(value: string, maxLen = 96): string {
+  const clean = String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen).replace(/\s+\S*$/, '').trim();
+  return `${sliced || clean.slice(0, maxLen).trim()}…`;
+}
+
 export function buildVisitEmailDraft(
   report: VisitReportData,
   options: {
@@ -390,25 +399,17 @@ export function buildVisitEmailDraft(
     attachedFileNames?: string[];
   } = {}
 ): { subject: string; body: string } {
-  const preset: EmailTemplatePreset = options.preset || 'formal';
+  const preset: EmailTemplatePreset = options.preset || 'ringkas';
   const trialMode = options.trialMode !== false;
   const findings = extractVisitFindingsSummary(report);
   const hints = resolveVisitRecipientHints(report);
 
   const storeName = String(report.storeName || 'Store FamilyMart').trim();
   const storeCode = String(report.storeCode || '-').trim();
-  const storeType = String(report.storeType || 'CVS').trim();
-  const visitDateFull = formatIndonesianDate(report.visitDate, true);
   const visitDateShort = formatIndonesianDate(report.visitDate, false);
   const dateCompact = formatDateDdMmYyyy(report.visitDate);
   const visitorName = String(report.visitorName || 'Regional Bestie FMCU').trim();
-  const storeHead = hints.storeHead || '-';
-  const areaManager = hints.areaManager || '-';
-  const regionalManager = hints.regionalManager || '-';
-  const actualTime =
-    report.actualIn || report.actualOut
-      ? `${report.actualIn || '-'} s/d ${report.actualOut || '-'} WIB`
-      : '-';
+  const storeHead = hints.storeHead && hints.storeHead !== '-' ? hints.storeHead : '';
 
   const directCaUrl =
     options.syncResult?.caSpreadsheetUrl ||
@@ -418,21 +419,16 @@ export function buildVisitEmailDraft(
     directCaUrl.includes('docs.google.com/spreadsheets') ||
     directCaUrl.includes('drive.google.com/file');
 
-  const pdfFileName = getPdfFileName(report);
-  const caFileName = getCaAssignmentFileName(report);
-  const attachedFiles =
-    options.attachedFileNames && options.attachedFileNames.length > 0
-      ? options.attachedFileNames
-      : [pdfFileName, caFileName];
-
   const trialPrefix = trialMode ? '[TRIAL] ' : '';
   const greeting = getGreetingByWibHour();
+  const findingCountSummary =
+    findings.all.length > 0
+      ? `${findings.all.length} temuan (${findings.qsc.length} QSC, ${findings.opi.length} OPI)`
+      : 'Zero Finding';
 
   let subject = '';
-  if (preset === 'ringkas') {
-    subject = `${trialPrefix}Ringkasan Hasil Visit Store ${storeName} (${storeCode}) - ${visitDateShort}`;
-  } else if (preset === 'followup') {
-    subject = `${trialPrefix}Follow-Up CA & Perbaikan Store ${storeName} (${storeCode}) - Target ${
+  if (preset === 'followup') {
+    subject = `${trialPrefix}Follow-Up CA Store ${storeName} (${storeCode}) - Target ${
       findings.nearestDeadlineFormatted || dateCompact
     }`;
   } else {
@@ -443,183 +439,125 @@ export function buildVisitEmailDraft(
 
   if (preset === 'ringkas') {
     lines.push(`${greeting},`);
-    lines.push(`Yth. Tim Store ${storeName} (${storeCode}), Area Manager (${areaManager}), dan Regional Manager (${regionalManager}),`);
-    lines.push('');
-    lines.push(
-      `Berikut kami sampaikan ringkasan hasil kunjungan Regional Bestie di Store ${storeName} (${storeCode}) pada ${visitDateFull} oleh ${visitorName}:`
-    );
-    lines.push('');
-    lines.push(
-      `• Ringkasan Temuan : ${findings.all.length} temuan (${findings.qsc.length} QSC, ${findings.opi.length} OPI)`
-    );
-    lines.push(
-      `• Dokumentasi      : ${findings.evidencePhotosCount} foto bukti temuan${
-        findings.caPhotosCount > 0 ? `, ${findings.caPhotosCount} foto CA` : ''
-      }`
-    );
-    if (actualTime !== '-') {
-      lines.push(`• Waktu Kunjungan  : ${actualTime}`);
-    }
-    if (findings.nearestDeadlineFormatted) {
-      lines.push(`• Target Terdekat  : ${findings.nearestDeadlineFormatted}`);
-    }
+    lines.push(`Yth. Tim Store ${storeName} (${storeCode}),`);
     lines.push('');
 
     if (findings.all.length === 0) {
       lines.push(
-        'Hasil Kunjungan: Tidak ditemukan temuan mayor (Zero Finding). Terima kasih kepada seluruh tim toko atas konsistensi standar QSC & OPI.'
+        `Terlampir Laporan Hasil Kunjungan Regional Bestie pada ${visitDateShort}. Tidak ditemukan temuan mayor (Zero Finding) — terima kasih atas konsistensi standar QSC & OPI toko.`
       );
     } else {
-      lines.push('POIN TEMUAN & TARGET PERBAIKAN:');
+      lines.push(
+        `Terlampir Laporan Hasil Kunjungan tanggal ${visitDateShort} beserta CA Store Assignment (${findingCountSummary}).`
+      );
+      lines.push('');
+      lines.push('Ringkasan Temuan:');
       findings.all.forEach((f, idx) => {
-        lines.push(`${idx + 1}. [${f.type}] ${f.auditFinding}`);
-        if (f.actionPlan && f.actionPlan !== '-') {
-          lines.push(`   ↳ Perbaikan: ${f.actionPlan}`);
-        }
-        lines.push(`   ↳ Target Selesai: ${f.deadlineFormatted}`);
+        const shortFinding = summarizeCompactText(f.auditFinding, 92);
+        const deadlinePart =
+          f.deadlineFormatted && f.deadlineFormatted !== '-'
+            ? ` (Target: ${f.deadlineFormatted})`
+            : '';
+        lines.push(`${idx + 1}. [${f.type}] ${shortFinding}${deadlinePart}`);
       });
+      lines.push('');
+      lines.push('Mohon tindak lanjut perbaikan sesuai target tanggal pada lampiran CA.');
+    }
+
+    if (hasDirectCaLink) {
+      lines.push(`Link CA Drive: ${directCaUrl}`);
     }
 
     lines.push('');
-    lines.push('Lampiran otomatis dalam email ini:');
-    attachedFiles.forEach((name, idx) => {
-      lines.push(`${idx + 1}. ${name}`);
-    });
-    if (hasDirectCaLink) {
-      lines.push('');
-      lines.push(`Link CA Assignment Store (Google Drive): ${directCaUrl}`);
-    }
-    lines.push('');
-    lines.push('Mohon tindak lanjut perbaikan dan pengisian bukti CA sesuai tenggat waktu. Terima kasih.');
-    lines.push('');
-    lines.push('Salam hangat,');
+    lines.push('Terima kasih,');
     lines.push(visitorName);
-    lines.push('Regional Bestie — FMCU FamilyMart Indonesia');
-    lines.push(VISIT_EMAIL_FROM_ADDRESS);
+    lines.push('Regional Bestie — FamilyMart Indonesia');
   } else if (preset === 'followup') {
     lines.push(`${greeting},`);
-    lines.push(`Yth. Store Head (${storeHead}) & Tim Store ${storeName} (${storeCode}),`);
-    lines.push(`Cc: Area Manager (${areaManager}) & Regional Manager (${regionalManager})`);
-    lines.push('');
     lines.push(
-      `Menindaklanjuti kunjungan audit pada ${visitDateFull}, bersama email ini kami kirimkan Laporan Hasil Kunjungan beserta form CA Store Assignment yang memerlukan tindak lanjut perbaikan segera.`
+      storeHead
+        ? `Yth. ${storeHead} & Tim Store ${storeName} (${storeCode}),`
+        : `Yth. Tim Store ${storeName} (${storeCode}),`
     );
     lines.push('');
+    lines.push(
+      findings.all.length === 0
+        ? `Menindaklanjuti kunjungan tanggal ${visitDateShort}, tidak terdapat temuan mayor. Terlampir laporan hasil kunjungan untuk arsip toko.`
+        : `Menindaklanjuti kunjungan tanggal ${visitDateShort}, mohon segera menyelesaikan perbaikan ${findingCountSummary} (target terdekat: ${
+            findings.nearestDeadlineFormatted || '-'
+          }):`
+    );
 
-    if (findings.all.length === 0) {
-      lines.push(
-        'Status Temuan: Tidak terdapat temuan kritis/mayor pada kunjungan ini. Mohon tetap mempertahankan performa operasional dan standar QSC toko.'
-      );
-    } else {
-      lines.push(
-        `DAFTAR ACTION PLAN WAJIB DITINDAKLANJUTI (${findings.all.length} TEMUAN | TARGET TERDEKAT: ${
-          findings.nearestDeadlineFormatted || '-'
-        }):`
-      );
-      lines.push('------------------------------------------------------------');
+    if (findings.all.length > 0) {
+      lines.push('');
       findings.all.forEach((f, idx) => {
-        lines.push(`${idx + 1}. [${f.type}] TEMUAN: ${f.auditFinding}`);
-        lines.push(`   • Tindakan Perbaikan : ${f.actionPlan}`);
-        if (f.expectedResult) {
-          lines.push(`   • Hasil Diharapkan   : ${f.expectedResult}`);
-        }
-        lines.push(`   • BATAS WAKTU (CA)   : ${f.deadlineFormatted}`);
-        lines.push('');
+        const shortFinding = summarizeCompactText(f.auditFinding, 86);
+        const deadlinePart =
+          f.deadlineFormatted && f.deadlineFormatted !== '-' ? ` — Batas: ${f.deadlineFormatted}` : '';
+        lines.push(`${idx + 1}. [${f.type}] ${shortFinding}${deadlinePart}`);
       });
+      lines.push('');
+      lines.push(
+        'Mohon update progres & bukti perbaikan pada berkas CA Store Assignment terlampir.'
+      );
     }
 
-    lines.push('INSTRUKSI PENGISIAN CA STORE ASSIGNMENT:');
-    lines.push('1. Buka lampiran Excel CA Store Assignment (.xlsx) atau link Spreadsheet CA di bawah.');
-    lines.push('2. Lakukan perbaikan sesuai Action Plan sebelum target deadline masing-masing temuan.');
-    lines.push('3. Lampirkan foto bukti perbaikan dan kirimkan kembali progres CA kepada Regional Bestie & Area Manager.');
     if (hasDirectCaLink) {
-      lines.push('');
-      lines.push(`Link CA Spreadsheet Toko: ${directCaUrl}`);
+      lines.push(`Link CA Drive: ${directCaUrl}`);
     }
+
     lines.push('');
-    lines.push('Berkas Terlampir:');
-    attachedFiles.forEach((name, idx) => {
-      lines.push(`${idx + 1}. ${name}`);
-    });
-    lines.push('');
-    lines.push('Atas perhatian dan kerja sama tim store, kami ucapkan terima kasih.');
-    lines.push('');
-    lines.push('Hormat kami,');
+    lines.push('Terima kasih,');
     lines.push(visitorName);
-    lines.push('Regional Bestie — FMCU FamilyMart Indonesia');
-    lines.push(VISIT_EMAIL_FROM_ADDRESS);
+    lines.push('Regional Bestie — FamilyMart Indonesia');
   } else {
-    // DEFAULT: FORMAL LENGKAP
+    // FORMAL SINGKAT
     lines.push(`${greeting},`);
-    lines.push(`Yth. Bapak/Ibu Store Head (${storeHead}) & Seluruh Tim Store ${storeName} (${storeCode}),`);
-    lines.push('');
     lines.push(
-      `Dengan hormat, bersama email ini kami sampaikan Laporan Hasil Kunjungan Regional Bestie (FMCU) untuk Store ${storeName} (${storeCode}) yang telah dilaksanakan dengan detail sebagai berikut:`
+      storeHead
+        ? `Yth. Bapak/Ibu ${storeHead} & Tim Store ${storeName} (${storeCode}),`
+        : `Yth. Bapak/Ibu Store Head & Tim Store ${storeName} (${storeCode}),`
     );
     lines.push('');
-    lines.push('INFORMASI KUNJUNGAN');
-    lines.push(`• Store            : ${storeName} (${storeCode}) — ${storeType}`);
-    lines.push(`• Tanggal Visit    : ${visitDateFull}`);
-    if (actualTime !== '-') {
-      lines.push(`• Aktual IN / OUT  : ${actualTime}`);
-    }
-    lines.push(`• Regional Bestie  : ${visitorName}`);
-    lines.push(`• Store Head       : ${storeHead}`);
-    lines.push(`• Area Manager     : ${areaManager}`);
-    lines.push(`• Regional Manager : ${regionalManager}`);
     lines.push(
-      `• Ringkasan Audit  : ${findings.all.length} Temuan (${findings.qsc.length} QSC, ${findings.opi.length} OPI) • ${findings.evidencePhotosCount} Foto Bukti`
+      `Dengan hormat, bersama email ini kami kirimkan Laporan Hasil Kunjungan Regional Bestie pada ${visitDateShort} beserta berkas CA Store Assignment (${findingCountSummary}).`
     );
-    lines.push('');
 
     if (findings.all.length === 0) {
-      lines.push('RINGKASAN TEMUAN KUNJUNGAN');
+      lines.push('');
       lines.push(
-        'Pada kunjungan ini tidak ditemukan temuan mayor (Zero Finding). Kami mengapresiasi kinerja seluruh tim toko dalam menjaga standar Quality, Service, Cleanliness (QSC) serta Operational Excellence (OPI).'
+        'Pada kunjungan ini tidak ditemukan temuan mayor (Zero Finding). Terima kasih atas kerja sama seluruh tim toko.'
       );
-      lines.push('');
     } else {
-      const renderSection = (title: string, items: NormalizedVisitFinding[]) => {
-        if (!items.length) return;
-        lines.push(`${title} (${items.length} Temuan)`);
-        items.forEach((f, idx) => {
-          lines.push(`${idx + 1}. Temuan Audit : ${f.auditFinding}`);
-          if (f.operationalImpact) {
-            lines.push(`   Dampak       : ${f.operationalImpact}`);
-          }
-          lines.push(`   Action Plan  : ${f.actionPlan}`);
-          lines.push(`   Target CA    : ${f.deadlineFormatted}`);
-          lines.push('');
-        });
-      };
-
-      renderSection('TEMUAN OBSERVASI QSC', findings.qsc);
-      renderSection('TEMUAN OBSERVASI OPI', findings.opi);
-    }
-
-    lines.push('BERKAS TERLAMPIR (AUTO-ATTACH)');
-    attachedFiles.forEach((name, idx) => {
-      lines.push(`${idx + 1}. ${name}`);
-    });
-    if (hasDirectCaLink) {
       lines.push('');
-      lines.push(`Akses Online CA Assignment Toko: ${directCaUrl}`);
-    }
-    if (options.syncResult?.pdfUrl) {
-      lines.push(`Akses Online PDF Laporan (Drive): ${options.syncResult.pdfUrl}`);
+      lines.push('Poin Temuan & Rencana Perbaikan:');
+      findings.all.forEach((f, idx) => {
+        const shortFinding = summarizeCompactText(f.auditFinding, 90);
+        const shortAction =
+          f.actionPlan && f.actionPlan !== '-' ? summarizeCompactText(f.actionPlan, 90) : '';
+        const deadlinePart =
+          f.deadlineFormatted && f.deadlineFormatted !== '-' ? f.deadlineFormatted : '-';
+        lines.push(`${idx + 1}. [${f.type}] ${shortFinding}`);
+        if (shortAction) {
+          lines.push(`   Perbaikan: ${shortAction} (Target: ${deadlinePart})`);
+        } else {
+          lines.push(`   Target: ${deadlinePart}`);
+        }
+      });
+      lines.push('');
+      lines.push(
+        'Mohon tindak lanjut perbaikan dan pengisian CA Store Assignment sesuai target yang disepakati.'
+      );
     }
 
-    lines.push('');
-    lines.push(
-      'Mohon kepada Tim Store untuk menindaklanjuti setiap poin temuan pada berkas CA Store Assignment terlampir dan menyelesaikan perbaikan sesuai target tanggal yang telah disepakati.'
-    );
-    lines.push('');
-    lines.push('Demikian laporan hasil kunjungan ini kami sampaikan. Atas perhatian dan kerja samanya, kami ucapkan terima kasih.');
+    if (hasDirectCaLink) {
+      lines.push(`Link CA Drive: ${directCaUrl}`);
+    }
+
     lines.push('');
     lines.push('Hormat kami,');
     lines.push(visitorName);
-    lines.push('Regional Bestie — FMCU FamilyMart Indonesia');
-    lines.push(VISIT_EMAIL_FROM_ADDRESS);
+    lines.push('Regional Bestie — FamilyMart Indonesia');
   }
 
   return {
@@ -639,17 +577,23 @@ function escapeHtml(text: string): string {
 
 function formatPlainTextToHtml(text: string): string {
   const escaped = escapeHtml(text);
-  // Auto-link https URLs safely
   const linked = escaped.replace(
     /(https?:\/\/[^\s<]+)/g,
     '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:#00856f;text-decoration:underline;word-break:break-all;">$1</a>'
   );
-  return linked.replace(/\n/g, '<br/>');
+  // Render paragraphs cleanly with comfortable spacing
+  const blocks = linked.split(/\n{2,}/);
+  return blocks
+    .map((block, idx) => {
+      const htmlLines = block.replace(/\n/g, '<br/>');
+      const marginTop = idx === 0 ? '0' : '12px';
+      return `<p style="margin:${marginTop} 0 0 0;padding:0;line-height:1.62;color:#334155;">${htmlLines}</p>`;
+    })
+    .join('');
 }
 
 /**
- * Membangun HTML Email Corporate FamilyMart FMCU yang rapi untuk Gmail/Outlook
- * dengan pesan hasil edit user + tabel ringkasan temuan & daftar lampiran.
+ * Membangun HTML Email Minimalis & Ringkas (tanpa footer otomatis & tanpa duplikasi konten panjang)
  */
 export function buildVisitEmailHtml(params: {
   report: VisitReportData;
@@ -658,38 +602,36 @@ export function buildVisitEmailHtml(params: {
   attachedFileNames: string[];
   includeSummaryTable?: boolean;
 }): string {
-  const { report, plainBody, trialMode, attachedFileNames, includeSummaryTable = true } = params;
+  const { report, plainBody, trialMode, includeSummaryTable = false } = params;
   const findings = extractVisitFindingsSummary(report);
   const storeName = escapeHtml(report.storeName || 'Store FamilyMart');
   const storeCode = escapeHtml(report.storeCode || '-');
   const storeType = escapeHtml(report.storeType || 'CVS');
-  const visitDateFull = escapeHtml(formatIndonesianDate(report.visitDate, true));
-  const visitorName = escapeHtml(report.visitorName || 'Regional Bestie FMCU');
+  const visitDateShort = escapeHtml(formatIndonesianDate(report.visitDate, false));
+  const visitorName = escapeHtml(report.visitorName || 'Regional Bestie');
 
-  const trialBannerHtml = trialMode
-    ? `<tr>
-        <td style="background:#fef3c7;border-bottom:1px solid #fcd34d;padding:10px 24px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#92400e;">
-          <strong>MODE TRIAL AKTIF</strong> &mdash; Email uji coba dikirim dari <strong>${escapeHtml(
-            VISIT_EMAIL_FROM_ADDRESS
-          )}</strong> ke <strong>${escapeHtml(VISIT_EMAIL_TRIAL_RECIPIENT)}</strong>.
-        </td>
-      </tr>`
+  const trialBadgeHtml = trialMode
+    ? `<span style="display:inline-block;margin-left:8px;padding:2px 7px;border-radius:999px;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-size:10px;font-weight:700;letter-spacing:0.4px;vertical-align:middle;">TRIAL</span>`
     : '';
+
+  const findingPillBg = findings.all.length === 0 ? '#dcfce7' : '#f1f5f9';
+  const findingPillColor = findings.all.length === 0 ? '#166534' : '#334155';
+  const findingPillText =
+    findings.all.length === 0
+      ? 'Zero Finding'
+      : `${findings.all.length} Temuan (${findings.qsc.length} QSC &bull; ${findings.opi.length} OPI)`;
 
   const findingsTableHtml =
     includeSummaryTable && findings.all.length > 0
       ? `
-      <div style="margin-top:22px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
-        <div style="background:#f8fafc;padding:10px 14px;border-bottom:1px solid #e2e8f0;font-family:Arial,Helvetica,sans-serif;font-size:12px;font-weight:700;color:#0f172a;">
-          Ringkasan Temuan Kunjungan (${findings.all.length} Item: ${findings.qsc.length} QSC &bull; ${findings.opi.length} OPI)
-        </div>
-        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#334155;">
+      <div style="margin-top:18px;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+        <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:12px;color:#334155;">
           <thead>
-            <tr style="background:#f1f5f9;text-align:left;">
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:36px;">No</th>
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:54px;">Tipe</th>
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">Temuan &amp; Tindakan Perbaikan</th>
-              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:110px;">Target CA</th>
+            <tr style="background:#f8fafc;text-align:left;">
+              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:30px;color:#64748b;font-weight:700;">#</th>
+              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:52px;color:#64748b;font-weight:700;">Tipe</th>
+              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#64748b;font-weight:700;">Ringkasan Temuan</th>
+              <th style="padding:8px 10px;border-bottom:1px solid #e2e8f0;width:96px;color:#64748b;font-weight:700;">Target</th>
             </tr>
           </thead>
           <tbody>
@@ -697,29 +639,20 @@ export function buildVisitEmailHtml(params: {
               .map((f, idx) => {
                 const badgeBg = f.type === 'QSC' ? '#dcfce7' : '#e0f2fe';
                 const badgeColor = f.type === 'QSC' ? '#166534' : '#075985';
-                const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-                return `<tr style="background:${rowBg};vertical-align:top;">
-                  <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#475569;">${
+                const borderBottom = idx === findings.all.length - 1 ? 'none' : '1px solid #f1f5f9';
+                return `<tr style="vertical-align:top;">
+                  <td style="padding:8px 10px;border-bottom:${borderBottom};color:#64748b;font-weight:600;">${
                     idx + 1
                   }</td>
-                  <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;">
-                    <span style="display:inline-block;padding:2px 7px;border-radius:999px;background:${badgeBg};color:${badgeColor};font-size:10px;font-weight:700;">${
+                  <td style="padding:8px 10px;border-bottom:${borderBottom};">
+                    <span style="display:inline-block;padding:1px 6px;border-radius:999px;background:${badgeBg};color:${badgeColor};font-size:10px;font-weight:700;">${
                   f.type
                 }</span>
                   </td>
-                  <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;line-height:1.45;">
-                    <div style="font-weight:700;color:#0f172a;margin-bottom:4px;">${escapeHtml(
-                      f.auditFinding
-                    )}</div>
-                    ${
-                      f.actionPlan && f.actionPlan !== '-'
-                        ? `<div style="color:#047857;font-size:11.5px;"><strong>Action Plan:</strong> ${escapeHtml(
-                            f.actionPlan
-                          )}</div>`
-                        : ''
-                    }
+                  <td style="padding:8px 10px;border-bottom:${borderBottom};line-height:1.45;color:#0f172a;">
+                    ${escapeHtml(summarizeCompactText(f.auditFinding, 110))}
                   </td>
-                  <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#b91c1c;white-space:nowrap;">${escapeHtml(
+                  <td style="padding:8px 10px;border-bottom:${borderBottom};font-weight:600;color:#b91c1c;white-space:nowrap;">${escapeHtml(
                     f.deadlineFormatted
                   )}</td>
                 </tr>`;
@@ -730,55 +663,39 @@ export function buildVisitEmailHtml(params: {
       </div>`
       : '';
 
-  const attachmentsHtml =
-    attachedFileNames.length > 0
-      ? `<div style="margin-top:18px;padding:12px 14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#166534;">
-          <div style="font-weight:700;margin-bottom:6px;">Berkas Lampiran Otomatis (${attachedFileNames.length} file):</div>
-          ${attachedFileNames
-            .map(
-              (name) =>
-                `<div style="margin-top:3px;">&#128206; <strong>${escapeHtml(name)}</strong></div>`
-            )
-            .join('')}
-        </div>`
-      : '';
-
   return `<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 </head>
-<body style="margin:0;padding:16px;background-color:#f1f5f9;font-family:Arial,Helvetica,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:680px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e2e8f0;">
-    ${trialBannerHtml}
+<body style="margin:0;padding:18px 12px;background-color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
     <tr>
-      <td style="background:linear-gradient(135deg,#009944 0%,#008b8b 100%);padding:20px 24px;color:#ffffff;">
-        <div style="font-size:11px;letter-spacing:1.2px;text-transform:uppercase;opacity:0.9;font-weight:700;">
-          FMCU Regional Bestie &bull; FamilyMart Indonesia
+      <td style="height:4px;background:linear-gradient(90deg,#009944 0%,#008b8b 100%);font-size:0;line-height:0;">&nbsp;</td>
+    </tr>
+    <tr>
+      <td style="padding:18px 24px 14px 24px;border-bottom:1px solid #f1f5f9;">
+        <div style="font-size:10.5px;letter-spacing:0.8px;text-transform:uppercase;color:#009944;font-weight:700;">
+          Laporan Kunjungan Store${trialBadgeHtml}
         </div>
-        <div style="font-size:19px;font-weight:800;margin-top:4px;line-height:1.25;">
-          Laporan Hasil Kunjungan Store ${storeName}
+        <div style="margin-top:4px;font-size:18px;font-weight:800;color:#0f172a;line-height:1.3;">
+          ${storeName}
+          <span style="font-size:12px;font-weight:600;color:#64748b;margin-left:4px;">(${storeCode} &bull; ${storeType})</span>
         </div>
-        <div style="font-size:12px;margin-top:6px;opacity:0.95;">
-          Kode Store: <strong>${storeCode}</strong> (${storeType}) &nbsp;|&nbsp; ${visitDateFull} &nbsp;|&nbsp; Bestie: <strong>${visitorName}</strong>
+        <div style="margin-top:8px;font-size:12px;color:#475569;line-height:1.5;">
+          <span>${visitDateShort}</span>
+          <span style="color:#cbd5e1;margin:0 6px;">&bull;</span>
+          <span>Bestie: <strong style="color:#0f172a;">${visitorName}</strong></span>
+          <span style="color:#cbd5e1;margin:0 6px;">&bull;</span>
+          <span style="display:inline-block;padding:1px 8px;border-radius:999px;background:${findingPillBg};color:${findingPillColor};font-size:11px;font-weight:700;">${findingPillText}</span>
         </div>
       </td>
     </tr>
     <tr>
-      <td style="padding:22px 24px;font-size:13.5px;line-height:1.65;color:#1e293b;">
-        <div style="white-space:normal;word-break:break-word;">
-          ${formatPlainTextToHtml(plainBody)}
-        </div>
+      <td style="padding:18px 24px 24px 24px;font-size:13.5px;color:#334155;">
+        ${formatPlainTextToHtml(plainBody)}
         ${findingsTableHtml}
-        ${attachmentsHtml}
-      </td>
-    </tr>
-    <tr>
-      <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 24px;font-size:11px;color:#64748b;text-align:center;">
-        Dikirim otomatis melalui <strong>FMCU Teams Visit Report System</strong> &bull; ${escapeHtml(
-          VISIT_EMAIL_FROM_ADDRESS
-        )}
       </td>
     </tr>
   </table>
