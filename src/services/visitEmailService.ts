@@ -12,6 +12,7 @@ import {
 } from './pdfGeneratorService';
 import {
   buildCAAssignmentWorkbook,
+  formatDateId,
   getCaAssignmentFileName,
   stripFormatMarkers,
 } from './caAssignmentExcelService';
@@ -453,6 +454,68 @@ function capitalizeFirst(text: string): string {
   return clean.charAt(0).toUpperCase() + clean.slice(1);
 }
 
+function formatStoreNameTitleCase(raw: string): string {
+  const ACRONYMS = new Set([
+    'BDG', 'JKT', 'TGR', 'BKS', 'DPK', 'BGR', 'SBY', 'SMG', 'YOG', 'MLG',
+    'PIK', 'BSD', 'SCBD', 'PTC', 'ITC', 'BRI', 'BCA', 'BNI', 'BTN', 'BSI',
+    'MRT', 'LRT', 'KRL', 'UI', 'ITB', 'IPB', 'UGM', 'BINUS', 'UPH', 'UMN',
+    'RS', 'RSUD', 'RSCM', 'WR', 'KH', 'KHM', 'TB', 'MT', 'HR', 'JL', 'KM',
+    'T1', 'T2', 'T2F', 'T3', 'FMCU', 'CVS', 'II', 'III', 'IV', 'SOHO', 'CBD',
+  ]);
+  return String(raw || '')
+    .trim()
+    .split(/\s+/)
+    .map((word) => {
+      const upper = word.toUpperCase();
+      if (ACRONYMS.has(upper) || /^[0-9]+[A-Z]?$/.test(upper)) return upper;
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
+}
+
+function formatFullDateId(rawDate?: string): string {
+  const clean = String(rawDate || '').trim();
+  if (!clean || clean === '-') return '-';
+  const formatted = formatDateId(clean);
+  if (formatted) {
+    // Hapus leading zero pada tanggal ("05 Desember 2026" -> "5 Desember 2026", "22 Desember 2026" tetap)
+    return formatted.replace(/^0(\d)\s/, '$1 ');
+  }
+  return formatIndonesianDate(clean, false);
+}
+
+function resolveDeadlineSummaryFullId(
+  findings: VisitFindingsSummary,
+  fallbackVisitDate?: string
+): string {
+  const validRawDates = Array.from(
+    new Set(
+      findings.all
+        .map((f) => String(f.deadlineRaw || '').trim().slice(0, 10))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    )
+  ).sort();
+
+  if (validRawDates.length === 1) {
+    return formatFullDateId(validRawDates[0]);
+  }
+  if (validRawDates.length > 1) {
+    const first = formatFullDateId(validRawDates[0]);
+    const last = formatFullDateId(validRawDates[validRawDates.length - 1]);
+    return first === last ? first : `${first} s/d ${last}`;
+  }
+  if (findings.nearestDeadlineFormatted && findings.nearestDeadlineFormatted !== '-') {
+    return findings.nearestDeadlineFormatted;
+  }
+  return formatFullDateId(fallbackVisitDate);
+}
+
+function ensurePeriod(text: string): string {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return /[.!?…]$/.test(clean) ? clean : `${clean}.`;
+}
+
 export function buildVisitEmailDraft(
   report: VisitReportData,
   options: {
@@ -466,15 +529,25 @@ export function buildVisitEmailDraft(
   const trialMode = options.trialMode !== false;
   const findings = extractVisitFindingsSummary(report);
 
-  const storeName = String(report.storeName || 'FamilyMart').trim();
+  const storeNameRaw = String(report.storeName || 'FamilyMart').trim();
+  const storeNameUpper = storeNameRaw.toUpperCase();
+  const storeNameTitle = formatStoreNameTitleCase(storeNameRaw);
   const storeCode = String(report.storeCode || '').trim();
+  const visitDateFullId = formatFullDateId(report.visitDate);
   const visitDateShort = formatIndonesianDate(report.visitDate, false);
   const dateCompact = formatDateDdMmYyyy(report.visitDate);
   const visitorName = String(report.visitorName || 'Regional Bestie').trim();
+  const deadlineSummary = resolveDeadlineSummaryFullId(findings, report.visitDate);
+
+  const resolvedCaUrl = resolveEmailCaActionUrl(report, options.syncResult);
+  const hasCaUrl = /^https?:\/\//i.test(resolvedCaUrl);
+  const caLinkMarkdown = hasCaUrl
+    ? `[CA Store Assignment - ${storeNameUpper}](${resolvedCaUrl})`
+    : `file Excel CA Store Assignment - ${storeNameUpper}`;
 
   const trialPrefix = trialMode ? '[TRIAL] ' : '';
   const greeting = getGreetingByWibHour();
-  const subjectStoreLabel = storeCode ? `${storeName} (${storeCode})` : storeName;
+  const subjectStoreLabel = storeCode ? `${storeNameUpper} (${storeCode})` : storeNameUpper;
 
   let subject = '';
   if (preset === 'followup') {
@@ -488,89 +561,108 @@ export function buildVisitEmailDraft(
   const lines: string[] = [];
 
   if (preset === 'ringkas') {
-    lines.push(`${greeting} tim Store ${storeName},`);
-    lines.push('');
-
-    if (findings.all.length === 0) {
-      lines.push(
-        `Berikut saya kirimkan laporan hasil kunjungan Store ${storeName} tanggal ${visitDateShort}. Kondisi toko secara keseluruhan sudah baik dan tidak ada temuan mayor.`
-      );
-      lines.push('');
-      lines.push('Terima kasih atas kerja samanya,');
-      lines.push(visitorName);
-    } else {
-      lines.push(
-        `Berikut saya kirimkan laporan hasil kunjungan Store ${storeName} tanggal ${visitDateShort} beserta file CA perbaikan.`
-      );
-      lines.push('');
-      lines.push('Garis besar temuan yang perlu diperhatikan:');
-      findings.all.forEach((f, idx) => {
-        lines.push(`${idx + 1}. ${extractFindingOutline(f, 68)}`);
-      });
-      lines.push('');
-      lines.push('Mohon dibantu perbaikannya sesuai target tanggal di file CA ya.');
-      lines.push('');
-      lines.push('Terima kasih,');
-      lines.push(visitorName);
-    }
-  } else if (preset === 'followup') {
-    lines.push(`${greeting} tim Store ${storeName},`);
-    lines.push('');
-
-    if (findings.all.length === 0) {
-      lines.push(
-        `Menindaklanjuti kunjungan Store ${storeName} tanggal ${visitDateShort}, tidak ada temuan mayor yang perlu diperbaiki. Laporan lengkap sudah saya sertakan di email ini.`
-      );
-    } else {
-      lines.push(
-        `Menindaklanjuti kunjungan Store ${storeName} tanggal ${visitDateShort}, mohon dibantu penyelesaian beberapa poin utama berikut sesuai target di file CA:`
-      );
-      lines.push('');
-      findings.all.forEach((f, idx) => {
-        const outline = extractFindingOutline(f, 64);
-        const target =
-          f.deadlineFormatted && f.deadlineFormatted !== '-' ? ` (target ${f.deadlineFormatted})` : '';
-        lines.push(`${idx + 1}. ${outline}${target}`);
-      });
-      lines.push('');
-      lines.push('Jika ada kendala saat perbaikan di lapangan, silakan kabari ya.');
-    }
-
-    lines.push('');
-    lines.push('Terima kasih,');
-    lines.push(visitorName);
-  } else {
-    // FORMAL SINGKAT (Tetap natural & tidak kaku)
-    lines.push(`${greeting},`);
-    lines.push(`Yth. Tim Store ${storeName},`);
+    lines.push(`Dear Tim Store ${storeNameUpper} & Operasional,`);
     lines.push('');
     lines.push(
-      `Bersama email ini saya sampaikan laporan hasil kunjungan Store ${storeName} tanggal ${visitDateShort} beserta file CA perbaikan.`
+      `Berikut kami lampirkan laporan hasil kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}.`
     );
+    lines.push('');
 
     if (findings.all.length === 0) {
-      lines.push('');
       lines.push(
-        'Pada kunjungan tersebut tidak ditemukan temuan mayor. Terima kasih atas konsistensi dan kerja sama tim.'
+        'Secara keseluruhan kondisi operasional toko sudah baik dan tidak ditemukan temuan mayor pada kunjungan ini.'
       );
     } else {
-      lines.push('');
-      lines.push('Garis besar hasil observasi:');
-      findings.all.forEach((f, idx) => {
-        const outline = extractFindingOutline(f, 66);
-        const target =
-          f.deadlineFormatted && f.deadlineFormatted !== '-' ? ` (target ${f.deadlineFormatted})` : '';
-        lines.push(`${idx + 1}. ${outline}${target}`);
+      lines.push('Temuan Utama yang Perlu Ditindaklanjuti:');
+      findings.all.forEach((f) => {
+        lines.push(`• ${ensurePeriod(extractFindingOutline(f, 88))}`);
       });
       lines.push('');
+      lines.push('Tindak Lanjut (Corrective Action):');
       lines.push(
-        'Mohon dapat segera ditindaklanjuti sesuai jadwal perbaikan pada file CA. Atas perhatian dan kerja samanya, saya ucapkan terima kasih.'
+        hasCaUrl
+          ? `• Mohon isi form perbaikan pada link berikut: ${caLinkMarkdown}.`
+          : `• Mohon isi form perbaikan pada ${caLinkMarkdown} yang terlampir.`
       );
+      lines.push(`• Batas waktu perbaikan: ${deadlineSummary}.`);
+      lines.push('• Clear/forward email ini jika perbaikan telah diselesaikan.');
     }
 
+    lines.push('');
+    lines.push('Terima kasih.');
     lines.push('');
     lines.push('Salam,');
     lines.push(visitorName);
+    lines.push('Regional Bestie');
+  } else if (preset === 'followup') {
+    lines.push(`Dear Tim Store ${storeNameUpper} & Operasional,`);
+    lines.push('');
+    lines.push(
+      `Menindaklanjuti kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}, mohon dibantu penyelesaian poin berikut:`
+    );
+    lines.push('');
+
+    if (findings.all.length === 0) {
+      lines.push('Tidak terdapat temuan mayor yang perlu ditindaklanjuti pada kunjungan ini.');
+    } else {
+      lines.push('Temuan Utama yang Perlu Ditindaklanjuti:');
+      findings.all.forEach((f) => {
+        const outline = ensurePeriod(extractFindingOutline(f, 82));
+        lines.push(`• ${outline}`);
+      });
+      lines.push('');
+      lines.push('Tindak Lanjut (Corrective Action):');
+      lines.push(
+        hasCaUrl
+          ? `• Update progres perbaikan melalui link: ${caLinkMarkdown}.`
+          : `• Update progres perbaikan pada ${caLinkMarkdown} terlampir.`
+      );
+      lines.push(`• Batas waktu perbaikan: ${deadlineSummary}.`);
+      lines.push('• Clear/forward email ini jika perbaikan telah diselesaikan.');
+    }
+
+    lines.push('');
+    lines.push('Terima kasih.');
+    lines.push('');
+    lines.push('Salam,');
+    lines.push(visitorName);
+    lines.push('Regional Bestie');
+  } else {
+    // FORMAL SINGKAT
+    lines.push(`${greeting},`);
+    lines.push(`Yth. Tim Store ${storeNameUpper} & Operasional,`);
+    lines.push('');
+    lines.push(
+      `Bersama email ini kami sampaikan laporan hasil kunjungan toko (FamilyMart ${storeNameTitle}) tanggal ${visitDateFullId}.`
+    );
+    lines.push('');
+
+    if (findings.all.length === 0) {
+      lines.push(
+        'Pada kunjungan tersebut tidak ditemukan temuan mayor. Terima kasih atas konsistensi standar operasional toko.'
+      );
+    } else {
+      lines.push('Temuan Utama yang Perlu Ditindaklanjuti:');
+      findings.all.forEach((f) => {
+        lines.push(`• ${ensurePeriod(extractFindingOutline(f, 88))}`);
+      });
+      lines.push('');
+      lines.push('Tindak Lanjut (Corrective Action):');
+      lines.push(
+        hasCaUrl
+          ? `• Mohon mengisi form perbaikan melalui link: ${caLinkMarkdown}.`
+          : `• Mohon mengisi form perbaikan pada ${caLinkMarkdown} terlampir.`
+      );
+      lines.push(`• Batas waktu perbaikan: ${deadlineSummary}.`);
+      lines.push('• Clear/forward email ini jika perbaikan telah diselesaikan.');
+    }
+
+    lines.push('');
+    lines.push('Atas perhatian dan kerja samanya, kami ucapkan terima kasih.');
+    lines.push('');
+    lines.push('Salam,');
+    lines.push(visitorName);
+    lines.push('Regional Bestie');
   }
 
   return {
@@ -604,18 +696,97 @@ function stripInlineCaLinkLines(text: string): string {
     .trim();
 }
 
-function formatPlainTextToHtml(text: string): string {
-  const escaped = escapeHtml(text);
-  const linked = escaped.replace(
+function formatInlineLinksHtml(rawLine: string): string {
+  const mdLinkTokens: string[] = [];
+  // 1. Ganti sementara markdown link [Label](https://...) agar URL tidak terkena auto-linker ganda
+  const withPlaceholders = rawLine.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_m, label: string, url: string) => {
+      const idx = mdLinkTokens.length;
+      mdLinkTokens.push(
+        `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" style="color:#0077b6;font-weight:700;text-decoration:underline;">${escapeHtml(
+          label
+        )}</a>`
+      );
+      return `__MD_LINK_${idx}__`;
+    }
+  );
+
+  // 2. Escape sisa teks lalu auto-link URL polos (jika ada)
+  const escaped = escapeHtml(withPlaceholders).replace(
     /(https?:\/\/[^\s<]+)/g,
     '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:#0077b6;text-decoration:underline;word-break:break-all;">$1</a>'
   );
-  const blocks = linked.split(/\n{2,}/);
+
+  // 3. Kembalikan tag <a> markdown link
+  return escaped.replace(/__MD_LINK_(\d+)__/g, (_m, i) => mdLinkTokens[Number(i)] || '');
+}
+
+function convertMarkdownLinksForPlainText(text: string): string {
+  return String(text || '').replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    '$1 ($2)'
+  );
+}
+
+function formatPlainTextToHtml(text: string): string {
+  const blocks = String(text || '').split(/\n{2,}/);
   return blocks
-    .map((block, idx) => {
-      const htmlLines = block.replace(/\n/g, '<br/>');
-      const marginTop = idx === 0 ? '0' : '14px';
-      return `<p style="margin:${marginTop} 0 0 0;padding:0;line-height:1.7;color:#1e293b;font-size:14px;">${htmlLines}</p>`;
+    .map((block, blockIdx) => {
+      const rawLines = block.split('\n');
+      const marginTop = blockIdx === 0 ? '0' : '14px';
+
+      // Cek apakah blok ini berisi judul + bullet list atau bullet list
+      const hasBullets = rawLines.some((l) => /^\s*[•\-]\s+/.test(l));
+      if (!hasBullets) {
+        const htmlLines = rawLines
+          .map((line) => {
+            const isSectionHeading =
+              /^(?:Temuan Utama|Tindak Lanjut|Garis besar|Poin Temuan)[^:]*:\s*$/i.test(line.trim());
+            const formatted = formatInlineLinksHtml(line);
+            return isSectionHeading
+              ? `<strong style="color:#0f172a;font-weight:700;">${formatted}</strong>`
+              : formatted;
+          })
+          .join('<br/>');
+        return `<p style="margin:${marginTop} 0 0 0;padding:0;line-height:1.7;color:#1e293b;font-size:14px;">${htmlLines}</p>`;
+      }
+
+      // Render gabungan heading + bullet list secara rapi
+      const parts: string[] = [];
+      let bulletBuffer: string[] = [];
+
+      const flushBullets = () => {
+        if (!bulletBuffer.length) return;
+        parts.push(
+          `<table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 0 0;border-collapse:collapse;">${bulletBuffer
+            .map(
+              (itemHtml) =>
+                `<tr><td width="18" valign="top" style="padding:3px 0;color:#009944;font-weight:800;font-size:14px;line-height:1.6;">&bull;</td><td valign="top" style="padding:3px 0;color:#1e293b;font-size:14px;line-height:1.6;">${itemHtml}</td></tr>`
+            )
+            .join('')}</table>`
+        );
+        bulletBuffer = [];
+      };
+
+      rawLines.forEach((line) => {
+        const bulletMatch = line.match(/^\s*[•\-]\s+(.*)$/);
+        if (bulletMatch) {
+          bulletBuffer.push(formatInlineLinksHtml(bulletMatch[1]));
+        } else {
+          flushBullets();
+          const trimmed = line.trim();
+          const isHeading = /:\s*$/.test(trimmed);
+          parts.push(
+            `<div style="margin:0;padding:0;line-height:1.65;font-size:14px;color:${
+              isHeading ? '#0f172a' : '#1e293b'
+            };font-weight:${isHeading ? '700' : '400'};">${formatInlineLinksHtml(line)}</div>`
+          );
+        }
+      });
+      flushBullets();
+
+      return `<div style="margin:${marginTop} 0 0 0;">${parts.join('')}</div>`;
     })
     .join('');
 }
@@ -664,8 +835,8 @@ export function buildVisitEmailHtml(params: {
   } = params;
 
   const findings = extractVisitFindingsSummary(report);
-  const storeName = escapeHtml(report.storeName || 'FamilyMart');
-  const visitDateShort = escapeHtml(formatIndonesianDate(report.visitDate, false));
+  const storeName = escapeHtml(String(report.storeName || 'FamilyMart').trim().toUpperCase());
+  const visitDateFull = escapeHtml(formatFullDateId(report.visitDate));
   const resolvedCaUrl = String(
     caUrl || resolveEmailCaActionUrl(report, syncResult, plainBody) || ''
   ).trim();
@@ -792,7 +963,7 @@ export function buildVisitEmailHtml(params: {
           Store ${storeName}${trialBadgeHtml}
         </div>
         <div style="margin-top:6px;font-size:13px;color:#ecfdf5;font-weight:500;">
-          Tanggal Visit: <strong style="color:#ffffff;">${visitDateShort}</strong>
+          Tanggal Visit: <strong style="color:#ffffff;">${visitDateFull}</strong>
         </div>
       </td>
     </tr>
@@ -1149,12 +1320,13 @@ export async function sendVisitReportEmail(params: {
     );
   }
 
-  // Untuk email client non-HTML, sertakan link CA secara rapi di plainBody jika belum ada
+  // Untuk email client non-HTML, konversi markdown link [Label](url) menjadi format teks bersih
+  const normalizedPlainBody = convertMarkdownLinksForPlainText(plainBody.trim());
   const resolvedCaUrl = resolveEmailCaActionUrl(report, syncResult, plainBody);
   const plainBodyWithCaFallback =
-    resolvedCaUrl && !plainBody.includes(resolvedCaUrl)
-      ? `${plainBody.trim()}\n\nCA Assignment Store (Feedback Perbaikan): ${resolvedCaUrl}`
-      : plainBody.trim();
+    resolvedCaUrl && !normalizedPlainBody.includes(resolvedCaUrl)
+      ? `${normalizedPlainBody}\n\nCA Assignment Store (Feedback Perbaikan): ${resolvedCaUrl}`
+      : normalizedPlainBody;
 
   const buildPayloadString = (atts: PreparedEmailAttachment[]) =>
     JSON.stringify({
