@@ -86,6 +86,10 @@ export interface VisitReportData {
   spreadsheetUrl: string;
   pdfUrl?: string;
   qscPdfUrl?: string;
+  emailSent?: boolean;
+  emailSentAt?: string;
+  emailSentFrom?: string;
+  emailSentTo?: string[];
   assignmentNotes: string;
   status: 'DRAFT' | 'SUBMITTED';
   submittedAt?: string;

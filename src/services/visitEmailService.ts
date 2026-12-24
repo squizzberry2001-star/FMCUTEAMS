@@ -17,6 +17,7 @@ import {
   stripFormatMarkers,
 } from './caAssignmentExcelService';
 import { notifyMonitoringSheetVisitSubmit } from './monitoringSheetSyncService';
+import { pushVisitReportToCloud } from './crossDeviceVisitSyncService';
 
 // ============================================================================
 // VISIT REPORT EMAIL SERVICE (TRIAL & PRODUCTION READY)
@@ -1618,9 +1619,22 @@ export async function sendVisitReportEmail(params: {
       sentAtIso: result.sentAtIso,
     });
 
-    // Update live Monitoring Spreadsheet hanya saat pengiriman produksi (bukan trial)
+    // Update Cloudflare D1 & live Monitoring Spreadsheet hanya saat pengiriman produksi (bukan trial)
     if (!result.trialMode) {
-      notifyMonitoringSheetVisitSubmit(report, syncResult || undefined, true);
+      const emailedReport: VisitReportData = {
+        ...report,
+        status: 'SUBMITTED',
+        pdfUrl: syncResult?.pdfUrl || report.pdfUrl,
+        qscPdfUrl: syncResult?.qscPdfUrl || report.qscPdfUrl,
+        spreadsheetUrl: syncResult?.caSpreadsheetUrl || report.spreadsheetUrl,
+        emailSent: true,
+        emailSentAt: result.sentAtIso,
+        emailSentFrom: result.sentFrom,
+        emailSentTo: result.to,
+        updatedAtMs: Date.now(),
+      };
+      void pushVisitReportToCloud(emailedReport).catch(() => {});
+      notifyMonitoringSheetVisitSubmit(emailedReport, syncResult || undefined, true);
     }
 
     return result;
