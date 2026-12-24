@@ -3814,6 +3814,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         <PageTransitionLoader visible={isSectionTransitioning} />
         <VisitPdfPreview
           data={formData}
+          currentUserName={user?.name}
           onBack={() => setShowPreview(false)}
           onSyncGdrive={(syncRes) => {
             // Ensure real Actual OUT is ALWAYS finalized when submitting / syncing PDF to GDrive

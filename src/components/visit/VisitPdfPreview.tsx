@@ -53,6 +53,7 @@ import {
 
 interface VisitPdfPreviewProps {
   data: VisitReportData;
+  currentUserName?: string;
   onBack: () => void;
   onSyncGdrive?: (syncRes?: GDriveSyncResult) => Promise<void> | void;
 }
@@ -186,6 +187,7 @@ const PdfCanvasPage: React.FC<{
 
 export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   data,
+  currentUserName,
   onBack,
   onSyncGdrive
 }) => {
@@ -1557,6 +1559,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
         isOpen={showEmailModal}
         onClose={() => setShowEmailModal(false)}
         data={data}
+        currentUserName={currentUserName}
         syncResult={syncResult}
         cachedPdfBlob={cachedPdfBlob}
         onEmailSent={(res: VisitEmailSendResult) => {

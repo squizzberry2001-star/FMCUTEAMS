@@ -24,7 +24,6 @@ import { GDriveSyncResult } from '../../services/pdfGeneratorService';
 import {
   VISIT_EMAIL_FROM_ADDRESS,
   MAX_EMAIL_ATTACHMENT_BYTES,
-  VISIT_EMAIL_GAS_SCRIPT_SNIPPET,
   PreparedEmailAttachment,
   VisitEmailBackendStatus,
   VisitEmailSendResult,
@@ -35,22 +34,27 @@ import {
   formatFileSize,
   getConfiguredVisitEmailGasUrl,
   getLastSentEmailForReport,
+  getPersonalVisitEmailGasUrl,
+  getVisitEmailGasScriptSnippet,
   isValidEmailAddress,
   isValidGasWebAppUrl,
   normalizeEmailList,
   prepareCaExcelAttachment,
   preparePdfReportAttachment,
   prepareQscPdfAttachment,
-  resolveVisitEmailGasUrl,
+  resolvePersonalSenderProfile,
+  resolveVisitEmailGasConfig,
   resolveVisitRecipientHints,
   sendVisitReportEmail,
   setConfiguredVisitEmailGasUrl,
+  setPersonalVisitEmailGasUrl,
 } from '../../services/visitEmailService';
 
 interface VisitEmailComposerModalProps {
   isOpen: boolean;
   onClose: () => void;
   data: VisitReportData;
+  currentUserName?: string;
   syncResult?: GDriveSyncResult | null;
   cachedPdfBlob?: Blob | null;
   onEmailSent?: (result: VisitEmailSendResult) => void;
@@ -60,10 +64,19 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   isOpen,
   onClose,
   data,
+  currentUserName,
   syncResult,
   cachedPdfBlob,
   onEmailSent,
 }) => {
+  // Detect dedicated personal Gmail GAS profile (Widia Astuti / Marisa Giselina)
+  const personalProfile = useMemo(
+    () =>
+      resolvePersonalSenderProfile(currentUserName) ||
+      resolvePersonalSenderProfile(data.visitorName),
+    [currentUserName, data.visitorName]
+  );
+  const senderIdentityKey = personalProfile?.displayName || currentUserName || data.visitorName || '';
   // Email Compose Fields (Auto-filled on open: To = Store Email, CC = 4 Default CC + AM + RM)
   const [toList, setToList] = useState<string[]>([]);
   const [toInput, setToInput] = useState<string>('');
@@ -86,9 +99,21 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   const [loadingQscAtt, setLoadingQscAtt] = useState<boolean>(false);
   const [attachmentError, setAttachmentError] = useState<string>('');
 
-  // Backend GAS Connection State
-  const [gasUrl, setGasUrl] = useState<string>(() => getConfiguredVisitEmailGasUrl());
-  const [gasUrlDraft, setGasUrlDraft] = useState<string>(() => getConfiguredVisitEmailGasUrl());
+  // Backend GAS Connection State (Hybrid: Personal GAS for Widia/Marisa, Shared Regional GAS for others)
+  const [gasUrl, setGasUrl] = useState<string>(() =>
+    getConfiguredVisitEmailGasUrl(senderIdentityKey)
+  );
+  const [gasUrlDraft, setGasUrlDraft] = useState<string>(() =>
+    personalProfile
+      ? getPersonalVisitEmailGasUrl(personalProfile)
+      : getConfiguredVisitEmailGasUrl(null)
+  );
+  const [isUsingPersonalGas, setIsUsingPersonalGas] = useState<boolean>(() =>
+    Boolean(personalProfile && getPersonalVisitEmailGasUrl(personalProfile))
+  );
+  const [defaultRegionalGasUrl, setDefaultRegionalGasUrl] = useState<string>(() =>
+    getConfiguredVisitEmailGasUrl(null)
+  );
   const [backendStatus, setBackendStatus] = useState<VisitEmailBackendStatus | null>(null);
   const [isCheckingBackend, setIsCheckingBackend] = useState<boolean>(false);
   const [showSetupPanel, setShowSetupPanel] = useState<boolean>(false);
@@ -156,8 +181,13 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     setFieldWarning('');
     setSendResult(null);
 
-    // 1. Auto-populate To (Email Toko) & CC (4 Email Default + AM + RM)
-    const defaults = buildDefaultVisitRecipients(currentData);
+    // 1. Auto-populate To (Email Toko) & CC (4 Email Default + AM + RM + auto-CC Regional jika pakai Gmail pribadi)
+    const initialPersonalConfigured = Boolean(
+      personalProfile && getPersonalVisitEmailGasUrl(personalProfile)
+    );
+    const defaults = buildDefaultVisitRecipients(currentData, {
+      includeRegionalArchiveCc: Boolean(personalProfile?.autoCcRegional && initialPersonalConfigured),
+    });
     setToList(defaults.to);
     setCcList(defaults.cc);
     setToInput('');
@@ -172,22 +202,36 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     setSubject(draft.subject);
     setBody(draft.body);
 
-    // 3. Resolve & verify Email GAS Backend
+    // 3. Resolve & verify Email GAS Backend (Personal GAS untuk Widia/Marisa atau Regional Default)
     const initBackend = async () => {
       setIsCheckingBackend(true);
       try {
-        const resolvedUrl = await resolveVisitEmailGasUrl();
+        const cfg = await resolveVisitEmailGasConfig(senderIdentityKey);
         if (cancelled) return;
-        if (resolvedUrl) {
-          setGasUrl(resolvedUrl);
-          setGasUrlDraft(resolvedUrl);
-          const status = await checkVisitEmailBackendStatus(resolvedUrl);
+        setDefaultRegionalGasUrl(cfg.defaultGasUrl || '');
+        setIsUsingPersonalGas(cfg.isUsingPersonalGas);
+        setGasUrlDraft(cfg.personalProfile ? cfg.personalGasUrl || '' : cfg.url || '');
+
+        if (cfg.url) {
+          setGasUrl(cfg.url);
+          const status = await checkVisitEmailBackendStatus(cfg.url);
           if (cancelled) return;
           setBackendStatus(status);
+          const activePersonal = Boolean(cfg.isUsingPersonalGas || status.isPersonalSender);
+          if (activePersonal) {
+            const selfEmailLower = String(status.accountExecuting || '').trim().toLowerCase();
+            setCcList((prev) =>
+              normalizeEmailList([
+                ...prev,
+                ...(cfg.personalProfile?.autoCcRegional !== false ? [VISIT_EMAIL_FROM_ADDRESS] : []),
+              ]).filter((addr) => !selfEmailLower || addr.toLowerCase() !== selfEmailLower)
+            );
+          }
           if (!status.emailSenderReady) {
             setShowSetupPanel(true);
           }
         } else {
+          setGasUrl('');
           setBackendStatus(null);
           setShowSetupPanel(true);
         }
@@ -372,7 +416,20 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       setBackendStatus(status);
       if (status.emailSenderReady) {
         setGasUrl(trimmed);
-        setConfiguredVisitEmailGasUrl(trimmed);
+        if (personalProfile) {
+          setPersonalVisitEmailGasUrl(personalProfile, trimmed);
+          setIsUsingPersonalGas(true);
+          const selfEmailLower = String(status.accountExecuting || '').trim().toLowerCase();
+          if (personalProfile.autoCcRegional) {
+            setCcList((prev) =>
+              normalizeEmailList([...prev, VISIT_EMAIL_FROM_ADDRESS]).filter(
+                (addr) => !selfEmailLower || addr.toLowerCase() !== selfEmailLower
+              )
+            );
+          }
+        } else {
+          setConfiguredVisitEmailGasUrl(trimmed, null);
+        }
         setShowSetupPanel(false);
       }
     } finally {
@@ -380,14 +437,39 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     }
   };
 
+  const handleResetPersonalGasToRegional = async () => {
+    if (!personalProfile) return;
+    setPersonalVisitEmailGasUrl(personalProfile, '');
+    setGasUrlDraft('');
+    setIsUsingPersonalGas(false);
+    setSendError('');
+    if (defaultRegionalGasUrl) {
+      setIsCheckingBackend(true);
+      try {
+        setGasUrl(defaultRegionalGasUrl);
+        const status = await checkVisitEmailBackendStatus(defaultRegionalGasUrl);
+        setBackendStatus(status);
+        setCcList((prev) =>
+          prev.filter((addr) => addr.toLowerCase() !== VISIT_EMAIL_FROM_ADDRESS.toLowerCase())
+        );
+      } finally {
+        setIsCheckingBackend(false);
+      }
+    } else {
+      setGasUrl('');
+      setBackendStatus(null);
+    }
+  };
+
   const handleCopyGasScript = async () => {
+    const scriptText = getVisitEmailGasScriptSnippet(personalProfile);
     try {
-      await navigator.clipboard.writeText(VISIT_EMAIL_GAS_SCRIPT_SNIPPET);
+      await navigator.clipboard.writeText(scriptText);
       setCopiedScript(true);
       setTimeout(() => setCopiedScript(false), 2500);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = VISIT_EMAIL_GAS_SCRIPT_SNIPPET;
+      ta.value = scriptText;
       document.body.appendChild(ta);
       ta.select();
       document.execCommand('copy');
@@ -470,10 +552,27 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       setShowSetupPanel(true);
       scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       setSendError(
-        'Backend Email Google Apps Script (regional.bestie@familymartindonesia.com) belum terhubung. Tempel URL Web App VisitEmailSender.gs pada panel pengaturan di atas lalu klik "Tes & Simpan".'
+        personalProfile
+          ? `Backend Email GAS pribadi (${personalProfile.displayName}) atau Regional belum terhubung. Tempel URL Web App ${personalProfile.scriptFileName} pada panel pengaturan di atas lalu klik "Tes & Simpan".`
+          : 'Backend Email Google Apps Script (regional.bestie@familymartindonesia.com) belum terhubung. Tempel URL Web App VisitEmailSender.gs pada panel pengaturan di atas lalu klik "Tes & Simpan".'
       );
       return;
     }
+
+    const activePersonalMode = Boolean(isUsingPersonalGas || backendStatus?.isPersonalSender);
+    const activeSenderAddress = String(
+      backendStatus?.accountExecuting || VISIT_EMAIL_FROM_ADDRESS
+    ).trim();
+    const activeSenderName = activePersonalMode
+      ? personalProfile?.displayName ||
+        backendStatus?.ownerName ||
+        data.visitorName ||
+        'FMCU Regional Bestie'
+      : 'FMCU Regional Bestie';
+    const activeReplyTo =
+      activePersonalMode && isValidEmailAddress(activeSenderAddress)
+        ? activeSenderAddress
+        : VISIT_EMAIL_FROM_ADDRESS;
 
     setIsSending(true);
     setSendStageText(
@@ -491,7 +590,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       });
 
       setSendStageText(
-        `Mengirim email via ${VISIT_EMAIL_FROM_ADDRESS} ke ${effectiveTo.join(', ')}...`
+        `Mengirim email via ${activeSenderAddress} ke ${effectiveTo.join(', ')}...`
       );
 
       const res = await sendVisitReportEmail({
@@ -504,6 +603,9 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         plainBody: body,
         htmlBody: finalHtml,
         attachments: activeAttachments,
+        senderName: activeSenderName,
+        replyTo: activeReplyTo,
+        senderEmailDisplay: activeSenderAddress,
         syncResult,
         onStageChange: (stage) => setSendStageText(stage),
       });
@@ -522,6 +624,14 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   };
 
   if (!isOpen) return null;
+
+  const isPersonalSenderActive = Boolean(isUsingPersonalGas || backendStatus?.isPersonalSender);
+  const displayedFromAddress = String(
+    backendStatus?.accountExecuting || VISIT_EMAIL_FROM_ADDRESS
+  ).trim();
+  const displayedFromLabel = isPersonalSenderActive
+    ? personalProfile?.displayName || backendStatus?.ownerName || data.visitorName || 'Email Pribadi'
+    : 'FMCU Regional Bestie';
 
   const isPreparingAnyAttachment = loadingPdfAtt || loadingCaAtt || loadingQscAtt;
   const formattedLastSentTime = lastSentLog?.sentAtIso
@@ -733,22 +843,49 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                       <h3 className="text-xs font-black tracking-wide uppercase text-white">
-                        Koneksi Pengirim Gmail ({VISIT_EMAIL_FROM_ADDRESS})
+                        {personalProfile
+                          ? `Koneksi Gmail Pribadi — ${personalProfile.displayName}`
+                          : `Koneksi Pengirim Gmail (${VISIT_EMAIL_FROM_ADDRESS})`}
                       </h3>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowSetupPanel(false)}
-                      className="text-[11px] text-slate-400 hover:text-white font-semibold cursor-pointer"
-                    >
-                      Sembunyikan
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {personalProfile && isUsingPersonalGas && (
+                        <button
+                          type="button"
+                          onClick={handleResetPersonalGasToRegional}
+                          className="text-[11px] text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
+                        >
+                          Pakai Regional
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowSetupPanel(false)}
+                        className="text-[11px] text-slate-400 hover:text-white font-semibold cursor-pointer"
+                      >
+                        Sembunyikan
+                      </button>
+                    </div>
                   </div>
 
                   <p className="text-[11px] text-slate-300 leading-relaxed">
-                    Tempel Web App URL <code className="text-amber-300">VisitEmailSender.gs</code>{' '}
-                    yang di-deploy menggunakan akun{' '}
-                    <strong className="text-emerald-300">{VISIT_EMAIL_FROM_ADDRESS}</strong>:
+                    {personalProfile ? (
+                      <>
+                        Tempel Web App URL{' '}
+                        <code className="text-amber-300">{personalProfile.scriptFileName}</code> yang
+                        di-deploy memakai akun Gmail pribadi{' '}
+                        <strong className="text-emerald-300">
+                          {personalProfile.displayName} (@familymartindonesia.com)
+                        </strong>
+                        . Email akan terkirim langsung dari akun pribadi + auto-CC arsip regional:
+                      </>
+                    ) : (
+                      <>
+                        Tempel Web App URL <code className="text-amber-300">VisitEmailSender.gs</code>{' '}
+                        yang di-deploy menggunakan akun{' '}
+                        <strong className="text-emerald-300">{VISIT_EMAIL_FROM_ADDRESS}</strong>:
+                      </>
+                    )}
                   </p>
 
                   <div className="flex flex-col sm:flex-row gap-2">
@@ -834,13 +971,29 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     Dari
                   </span>
                   <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 max-w-full">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-bold max-w-full ${
+                        isPersonalSenderActive
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-slate-100 border-slate-200 text-slate-800'
+                      }`}
+                    >
                       <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                      <span className="truncate">{VISIT_EMAIL_FROM_ADDRESS}</span>
+                      <span className="truncate">{displayedFromAddress}</span>
                     </span>
                     <span className="text-[11px] text-slate-400 hidden sm:inline">
-                      FMCU Regional Bestie
+                      {displayedFromLabel}
                     </span>
+                    {personalProfile && !isPersonalSenderActive && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSetupPanel(true)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10.5px] font-bold transition cursor-pointer"
+                        title={`Hubungkan GAS email pribadi khusus ${personalProfile.displayName}`}
+                      >
+                        <span>Hubungkan Gmail Pribadi</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1242,7 +1395,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                 </span>
               ) : (
                 <span className="truncate">
-                  Pengirim: <strong className="text-slate-700">{VISIT_EMAIL_FROM_ADDRESS}</strong>
+                  Pengirim: <strong className="text-slate-700">{displayedFromAddress}</strong>
                 </span>
               )}
             </div>
