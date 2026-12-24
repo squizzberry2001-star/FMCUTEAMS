@@ -131,12 +131,36 @@ function safeAlert_(msg) {
 
 // ============================================================================
 // 2. INSTANT WEBHOOK ENDPOINT (DIPANGGIL LANGSUNG DARI WEB APP FMCU TEAMS)
+//    Mendukung FULL REALTIME CRUD: CREATE, EDIT, DELETE, IMPORT, DRAFT,
+//    SUBMIT, EMAIL, ATTENDANCE (IN/OUT), KENDALA, RESCHEDULE & NSO (<1 DETIK!)
 // ============================================================================
 function doGet(e) {
+  var ssName = 'Visit Store Bestie';
+  try {
+    ssName = getTargetSpreadsheet_().getName();
+  } catch (err) {}
   return ContentService.createTextOutput(
     JSON.stringify({
+      ok: true,
       status: 'ONLINE',
+      version: '2.0.0-crud',
       service: 'FMCU Monitoring Auto-Sync Webhook',
+      spreadsheetId: CONFIG.SPREADSHEET_ID,
+      spreadsheetName: ssName,
+      supportedEvents: [
+        'agenda_created',
+        'agendas_batch_created',
+        'agenda_updated',
+        'agenda_deleted',
+        'schedules_synced',
+        'visit_draft_updated',
+        'visit_attendance',
+        'visit_kendala',
+        'visit_reschedule',
+        'visit_submitted',
+        'nso_exported',
+        'trigger_full_sync',
+      ],
       timestamp: new Date().toISOString(),
     })
   ).setMimeType(ContentService.MimeType.JSON);
@@ -150,34 +174,68 @@ function doPost(e) {
     const body = JSON.parse(rawBody);
     const eventType = String(body.event || body.action || '').trim();
 
+    if (eventType === 'ping' || eventType === 'status') {
+      return doGet(e);
+    }
+
     if (eventType === 'trigger_full_sync') {
       const summary = syncAllMonitoringRealtime();
-      return jsonResponse_({ status: 'SUCCESS', event: 'trigger_full_sync', summary: summary });
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: 'trigger_full_sync', summary: summary });
+    }
+
+    if (eventType === 'agenda_created') {
+      const result = handleInstantAgendaCreateWebhook_(body);
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
+    }
+
+    if (eventType === 'agendas_batch_created') {
+      const result = handleInstantAgendasBatchCreateWebhook_(body);
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
+    }
+
+    if (eventType === 'agenda_updated') {
+      const result = handleInstantAgendaUpdateWebhook_(body);
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
+    }
+
+    if (eventType === 'agenda_deleted') {
+      const result = handleInstantAgendaDeleteWebhook_(body);
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
+    }
+
+    if (eventType === 'schedules_synced') {
+      const result = handleInstantSchedulesSyncedWebhook_(body);
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
+    }
+
+    if (eventType === 'visit_draft_updated') {
+      const result = handleInstantVisitDraftWebhook_(body);
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
     }
 
     if (eventType === 'visit_attendance') {
       const result = handleInstantAttendanceWebhook_(body);
-      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
     }
 
     if (eventType === 'visit_kendala' || eventType === 'agenda_kendala' || eventType === 'visit_reschedule') {
       const result = handleInstantAgendaNoteWebhook_(body);
-      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
     }
 
     if (eventType === 'visit_submitted' || eventType === 'visit_updated') {
       const result = handleInstantVisitWebhook_(body);
-      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
     }
 
     if (eventType === 'nso_exported' || eventType === 'nso_updated') {
       const result = handleInstantNsoWebhook_(body);
-      return jsonResponse_({ status: 'SUCCESS', event: eventType, result: result });
+      return jsonResponse_({ ok: true, status: 'SUCCESS', event: eventType, result: result });
     }
 
-    return jsonResponse_({ status: 'IGNORED', message: 'Unknown event: ' + eventType });
+    return jsonResponse_({ ok: false, status: 'IGNORED', message: 'Unknown event: ' + eventType });
   } catch (err) {
-    return jsonResponse_({ status: 'ERROR', message: String(err && err.message ? err.message : err) });
+    return jsonResponse_({ ok: false, status: 'ERROR', message: String(err && err.message ? err.message : err) });
   } finally {
     try {
       lock.releaseLock();
@@ -706,6 +764,585 @@ function handleInstantNsoWebhook_(payload) {
 }
 
 // ============================================================================
+// 2B. INSTANT FULL CRUD HANDLERS (CREATE, EDIT, DELETE, BATCH, IMPORT & DRAFT)
+// ============================================================================
+function extractCleanStoreNameFromAgenda_(ag) {
+  if (!ag) return '-';
+  const cat = String(ag.category || '').toUpperCase();
+  if (cat === 'NSO') {
+    const title = String(ag.title || '').trim();
+    const cleaned = title
+      .replace(/^NSO\s+Simulasi\s+Reopening\s+/i, '')
+      .replace(/^Simulasi\s+NSO\s+/i, '')
+      .replace(/^NSO\s+/i, '')
+      .trim();
+    return cleaned || String(ag.storeName || ag.location || '-').trim() || '-';
+  }
+  const raw = String(ag.refStoreName || ag.storeName || ag.location || ag.title || '')
+    .replace(/^Visit\s*(Store|Toko)\s*[-–:]?\s*/i, '')
+    .trim();
+  return raw || '-';
+}
+
+function renumberSheetColumnA_(sheet) {
+  if (!sheet) return;
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 5) return;
+  const count = lastRow - 4;
+  const nums = [];
+  for (let i = 0; i < count; i++) {
+    nums.push([i + 1]);
+  }
+  sheet.getRange(5, 1, count, 1).setValues(nums);
+}
+
+function findVisitRowIndex_(visitSheet, date, pic, storeCode, storeName) {
+  if (!visitSheet) return { row: -1, values: null };
+  const lastRow = visitSheet.getLastRow();
+  if (lastRow < 5) return { row: -1, values: null };
+  const rows = visitSheet.getRange(5, 1, lastRow - 4, 15).getDisplayValues();
+  for (let i = 0; i < rows.length; i++) {
+    const rDate = toYmd_(rows[i][1]);
+    const rPic = rows[i][2];
+    const rCode = cleanStoreCode_(rows[i][3]);
+    const rStore = rows[i][4];
+    if (
+      rDate === date &&
+      picsMatch_(rPic, pic) &&
+      ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))
+    ) {
+      return { row: 5 + i, values: rows[i] };
+    }
+  }
+  return { row: -1, values: null };
+}
+
+function findNsoRowIndex_(nsoSheet, date, storeCode, storeName) {
+  if (!nsoSheet) return { row: -1, values: null };
+  const lastRow = nsoSheet.getLastRow();
+  if (lastRow < 5) return { row: -1, values: null };
+  const rows = nsoSheet.getRange(5, 1, lastRow - 4, 14).getDisplayValues();
+  for (let i = 0; i < rows.length; i++) {
+    const rDate = toYmd_(rows[i][1]);
+    const rCode = cleanStoreCode_(rows[i][2]);
+    const rStore = rows[i][3];
+    if (
+      rDate === date &&
+      ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))
+    ) {
+      return { row: 5 + i, values: rows[i] };
+    }
+  }
+  return { row: -1, values: null };
+}
+
+function deleteCombinedRow_(combinedSheet, date, pic, kategori, storeCode, storeName) {
+  if (!combinedSheet) return false;
+  const lastRow = combinedSheet.getLastRow();
+  if (lastRow < 5) return false;
+  const vals = combinedSheet.getRange(5, 1, lastRow - 4, 10).getDisplayValues();
+  for (let i = vals.length - 1; i >= 0; i--) {
+    const rDate = toYmd_(vals[i][0]);
+    if (
+      rDate === date &&
+      picsMatch_(vals[i][1], pic) &&
+      vals[i][2] === kategori &&
+      ((storeCode !== '-' && cleanStoreCode_(vals[i][3]) === storeCode) || storeNamesMatch_(vals[i][4], storeName))
+    ) {
+      combinedSheet.deleteRow(5 + i);
+      return true;
+    }
+  }
+  return false;
+}
+
+function upsertVisitAgendaInstant_(ss, visitSheet, combinedSheet, ag, prevMatch) {
+  const date = toYmd_(ag.date || ag.visitDate) || todayYmd_();
+  if (date < CONFIG.START_DATE_FILTER) return { skipped: true, reason: 'Before START_DATE_FILTER' };
+
+  const pic = String(ag.pic || ag.visitorName || '').trim() || '-';
+  const storeCode = cleanStoreCode_(ag.refStoreCode || ag.storeCode);
+  const storeName = extractCleanStoreNameFromAgenda_(ag);
+  const actualIn = String(ag.actualIn || '').trim();
+  const actualOut = String(ag.actualOut || '').trim();
+  const agendaNote = formatAgendaKendalaNote_(ag);
+  const today = todayYmd_();
+  const isFuture = date > today;
+
+  let hit = { row: -1, values: null };
+  if (prevMatch) {
+    hit = findVisitRowIndex_(visitSheet, prevMatch.date, prevMatch.pic, prevMatch.storeCode, prevMatch.storeName);
+  }
+  if (hit.row === -1) {
+    hit = findVisitRowIndex_(visitSheet, date, pic, storeCode, storeName);
+  }
+
+  const existing = hit.values;
+  const existingIn = existing ? String(existing[6] || '-').trim() : '-';
+  const existingOut = existing ? String(existing[7] || '-').trim() : '-';
+  const finalIn = actualIn || existingIn || '-';
+  const finalOut = actualOut || existingOut || '-';
+
+  const existingForm = existing ? String(existing[8] || '').trim() : '';
+  const existingEmail = existing ? String(existing[9] || '').trim() : '';
+  const existingEmailDate = existing ? String(existing[10] || '-').trim() : '-';
+  const existingPdfLabel = existing ? String(existing[11] || '').trim() : '';
+  const existingQscLabel = existing ? String(existing[12] || '-').trim() : '-';
+  const existingKet = existing ? String(existing[14] || '').trim() : '';
+
+  const hasProof = Boolean(
+    ag.completed ||
+    (finalIn && finalIn !== '-') ||
+    (finalOut && finalOut !== '-') ||
+    /SUBMITTED|DRAFT/i.test(existingForm) ||
+    /Sudah/i.test(existingEmail)
+  );
+
+  const statusAktual = hasProof
+    ? 'Visit Terlaksana'
+    : isFuture
+    ? 'Akan Datang'
+    : 'Terjadwal (Belum Konfirmasi)';
+  const statusForm =
+    existingForm && /SUBMITTED|DRAFT/i.test(existingForm)
+      ? existingForm
+      : isFuture
+      ? 'Akan Datang'
+      : 'Belum Isi di App';
+  const statusEmail =
+    existingEmail && /Sudah/i.test(existingEmail)
+      ? existingEmail
+      : isFuture
+      ? 'Akan Datang'
+      : 'Belum Email';
+  const finalKet = mergeKeteranganWithAgendaNote_(
+    existingKet && existingKet !== 'Jadwal mendatang'
+      ? existingKet
+      : isFuture
+      ? 'Jadwal mendatang'
+      : 'Sync realtime jadwal dari Web App',
+    agendaNote
+  );
+
+  let targetRow = hit.row;
+  if (targetRow === -1) {
+    targetRow = Math.max(4, visitSheet.getLastRow()) + 1;
+    visitSheet.getRange(targetRow, 1, 1, 11).setValues([
+      [targetRow - 4, date, pic, storeCode, storeName, statusAktual, finalIn, finalOut, statusForm, statusEmail, existingEmailDate || '-'],
+    ]);
+    visitSheet.getRange(targetRow, 4).setNumberFormat('@').setValue(storeCode);
+    visitSheet.getRange(targetRow, 12, 1, 2).setValues([[isFuture ? '-' : 'Belum di Drive', '-']]);
+    visitSheet.getRange(targetRow, 14).insertCheckboxes().setValue(false);
+    visitSheet.getRange(targetRow, 15).setValue(finalKet);
+  } else {
+    visitSheet.getRange(targetRow, 2, 1, 10).setValues([
+      [date, pic, storeCode, storeName, statusAktual, finalIn, finalOut, statusForm, statusEmail, existingEmailDate || '-'],
+    ]);
+    visitSheet.getRange(targetRow, 4).setNumberFormat('@').setValue(storeCode);
+    if (!existingPdfLabel || existingPdfLabel === '-') {
+      visitSheet.getRange(targetRow, 12).setValue(isFuture ? '-' : 'Belum di Drive');
+    }
+    if (!existingQscLabel) {
+      visitSheet.getRange(targetRow, 13).setValue('-');
+    }
+    visitSheet.getRange(targetRow, 15).setValue(finalKet);
+  }
+
+  // Jika key lama (tanggal / PIC / toko) berubah saat edit, hapus baris lama di Rekap Gabungan
+  if (
+    prevMatch &&
+    (prevMatch.date !== date || !picsMatch_(prevMatch.pic, pic) || !storeNamesMatch_(prevMatch.storeName, storeName))
+  ) {
+    deleteCombinedRow_(combinedSheet, prevMatch.date, prevMatch.pic, 'Visit Store', prevMatch.storeCode, prevMatch.storeName);
+  }
+
+  const detParts = [];
+  if (finalIn !== '-') detParts.push('IN ' + finalIn);
+  if (finalOut !== '-') detParts.push('OUT ' + finalOut);
+  if (statusForm && !/belum isi|akan datang|-/i.test(statusForm)) detParts.push(statusForm);
+
+  let statusRingkas = 'Belum Report / Pending';
+  if (/Sudah/i.test(statusEmail)) statusRingkas = 'Sudah Report / PDF';
+  else if (isFuture && !hasProof) statusRingkas = 'Akan Datang';
+
+  const existingPdfUrl =
+    targetRow !== -1 && visitSheet.getRange(targetRow, 12).getRichTextValue()
+      ? String(visitSheet.getRange(targetRow, 12).getRichTextValue().getLinkUrl() || '')
+      : '';
+
+  upsertCombinedRow_(combinedSheet, {
+    date: date,
+    pic: pic,
+    kategori: 'Visit Store',
+    storeCode: storeCode,
+    storeName: storeName,
+    statusAktual: statusAktual,
+    detailAktual: detParts.join(' | ') || statusEmail,
+    statusRingkas: statusRingkas,
+    pdfUrl: existingPdfUrl,
+    keterangan: finalKet,
+  });
+
+  ensureUserInDashboard_(ss, pic);
+  return { action: hit.row === -1 ? 'inserted_visit' : 'updated_visit', row: targetRow, storeName: storeName };
+}
+
+function upsertNsoAgendaInstant_(ss, nsoSheet, combinedSheet, ag, prevMatch) {
+  if (!nsoSheet) return { skipped: true, reason: 'NSO tab missing' };
+  const date = toYmd_(ag.date) || todayYmd_();
+  if (date < CONFIG.START_DATE_FILTER) return { skipped: true, reason: 'Before START_DATE_FILTER' };
+
+  const pic = String(ag.pic || '').trim() || '-';
+  const storeCode = cleanStoreCode_(ag.refStoreCode || ag.storeCode);
+  const storeName = extractCleanStoreNameFromAgenda_(ag);
+  const jenisAgenda = /reopening/i.test(String(ag.title || '')) ? 'NSO Reopening' : 'Simulasi NSO';
+  const agendaNote = formatAgendaKendalaNote_(ag);
+  const today = todayYmd_();
+  const isFuture = date > today;
+
+  let hit = { row: -1, values: null };
+  if (prevMatch) {
+    hit = findNsoRowIndex_(nsoSheet, prevMatch.date, prevMatch.storeCode, prevMatch.storeName);
+  }
+  if (hit.row === -1) {
+    hit = findNsoRowIndex_(nsoSheet, date, storeCode, storeName);
+  }
+
+  let targetRow = hit.row;
+  let existingPdfUrl = '';
+  let finalKet = agendaNote || (isFuture ? 'Jadwal mendatang' : 'Belum ada form NSO & belum ada PDF di Drive');
+
+  if (targetRow === -1) {
+    targetRow = Math.max(4, nsoSheet.getLastRow()) + 1;
+    nsoSheet.getRange(targetRow, 1, 1, 11).setValues([
+      [
+        targetRow - 4,
+        date,
+        storeCode,
+        storeName,
+        jenisAgenda,
+        pic,
+        '-',
+        isFuture ? 'Akan Datang' : 'Belum Isi di App',
+        '-',
+        '-',
+        isFuture ? 'Akan Datang' : 'Belum di Drive',
+      ],
+    ]);
+    nsoSheet.getRange(targetRow, 3).setNumberFormat('@').setValue(storeCode);
+    nsoSheet.getRange(targetRow, 12).setValue(isFuture ? '-' : 'Belum di Drive');
+    nsoSheet.getRange(targetRow, 13).insertCheckboxes().setValue(false);
+    nsoSheet.getRange(targetRow, 14).setValue(finalKet);
+  } else {
+    const existing = hit.values;
+    const oldPics = String(existing[5] || '')
+      .split(',')
+      .map(function (p) { return p.trim(); })
+      .filter(function (p) { return p && p !== '-'; });
+    if (prevMatch && prevMatch.pic && !picsMatch_(prevMatch.pic, pic)) {
+      for (let i = oldPics.length - 1; i >= 0; i--) {
+        if (picsMatch_(oldPics[i], prevMatch.pic)) oldPics.splice(i, 1);
+      }
+    }
+    if (pic !== '-' && !oldPics.some(function (p) { return picsMatch_(p, pic); })) {
+      oldPics.push(pic);
+    }
+    finalKet = mergeKeteranganWithAgendaNote_(existing[13] || '', agendaNote);
+    nsoSheet.getRange(targetRow, 2, 1, 5).setValues([[date, storeCode, storeName, jenisAgenda, oldPics.join(', ') || pic]]);
+    nsoSheet.getRange(targetRow, 3).setNumberFormat('@').setValue(storeCode);
+    nsoSheet.getRange(targetRow, 14).setValue(finalKet);
+    const rtv = nsoSheet.getRange(targetRow, 12).getRichTextValue();
+    existingPdfUrl = rtv ? String(rtv.getLinkUrl() || '') : '';
+  }
+
+  if (
+    prevMatch &&
+    (prevMatch.date !== date || !picsMatch_(prevMatch.pic, pic) || !storeNamesMatch_(prevMatch.storeName, storeName))
+  ) {
+    deleteCombinedRow_(combinedSheet, prevMatch.date, prevMatch.pic, 'NSO', prevMatch.storeCode, prevMatch.storeName);
+  }
+
+  upsertCombinedRow_(combinedSheet, {
+    date: date,
+    pic: pic,
+    kategori: 'NSO',
+    storeCode: storeCode,
+    storeName: storeName,
+    statusAktual: jenisAgenda,
+    detailAktual: isFuture ? 'Akan Datang' : 'Belum Isi',
+    statusRingkas: existingPdfUrl ? 'Sudah Report / PDF' : isFuture ? 'Akan Datang' : 'Belum Report / Pending',
+    pdfUrl: existingPdfUrl,
+    keterangan: finalKet,
+  });
+
+  ensureUserInDashboard_(ss, pic);
+  return { action: hit.row === -1 ? 'inserted_nso' : 'updated_nso', row: targetRow, storeName: storeName };
+}
+
+function deleteAgendaInstant_(visitSheet, nsoSheet, combinedSheet, ag) {
+  if (!ag) return { deleted: false, reason: 'Empty agenda' };
+  const category = String(ag.category || '').toUpperCase();
+  const date = toYmd_(ag.date || ag.visitDate);
+  const pic = String(ag.pic || ag.visitorName || '').trim();
+  const storeCode = cleanStoreCode_(ag.refStoreCode || ag.storeCode);
+  const storeName = extractCleanStoreNameFromAgenda_(ag);
+  if (!date) return { deleted: false, reason: 'No date' };
+
+  if (category === 'VISIT') {
+    const hit = findVisitRowIndex_(visitSheet, date, pic, storeCode, storeName);
+    let removedMain = false;
+    if (hit.row !== -1) {
+      visitSheet.deleteRow(hit.row);
+      renumberSheetColumnA_(visitSheet);
+      removedMain = true;
+    }
+    const removedComb = deleteCombinedRow_(combinedSheet, date, pic, 'Visit Store', storeCode, storeName);
+    return { deleted: removedMain || removedComb, category: 'VISIT', storeName: storeName, removedMain: removedMain, removedComb: removedComb };
+  }
+
+  if (category === 'NSO' && nsoSheet) {
+    const hit = findNsoRowIndex_(nsoSheet, date, storeCode, storeName);
+    let removedMain = false;
+    if (hit.row !== -1) {
+      const existingPics = String(hit.values[5] || '')
+        .split(',')
+        .map(function (p) { return p.trim(); })
+        .filter(Boolean);
+      const remainingPics = pic
+        ? existingPics.filter(function (p) { return !picsMatch_(p, pic); })
+        : [];
+      if (remainingPics.length === 0) {
+        nsoSheet.deleteRow(hit.row);
+        renumberSheetColumnA_(nsoSheet);
+      } else {
+        nsoSheet.getRange(hit.row, 6).setValue(remainingPics.join(', '));
+      }
+      removedMain = true;
+    }
+    const removedComb = deleteCombinedRow_(combinedSheet, date, pic, 'NSO', storeCode, storeName);
+    return { deleted: removedMain || removedComb, category: 'NSO', storeName: storeName, removedMain: removedMain, removedComb: removedComb };
+  }
+
+  return { deleted: false, reason: 'Non-monitored category: ' + category };
+}
+
+function handleInstantAgendaCreateWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const nsoSheet = ss.getSheetByName(CONFIG.TABS.NSO);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  const ag = payload.agenda || payload;
+  const cat = String(ag.category || '').toUpperCase();
+
+  let res;
+  if (cat === 'VISIT') {
+    res = upsertVisitAgendaInstant_(ss, visitSheet, combinedSheet, ag, null);
+    stampRealtimeHeader_(visitSheet, 'visit');
+    stampRealtimeHeader_(combinedSheet, 'combined');
+  } else if (cat === 'NSO') {
+    res = upsertNsoAgendaInstant_(ss, nsoSheet, combinedSheet, ag, null);
+    stampRealtimeHeader_(nsoSheet, 'nso');
+    stampRealtimeHeader_(combinedSheet, 'combined');
+  } else {
+    res = { skipped: true, reason: 'Category ' + cat + ' not in Visit/NSO tabs' };
+  }
+  return res;
+}
+
+function handleInstantAgendasBatchCreateWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const nsoSheet = ss.getSheetByName(CONFIG.TABS.NSO);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  const list = Array.isArray(payload.agendas) ? payload.agendas : [];
+  let visitTouched = 0;
+  let nsoTouched = 0;
+
+  list.forEach(function (ag) {
+    if (!ag) return;
+    const cat = String(ag.category || '').toUpperCase();
+    if (cat === 'VISIT') {
+      upsertVisitAgendaInstant_(ss, visitSheet, combinedSheet, ag, null);
+      visitTouched++;
+    } else if (cat === 'NSO') {
+      upsertNsoAgendaInstant_(ss, nsoSheet, combinedSheet, ag, null);
+      nsoTouched++;
+    }
+  });
+
+  if (visitTouched > 0) stampRealtimeHeader_(visitSheet, 'visit');
+  if (nsoTouched > 0) stampRealtimeHeader_(nsoSheet, 'nso');
+  if (visitTouched > 0 || nsoTouched > 0) stampRealtimeHeader_(combinedSheet, 'combined');
+  return { action: 'batch_created', visitTouched: visitTouched, nsoTouched: nsoTouched };
+}
+
+function handleInstantAgendaUpdateWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const nsoSheet = ss.getSheetByName(CONFIG.TABS.NSO);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  const ag = payload.agenda || payload;
+  const prev = payload.previousAgenda || null;
+  const newCat = String(ag.category || '').toUpperCase();
+  const oldCat = prev ? String(prev.category || newCat).toUpperCase() : newCat;
+
+  const prevMatch = prev
+    ? {
+        date: toYmd_(prev.date || prev.visitDate),
+        pic: String(prev.pic || prev.visitorName || '').trim(),
+        storeCode: cleanStoreCode_(prev.refStoreCode || prev.storeCode),
+        storeName: extractCleanStoreNameFromAgenda_(prev),
+      }
+    : null;
+
+  let res = { action: 'noop' };
+
+  // Jika kategori berubah dari VISIT/NSO ke kategori lain -> hapus baris lama dulu agar tidak duplikat/nyangkut!
+  if (prev && oldCat !== newCat && (oldCat === 'VISIT' || oldCat === 'NSO')) {
+    deleteAgendaInstant_(visitSheet, nsoSheet, combinedSheet, prev);
+    if (oldCat === 'VISIT') stampRealtimeHeader_(visitSheet, 'visit');
+    if (oldCat === 'NSO') stampRealtimeHeader_(nsoSheet, 'nso');
+  }
+
+  if (newCat === 'VISIT') {
+    res = upsertVisitAgendaInstant_(ss, visitSheet, combinedSheet, ag, oldCat === 'VISIT' ? prevMatch : null);
+    stampRealtimeHeader_(visitSheet, 'visit');
+    stampRealtimeHeader_(combinedSheet, 'combined');
+  } else if (newCat === 'NSO') {
+    res = upsertNsoAgendaInstant_(ss, nsoSheet, combinedSheet, ag, oldCat === 'NSO' ? prevMatch : null);
+    stampRealtimeHeader_(nsoSheet, 'nso');
+    stampRealtimeHeader_(combinedSheet, 'combined');
+  } else if (prev && (oldCat === 'VISIT' || oldCat === 'NSO')) {
+    stampRealtimeHeader_(combinedSheet, 'combined');
+    res = { action: 'removed_after_category_change', from: oldCat, to: newCat };
+  }
+
+  return res;
+}
+
+function handleInstantAgendaDeleteWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const nsoSheet = ss.getSheetByName(CONFIG.TABS.NSO);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  const ag = payload.agenda || payload;
+  const res = deleteAgendaInstant_(visitSheet, nsoSheet, combinedSheet, ag);
+  const cat = String(ag.category || '').toUpperCase();
+  if (cat === 'VISIT') stampRealtimeHeader_(visitSheet, 'visit');
+  if (cat === 'NSO') stampRealtimeHeader_(nsoSheet, 'nso');
+  if (res.deleted) stampRealtimeHeader_(combinedSheet, 'combined');
+  return res;
+}
+
+function handleInstantSchedulesSyncedWebhook_(payload) {
+  const added = Array.isArray(payload.addedAgendas) ? payload.addedAgendas : [];
+  const removed = Array.isArray(payload.removedAgendas) ? payload.removedAgendas : [];
+  const relevantAdded = added.filter(function (a) {
+    const c = String((a && a.category) || '').toUpperCase();
+    return c === 'VISIT' || c === 'NSO';
+  });
+  const relevantRemoved = removed.filter(function (a) {
+    const c = String((a && a.category) || '').toUpperCase();
+    return c === 'VISIT' || c === 'NSO';
+  });
+
+  // Jika impor Excel besar (> 35 perubahan), langsung jalankan rekonsiliasi penuh agar 100% akurat
+  if (relevantAdded.length + relevantRemoved.length > 35 || (relevantAdded.length === 0 && relevantRemoved.length === 0)) {
+    return { action: 'full_reconcile', summary: syncAllMonitoringRealtime() };
+  }
+
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const nsoSheet = ss.getSheetByName(CONFIG.TABS.NSO);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+
+  relevantRemoved.forEach(function (ag) {
+    deleteAgendaInstant_(visitSheet, nsoSheet, combinedSheet, ag);
+  });
+  relevantAdded.forEach(function (ag) {
+    const c = String(ag.category || '').toUpperCase();
+    if (c === 'VISIT') upsertVisitAgendaInstant_(ss, visitSheet, combinedSheet, ag, null);
+    else if (c === 'NSO') upsertNsoAgendaInstant_(ss, nsoSheet, combinedSheet, ag, null);
+  });
+
+  stampRealtimeHeader_(visitSheet, 'visit');
+  stampRealtimeHeader_(nsoSheet, 'nso');
+  stampRealtimeHeader_(combinedSheet, 'combined');
+  return { action: 'delta_synced', added: relevantAdded.length, removed: relevantRemoved.length };
+}
+
+function handleInstantVisitDraftWebhook_(payload) {
+  const ss = getTargetSpreadsheet_();
+  const visitSheet = ss.getSheetByName(CONFIG.TABS.VISIT);
+  const combinedSheet = ss.getSheetByName(CONFIG.TABS.COMBINED);
+  if (!visitSheet || !combinedSheet) return { skipped: true, reason: 'Target tabs not found' };
+
+  const date = toYmd_(payload.visitDate || payload.date) || todayYmd_();
+  const pic = String(payload.visitorName || payload.pic || '').trim() || '-';
+  const storeCode = cleanStoreCode_(payload.storeCode);
+  const storeName = String(payload.storeName || '-').trim();
+  const actualIn = String(payload.actualIn || '').trim();
+  const actualOut = String(payload.actualOut || '').trim();
+  const obsCount = Number(payload.obsCount || 0);
+  const photoCount = Number(payload.photoCount || 0);
+  const isSubmitted = String(payload.status || '').toUpperCase() === 'SUBMITTED';
+
+  const hit = findVisitRowIndex_(visitSheet, date, pic, storeCode, storeName);
+  const existing = hit.values;
+  const existingForm = existing ? String(existing[8] || '') : '';
+  const keepSubmitted = isSubmitted || /^SUBMITTED/i.test(existingForm);
+  const statusForm = (keepSubmitted ? 'SUBMITTED' : 'DRAFT') + ' (' + obsCount + ' Obs, ' + photoCount + ' Foto)';
+  const finalIn = actualIn || (existing && existing[6]) || '-';
+  const finalOut = actualOut || (existing && existing[7]) || '-';
+  const existingEmail = existing ? String(existing[9] || 'Belum Email') : 'Belum Email';
+  const existingEmailDate = existing ? String(existing[10] || '-') : '-';
+  const preservedNote = existing ? extractPreservedAgendaNotes_(existing[14]) : '';
+  const ket = mergeKeteranganWithAgendaNote_(
+    obsCount + ' temuan, ' + photoCount + ' foto' + (finalOut === '-' ? ' | Sedang Visit di Lokasi' : ''),
+    preservedNote
+  );
+
+  let targetRow = hit.row;
+  if (targetRow === -1) {
+    targetRow = Math.max(4, visitSheet.getLastRow()) + 1;
+    visitSheet.getRange(targetRow, 1, 1, 11).setValues([
+      [targetRow - 4, date, pic, storeCode, storeName, 'Visit Terlaksana', finalIn, finalOut, statusForm, existingEmail, existingEmailDate],
+    ]);
+    visitSheet.getRange(targetRow, 4).setNumberFormat('@').setValue(storeCode);
+    visitSheet.getRange(targetRow, 12, 1, 2).setValues([['Belum di Drive', '-']]);
+    visitSheet.getRange(targetRow, 14).insertCheckboxes().setValue(false);
+    visitSheet.getRange(targetRow, 15).setValue(ket);
+  } else {
+    visitSheet.getRange(targetRow, 6, 1, 4).setValues([['Visit Terlaksana', finalIn, finalOut, statusForm]]);
+    visitSheet.getRange(targetRow, 15).setValue(ket);
+  }
+
+  const rtv = visitSheet.getRange(targetRow, 12).getRichTextValue();
+  const existingPdfUrl = rtv ? String(rtv.getLinkUrl() || '') : '';
+
+  upsertCombinedRow_(combinedSheet, {
+    date: date,
+    pic: pic,
+    kategori: 'Visit Store',
+    storeCode: storeCode,
+    storeName: storeName,
+    statusAktual: 'Visit Terlaksana',
+    detailAktual:
+      (finalIn !== '-' ? 'IN ' + finalIn + ' | ' : '') +
+      (finalOut !== '-' ? 'OUT ' + finalOut + ' | ' : '') +
+      statusForm,
+    statusRingkas: /Sudah/i.test(existingEmail) ? 'Sudah Report / PDF' : 'Belum Report / Pending',
+    pdfUrl: existingPdfUrl,
+    keterangan: ket,
+  });
+
+  stampRealtimeHeader_(visitSheet, 'visit');
+  stampRealtimeHeader_(combinedSheet, 'combined');
+  ensureUserInDashboard_(ss, pic);
+  return { action: hit.row === -1 ? 'inserted_draft' : 'updated_draft', row: targetRow, storeName: storeName };
+}
+
+// ============================================================================
 // 3. FULL REALTIME AUTO-SYNC ENGINE (JADWAL + D1/GAS + FIRESTORE + DRIVE + GMAIL)
 // ============================================================================
 function syncAllMonitoringRealtime() {
@@ -788,13 +1425,8 @@ function fetchGasCollection_(collection) {
 }
 
 function fetchMergedSchedules_() {
-  const byId = {};
-  const gasList = fetchGasCollection_('schedules');
-  gasList.forEach(function (s) {
-    if (s && s.id) byId[String(s.id)] = s;
-  });
-
-  // PRIMARY: Cloudflare D1 'schedules' (berisi seluruh jadwal live + multi-store + Actual IN/OUT terbaru!)
+  // PRIMARY: Cloudflare D1 'schedules' adalah Source of Truth live (CREATE, EDIT & DELETE akurat!).
+  // Jangan campur ulang jadwal GAS lama jika D1 sukses agar agenda yang sudah dihapus tidak muncul kembali.
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = UrlFetchApp.fetch(CONFIG.D1_API_URL + '?t=' + Date.now(), {
@@ -806,10 +1438,7 @@ function fetchMergedSchedules_() {
       if (res.getResponseCode() === 200) {
         const json = JSON.parse(res.getContentText());
         if (json && Array.isArray(json.data) && json.data.length > 0) {
-          json.data.forEach(function (s) {
-            if (s && s.id) byId[String(s.id)] = s;
-          });
-          break;
+          return json.data.filter(function (s) { return s && s.id; });
         }
       }
     } catch (e) {
@@ -817,7 +1446,8 @@ function fetchMergedSchedules_() {
     }
     Utilities.sleep(800);
   }
-  return Object.keys(byId).map(function (k) { return byId[k]; });
+  // Fallback ke GAS Vault HANYA jika D1 sedang tidak bisa diakses
+  return fetchGasCollection_('schedules');
 }
 
 function nowWibLabel_() {
@@ -834,27 +1464,21 @@ function stampRealtimeHeader_(sheet, kind) {
   const label = nowWibLabel_();
   if (kind === 'visit') {
     sheet.getRange('A2').setValue(
-      'Periode: 2 Nov - 27 Des 2026 | Update Realtime: ' + label + ' | Sumber: D1 Live + App + Drive + Gmail | Klik "Buka PDF Laporan" / "Buka PDF QSC"'
+      'Periode: Mulai Nov 2026 (Live) | Update Realtime: ' + label + ' | Sumber: D1 Live + App + Drive + Gmail | Klik "Buka PDF Laporan" / "Buka PDF QSC"'
     );
   } else if (kind === 'nso') {
     sheet.getRange('A2').setValue(
-      'Periode: 3 Nov - 27 Des 2026 | Update Realtime: ' + label + ' | Sumber: Jadwal D1 Live + Firebase Firestore NSO + Google Drive'
+      'Periode: Mulai Nov 2026 (Live) | Update Realtime: ' + label + ' | Sumber: Jadwal D1 Live + Firebase Firestore NSO + Google Drive'
     );
   } else if (kind === 'combined') {
     sheet.getRange('A2').setValue(
-      'Periode: 2 Nov - 27 Des 2026 | Update Realtime: ' + label + ' | Urutan terbaru di atas | Sumber Engine Dashboard Interaktif'
+      'Periode: Mulai Nov 2026 (Live) | Update Realtime: ' + label + ' | Urutan terbaru di atas | Sumber Engine Dashboard Interaktif'
     );
   }
 }
 
 function fetchMergedVisitReports_() {
-  const byAgenda = {};
-  const gasList = fetchGasCollection_('visit_reports');
-  gasList.forEach(function (r) {
-    if (r && r.agendaId) byAgenda[String(r.agendaId)] = r;
-  });
-
-  // Primary Cloudflare D1 'reports' (retry 2x jika sesaat 503)
+  // PRIMARY: Cloudflare D1 'reports' (~1.2 MB, ~500ms!) — hindari menarik 22 MB GAS Vault jika D1 sehat
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = UrlFetchApp.fetch(CONFIG.D1_API_URL + '?t=' + Date.now(), {
@@ -865,7 +1489,8 @@ function fetchMergedVisitReports_() {
       });
       if (res.getResponseCode() === 200) {
         const json = JSON.parse(res.getContentText());
-        if (json && Array.isArray(json.data)) {
+        if (json && Array.isArray(json.data) && json.data.length > 0) {
+          const byAgenda = {};
           json.data.forEach(function (r) {
             if (!r || !r.agendaId) return;
             const k = String(r.agendaId);
@@ -873,15 +1498,16 @@ function fetchMergedVisitReports_() {
               byAgenda[k] = r;
             }
           });
-          break;
+          return Object.keys(byAgenda).map(function (k) { return byAgenda[k]; });
         }
       }
     } catch (e) {
       Logger.log('D1 reports attempt ' + attempt + ' warn: ' + e);
     }
-    Utilities.sleep(1000);
+    Utilities.sleep(800);
   }
-  return Object.keys(byAgenda).map(function (k) { return byAgenda[k]; });
+  // Fallback ke GAS Vault HANYA jika D1 gagal
+  return fetchGasCollection_('visit_reports');
 }
 
 function fetchFirestoreNsoDocs_() {

@@ -11,6 +11,12 @@ import {
   Cloud,
   X,
   SlidersHorizontal,
+  FileSpreadsheet,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+  Check,
+  Zap,
 } from 'lucide-react';
 import {
   UnifiedWebReport,
@@ -18,6 +24,15 @@ import {
   formatDisplayDateShort,
 } from './adminTypes';
 import { AdminMobileSheet } from './AdminMobileSheet';
+import {
+  MONITORING_SPREADSHEET_URL,
+  MonitoringSheetStatus,
+  checkMonitoringSheetStatus,
+  getMonitoringSheetWebhookUrl,
+  loadSharedMonitoringWebhookUrl,
+  saveSharedMonitoringWebhookUrl,
+  triggerMonitoringSheetFullSync,
+} from '../../services/monitoringSheetSyncService';
 
 interface AdminReportsSheetViewProps {
   reports: UnifiedWebReport[];
@@ -43,6 +58,89 @@ export const AdminReportsSheetView: React.FC<AdminReportsSheetViewProps> = ({
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [page, setPage] = useState(1);
   const [showMobileFilter, setShowMobileFilter] = useState(false);
+
+  // Realtime Monitoring Spreadsheet ("Visit Store Bestie") Connection & Sync Modal
+  const [showSheetModal, setShowSheetModal] = useState(false);
+  const [sheetWebhookDraft, setSheetWebhookDraft] = useState(() => getMonitoringSheetWebhookUrl());
+  const [sheetStatus, setSheetStatus] = useState<MonitoringSheetStatus | null>(null);
+  const [isCheckingSheet, setIsCheckingSheet] = useState(false);
+  const [isFullSyncingSheet, setIsFullSyncingSheet] = useState(false);
+  const [sheetActionMsg, setSheetActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadSharedMonitoringWebhookUrl(false).then(async (url) => {
+      if (!active) return;
+      if (url) {
+        setSheetWebhookDraft(url);
+        const st = await checkMonitoringSheetStatus(url);
+        if (active) setSheetStatus(st);
+      } else {
+        setSheetStatus({
+          ok: false,
+          configured: false,
+          online: false,
+          webhookUrl: '',
+          message: 'Belum dihubungkan ke MonitoringAutoSync.gs',
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleTestAndSaveSheetWebhook = async () => {
+    const trimmed = sheetWebhookDraft.trim();
+    setSheetActionMsg(null);
+    setIsCheckingSheet(true);
+    try {
+      const st = await checkMonitoringSheetStatus(trimmed);
+      setSheetStatus(st);
+      if (!st.online) {
+        setSheetActionMsg({
+          type: 'error',
+          text: st.message || 'Gagal terhubung ke GAS MonitoringAutoSync.gs.',
+        });
+        return;
+      }
+      const saved = await saveSharedMonitoringWebhookUrl(trimmed, 'Admin FMCU');
+      setSheetActionMsg({
+        type: 'success',
+        text: saved.sharedSaved
+          ? st.supportsFullCrud
+            ? 'Terhubung & tersimpan global untuk semua user (Full CRUD Realtime aktif!).'
+            : 'Terhubung & tersimpan global. Update script MonitoringAutoSync.gs v2 agar Edit/Delete juga instant.'
+          : saved.error || 'Tersimpan lokal di perangkat ini.',
+      });
+    } finally {
+      setIsCheckingSheet(false);
+    }
+  };
+
+  const handleTriggerSheetFullSync = async () => {
+    setSheetActionMsg(null);
+    setIsFullSyncingSheet(true);
+    try {
+      const res = await triggerMonitoringSheetFullSync(sheetWebhookDraft.trim() || undefined);
+      if (res.ok) {
+        const s = res.summary;
+        setSheetActionMsg({
+          type: 'success',
+          text: s
+            ? `Sync Penuh sukses (${s.syncedAt || 'WIB'}): ${s.visitCount ?? 0} Visit, ${s.nsoCount ?? 0} NSO, ${s.drivePdfsFound ?? 0} PDF Drive.`
+            : 'Spreadsheet Visit Store Bestie berhasil disinkronkan penuh!',
+        });
+      } else {
+        setSheetActionMsg({
+          type: 'error',
+          text: res.message || 'Gagal menjalankan sync penuh ke Spreadsheet.',
+        });
+      }
+    } finally {
+      setIsFullSyncingSheet(false);
+    }
+  };
 
   const activeFilterCount =
     (sourceFilter !== 'ALL' ? 1 : 0) +
@@ -189,6 +287,27 @@ export const AdminReportsSheetView: React.FC<AdminReportsSheetViewProps> = ({
 
             <button
               type="button"
+              onClick={() => {
+                setSheetActionMsg(null);
+                setShowSheetModal(true);
+              }}
+              className={`h-9 w-9 rounded-lg border flex items-center justify-center shrink-0 cursor-pointer relative ${
+                sheetStatus?.online
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-amber-200 bg-amber-50 text-amber-700'
+              }`}
+              title="Koneksi Spreadsheet Realtime (Visit Store Bestie)"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span
+                className={`absolute top-1 right-1 w-1.5 h-1.5 rounded-full ${
+                  sheetStatus?.online ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
               onClick={onRefresh}
               disabled={isRefreshing}
               className="h-9 w-9 rounded-lg border border-slate-200 bg-white text-slate-700 flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
@@ -252,6 +371,28 @@ export const AdminReportsSheetView: React.FC<AdminReportsSheetViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSheetActionMsg(null);
+                setShowSheetModal(true);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                sheetStatus?.online
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+              }`}
+              title="Kelola koneksi realtime Spreadsheet Visit Store Bestie"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  sheetStatus?.online ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
+                }`}
+              />
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{sheetStatus?.online ? 'Sheet Realtime' : 'Hubungkan Sheet'}</span>
+            </button>
+
             <button
               type="button"
               onClick={onRefresh}
@@ -661,6 +802,162 @@ export const AdminReportsSheetView: React.FC<AdminReportsSheetViewProps> = ({
           </div>
         </div>
       </AdminMobileSheet>
+
+      {/* Realtime Monitoring Spreadsheet ("Visit Store Bestie") Setup & Full Sync Modal */}
+      {showSheetModal && (
+        <div
+          onClick={() => !isFullSyncingSheet && setShowSheetModal(false)}
+          className="fixed inset-0 z-[100000] bg-slate-950/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-4 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-300" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold truncate">Koneksi Spreadsheet Realtime</h3>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    Visit Store Bestie • Auto Create, Edit & Delete
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isFullSyncingSheet}
+                onClick={() => setShowSheetModal(false)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5 text-xs">
+              {/* Current status pill */}
+              <div
+                className={`p-3 rounded-xl border flex items-start justify-between gap-2.5 ${
+                  sheetStatus?.online
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-900'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  {sheetStatus?.online ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="font-bold">
+                      {sheetStatus?.online
+                        ? sheetStatus.supportsFullCrud
+                          ? 'Terhubung Aktif (v2.0 Full CRUD Realtime)'
+                          : 'Terhubung Aktif (Perlu Update Script v2 untuk Edit/Delete)'
+                        : 'Webhook Spreadsheet Belum Terhubung'}
+                    </div>
+                    <p className="text-[11px] opacity-85 mt-0.5 leading-relaxed">
+                      {sheetStatus?.online
+                        ? 'Setiap buat jadwal, edit, hapus, check-in/out, isi draft, submit, email, dan NSO otomatis memperbarui Spreadsheet secara realtime.'
+                        : 'Tempel URL Web App hasil deploy MonitoringAutoSync.gs di bawah agar semua user otomatis tersinkron realtime ke Visit Store Bestie.'}
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href={MONITORING_SPREADSHEET_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 font-semibold text-[11px] shrink-0"
+                >
+                  <span>Buka Sheet</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
+              {/* Webhook URL input */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-slate-700">
+                  URL Web App Google Apps Script (`MonitoringAutoSync.gs`)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={sheetWebhookDraft}
+                    onChange={(e) => setSheetWebhookDraft(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    className="flex-1 h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs text-slate-800 focus:outline-none focus:border-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleTestAndSaveSheetWebhook}
+                    disabled={isCheckingSheet || !sheetWebhookDraft.trim()}
+                    className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {isCheckingSheet ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>Tes & Simpan</span>
+                  </button>
+                </div>
+                <p className="text-[10.5px] text-slate-500">
+                  Menyimpan sekali di sini otomatis aktif di semua HP & Laptop user (tanpa perlu edit Vercel).
+                </p>
+              </div>
+
+              {sheetActionMsg && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] font-semibold flex items-start gap-2 ${
+                    sheetActionMsg.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {sheetActionMsg.type === 'success' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  )}
+                  <span>{sheetActionMsg.text}</span>
+                </div>
+              )}
+
+              {/* Actions */}
+              <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={handleTriggerSheetFullSync}
+                  disabled={isFullSyncingSheet || !sheetStatus?.online}
+                  className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {isFullSyncingSheet ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Menyinkronkan Penuh...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Zap className="w-3.5 h-3.5" />
+                      <span>Sync Penuh Sekarang</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={isFullSyncingSheet}
+                  onClick={() => setShowSheetModal(false)}
+                  className="h-9 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

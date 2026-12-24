@@ -55,7 +55,14 @@ import {
   startLivePresenceHeartbeat,
   stopLivePresenceHeartbeat,
 } from './services/userLivePresenceService';
-import { notifyMonitoringSheetAgendaNote } from './services/monitoringSheetSyncService';
+import {
+  loadSharedMonitoringWebhookUrl,
+  notifyMonitoringSheetAgendaCreated,
+  notifyMonitoringSheetAgendasBatchCreated,
+  notifyMonitoringSheetAgendaUpdated,
+  notifyMonitoringSheetAgendaDeleted,
+  notifyMonitoringSheetSchedulesSynced,
+} from './services/monitoringSheetSyncService';
 import {
   mergeUsersWithOnlinePasswords,
   normalizeStaffUserAuth,
@@ -832,6 +839,11 @@ export const App: React.FC = () => {
     );
   };
 
+  // Warm up shared Monitoring Spreadsheet webhook URL once on boot so CREATE/EDIT/DELETE sync instantly
+  useEffect(() => {
+    void loadSharedMonitoringWebhookUrl(false);
+  }, []);
+
   // Guard: Form visit HANYA boleh dibuka oleh personel yang dijadwalkan
   useEffect(() => {
     if (mobileScreen === 'visit-form' && selectedAgenda) {
@@ -867,6 +879,7 @@ export const App: React.FC = () => {
     setSelectedAgenda(newAgenda);
     setShowNewAgendaModal(false);
     pushSingleAgendaToCloud(newAgenda);
+    notifyMonitoringSheetAgendaCreated(newAgenda);
 
     confetti({
       particleCount: 50,
@@ -885,20 +898,7 @@ export const App: React.FC = () => {
       setSelectedAgenda(updated);
     }
     pushSingleAgendaToCloud(updated);
-
-    const kendalaChanged =
-      (prevItem?.kendala || '') !== (updated.kendala || '') ||
-      (prevItem?.kendalaCategory || '') !== (updated.kendalaCategory || '');
-    const rescheduleChanged =
-      JSON.stringify(prevItem?.rescheduleRequest || null) !==
-      JSON.stringify(updated.rescheduleRequest || null);
-
-    if (kendalaChanged || rescheduleChanged) {
-      notifyMonitoringSheetAgendaNote(updated, {
-        previousDate: prevItem?.date,
-        eventType: rescheduleChanged && !kendalaChanged ? 'visit_reschedule' : 'visit_kendala',
-      });
-    }
+    notifyMonitoringSheetAgendaUpdated(updated, prevItem);
   };
 
   // Non-destructive append-only batch create (for Admin multi-store / multi-day schedule creation)
@@ -950,17 +950,20 @@ export const App: React.FC = () => {
     setAgendas(nextAgendas);
     markScheduleWriteProtection(25000);
 
-    return await pushAllSchedulesToCloud(nextAgendas, users, {
+    const syncRes = await pushAllSchedulesToCloud(nextAgendas, users, {
       replaceAll: false,
       alreadyMergedWithCloud: true,
       deltaAgendas: newBatch,
     });
+    notifyMonitoringSheetAgendasBatchCreated(newBatch);
+    return syncRes;
   };
 
   const handleDeleteAgenda = (id: string) => {
     if (user?.isExecutiveViewer) return;
     markScheduleWriteProtection(10000);
     const cleanId = String(id);
+    const deletedAgenda = agendas.find((a) => String(a.id) === cleanId);
     markAgendaDeletedLocally(cleanId);
     setAgendas((prev) => prev.filter((a) => String(a.id) !== cleanId));
     if (selectedAgenda && String(selectedAgenda.id) === cleanId) {
@@ -977,6 +980,7 @@ export const App: React.FC = () => {
       }
     } catch {}
     deleteAgendaFromCloud(cleanId);
+    notifyMonitoringSheetAgendaDeleted(deletedAgenda);
   };
 
   const handleToggleComplete = (id: string) => {
@@ -1055,9 +1059,8 @@ export const App: React.FC = () => {
 
     // Compute exact replaced IDs on the same (date, pic) so D1 delta sync deletes only superseded duplicates
     const nextIdSet = new Set(nextAgendas.map((a) => String(a.id)));
-    const removedAgendaIds = baseList
-      .map((a) => String(a.id))
-      .filter((id) => id && !nextIdSet.has(id));
+    const removedAgendas = baseList.filter((a) => a && a.id && !nextIdSet.has(String(a.id)));
+    const removedAgendaIds = removedAgendas.map((a) => String(a.id));
 
     // Immediate local persistence (IndexedDB + localStorage) BEFORE cloud push so Admin & User views update immediately
     saveAgendasToIdb(nextAgendas, 'import');
@@ -1076,13 +1079,15 @@ export const App: React.FC = () => {
     // Protect local state from being reverted by 5s polling / focus while cloud push runs
     markScheduleWriteProtection(30000);
 
-    return await pushAllSchedulesToCloud(nextAgendas, nextUsers, {
+    const cloudRes = await pushAllSchedulesToCloud(nextAgendas, nextUsers, {
       clearDeletedTombstones: true,
       replaceAll: false,
       alreadyMergedWithCloud: true,
       deltaAgendas: importedAgendas,
       removedAgendaIds,
     });
+    notifyMonitoringSheetSchedulesSynced(importedAgendas, removedAgendas);
+    return cloudRes;
   };
 
   const handleAddUser = (newUser: User) => {

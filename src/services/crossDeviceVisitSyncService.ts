@@ -7,6 +7,7 @@ import {
   clearD1QuotaCooldown,
 } from './cloudScheduleSyncService';
 import { calibrateServerClockFromHeader } from './actualAttendanceService';
+import { notifyMonitoringSheetVisitDraft } from './monitoringSheetSyncService';
 
 // ============================================================================
 // CROSS-DEVICE REAL-TIME VISIT REPORT SYNC SERVICE
@@ -1416,6 +1417,7 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
         } else if (json && json.status === 'SUCCESS') {
           clearD1QuotaCooldown();
           d1Success = true;
+          notifyMonitoringSheetVisitDraft(cloudReport);
         }
       } else {
         const errText = await res.text().catch(() => '');
