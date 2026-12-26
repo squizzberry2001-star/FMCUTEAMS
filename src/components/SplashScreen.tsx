@@ -1130,7 +1130,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           {/* Typography "FMCU TEAMS" (Strictly z-10 BEHIND the z-20 glowing ball & laser; each letter blooms from behind the ball on arrival!) */}
           <div
             ref={textMaskRef}
-            className="relative z-10 flex items-center justify-center text-[clamp(2rem,8.4vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-[0.04em] sm:tracking-[0.16em] font-sans overflow-visible whitespace-nowrap"
+            className="relative z-10 flex items-center justify-center gap-[0.14em] sm:gap-[0.2em] text-[clamp(1.75rem,7.4vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-normal font-sans overflow-visible whitespace-nowrap"
             style={{
               opacity: isJumpingOrLater ? 0 : 1,
               transform: isJumpingOrLater
@@ -1147,7 +1147,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                   <span
                     key={idx}
                     ref={(el) => (charRefs.current[idx] = el)}
-                    className="w-2.5 sm:w-6 inline-block select-none"
+                    className="w-3 sm:w-6 inline-block select-none"
                   >
                     &nbsp;
                   </span>
