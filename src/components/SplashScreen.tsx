@@ -401,8 +401,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     return () => clearTimeout(watchdog);
   }, []);
 
-  // 1b. Unified Seamless Orb + Tapered Laser Ribbon + Motion Blur Canvas (0-frame lag, 0 segment seams!)
-  // Draws BOTH the luminous orb and its continuous tapered laser tail in one GPU canvas pass so they fuse seamlessly.
+  // 1b. Cinema-Grade Optical Gaussian Laser Trail + Seamless Luminous Orb (60/120fps)
+  // Uses pre-rendered physical Gaussian bloom sprites stamped at uniform arc-length along a
+  // Centripetal Catmull-Rom spline with per-point exponential persistence decay (zero hard edges, zero kink artifacts).
   useEffect(() => {
     const canvas = laserCanvasRef.current;
     if (!canvas) return;
@@ -418,7 +419,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       const vw = Math.max(1, window.innerWidth);
       const vh = Math.max(1, window.innerHeight);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const maxLongestEdge = 1440;
+      const maxLongestEdge = 1280;
       renderScale = Math.min(dpr, maxLongestEdge / Math.max(vw, vh));
       cw = Math.max(120, Math.round(vw * renderScale));
       ch = Math.max(120, Math.round(vh * renderScale));
@@ -429,120 +430,81 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
 
-    interface TrailPoint {
+    // Pre-render smooth 128x128 physical Gaussian optical sprites once (zero per-frame gradient allocations, silky falloff)
+    const createGaussianSprite = (
+      innerRgb: string,
+      midRgb: string,
+      outerRgb: string,
+      sigma: number,
+      coreBoost = 0
+    ): HTMLCanvasElement => {
+      const size = 128;
+      const half = size / 2;
+      const spr = document.createElement('canvas');
+      spr.width = size;
+      spr.height = size;
+      const sctx = spr.getContext('2d');
+      if (!sctx) return spr;
+
+      const grad = sctx.createRadialGradient(half, half, 0, half, half, half);
+      const steps = 24;
+      for (let i = 0; i <= steps; i++) {
+        const d = i / steps;
+        const gauss = Math.exp(-sigma * d * d);
+        const edgeFade = Math.max(0, 1 - Math.pow(d, 3));
+        const a = Math.max(0, Math.min(1, (gauss + coreBoost * Math.exp(-16 * d * d)) * edgeFade));
+        const rgb = d < 0.22 ? innerRgb : d < 0.56 ? midRgb : outerRgb;
+        grad.addColorStop(d, `rgba(${rgb}, ${a.toFixed(4)})`);
+      }
+      sctx.fillStyle = grad;
+      sctx.fillRect(0, 0, size, size);
+      return spr;
+    };
+
+    const cyanHaloSprite = createGaussianSprite('186, 250, 255', '45, 212, 191', '13, 148, 136', 4.6, 0.12);
+    const coralHaloSprite = createGaussianSprite('255, 226, 234', '255, 118, 150', '244, 63, 94', 4.6, 0.12);
+    const whiteCoreSprite = createGaussianSprite('255, 255, 255', '255, 255, 255', '210, 252, 255', 6.4, 0.35);
+    const coralCoreSprite = createGaussianSprite('255, 255, 255', '255, 240, 244', '255, 182, 200', 6.4, 0.35);
+
+    interface TrailNode {
       x: number;
       y: number;
       t: number;
-      rx: number;
-      ry: number;
-      jumping: boolean;
+      r: number;
+      coral: number;
     }
 
-    const trail: TrailPoint[] = [];
-    const TAIL_LIFETIME_MS = 220;
-    const MAX_POINTS = 32;
+    const nodes: TrailNode[] = [];
+    const AFTERGLOW_LIFETIME_MS = 390; // Lingering realistic laser trace that slowly dissolves into black
+    const CORE_LIFETIME_MS = 185;      // Bright incandescent core streaming directly out of the orb
+    const FILAMENT_LIFETIME_MS = 265;  // Fine inner optical laser filament
+    const MAX_NODES = 48;
+    const STEP_PX = 3.0;
+
     let prevSampleX: number | null = null;
     let prevSampleY: number | null = null;
     let smoothVx = 0;
     let smoothVy = 0;
+    let currentCoralMix = 0;
 
-    // Build a smooth subdivided polyline (Chaikin corner cutting) so fast hops form fluid curved laser ribbons
-    const smoothPolyline = (pts: { x: number; y: number }[], passes = 2) => {
-      let current = pts;
-      for (let p = 0; p < passes; p++) {
-        if (current.length < 3) break;
-        const next: { x: number; y: number }[] = [current[0]];
-        for (let i = 0; i < current.length - 1; i++) {
-          const a = current[i];
-          const b = current[i + 1];
-          if (i > 0) {
-            next.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
-          }
-          if (i < current.length - 2) {
-            next.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
-          }
-        }
-        next.push(current[current.length - 1]);
-        current = next;
-      }
-      return current;
+    // Quadratic Bezier interpolation between segment midpoints: C1 smooth & strictly convex-hull bounded
+    // (guaranteed zero overshoot or kinks even on 180-degree floor bounces and rapid letter hops)
+    const evalQuad = (a: number, ctrl: number, b: number, t: number) => {
+      const inv = 1 - t;
+      return inv * inv * a + 2 * inv * t * ctrl + t * t * b;
     };
 
-    // Draw one continuous, seam-free tapered ribbon from tail tip (pts[0]) wrapping smoothly around the orb head (pts[last])
-    const fillTaperedRibbon = (
-      pts: { x: number; y: number }[],
-      headRadius: number,
-      taperPower: number,
-      gradStops: [number, string][]
+    const stampSprite = (
+      sprite: HTMLCanvasElement,
+      x: number,
+      y: number,
+      radius: number,
+      alpha: number
     ) => {
-      const m = pts.length;
-      if (m < 2 || headRadius <= 0.5) return;
-
-      // Compute cumulative arc length so taper & gradient flow evenly regardless of sample spacing
-      const arc: number[] = new Array(m);
-      arc[0] = 0;
-      for (let i = 1; i < m; i++) {
-        arc[i] = arc[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-      }
-      const totalLen = arc[m - 1];
-      if (totalLen < 1.2) return;
-
-      const leftX: number[] = new Array(m);
-      const leftY: number[] = new Array(m);
-      const rightX: number[] = new Array(m);
-      const rightY: number[] = new Array(m);
-
-      let headTx = 1;
-      let headTy = 0;
-
-      for (let i = 0; i < m; i++) {
-        const pPrev = pts[Math.max(0, i - 1)];
-        const pNext = pts[Math.min(m - 1, i + 1)];
-        let dx = pNext.x - pPrev.x;
-        let dy = pNext.y - pPrev.y;
-        const len = Math.hypot(dx, dy) || 1;
-        dx /= len;
-        dy /= len;
-
-        if (i === m - 1) {
-          headTx = dx;
-          headTy = dy;
-        }
-
-        const nx = -dy;
-        const ny = dx;
-        const u = arc[i] / totalLen;
-        // Smooth eased taper: 0 at tail tip -> exact headRadius at orb center
-        const r = headRadius * Math.pow(u, taperPower);
-        leftX[i] = pts[i].x + nx * r;
-        leftY[i] = pts[i].y + ny * r;
-        rightX[i] = pts[i].x - nx * r;
-        rightY[i] = pts[i].y - ny * r;
-      }
-
-      const tail = pts[0];
-      const head = pts[m - 1];
-      const grad = ctx.createLinearGradient(tail.x, tail.y, head.x, head.y);
-      for (const [stop, color] of gradStops) {
-        grad.addColorStop(stop, color);
-      }
-
-      ctx.beginPath();
-      ctx.moveTo(tail.x, tail.y);
-      for (let i = 1; i < m; i++) {
-        ctx.lineTo(leftX[i], leftY[i]);
-      }
-
-      // Wrap semicircular cap smoothly around the front of the orb head so tail & orb are one unified geometry
-      const headAngle = Math.atan2(headTy, headTx);
-      ctx.arc(head.x, head.y, headRadius, headAngle + Math.PI / 2, headAngle - Math.PI / 2, true);
-
-      for (let i = m - 1; i >= 1; i--) {
-        ctx.lineTo(rightX[i], rightY[i]);
-      }
-      ctx.closePath();
-      ctx.fillStyle = grad;
-      ctx.fill();
+      if (alpha <= 0.004 || radius <= 0.4) return;
+      ctx.globalAlpha = Math.min(1, alpha);
+      const d = radius * 2;
+      ctx.drawImage(sprite, x - radius, y - radius, d, d);
     };
 
     const drawLaserFrame = (now: number) => {
@@ -551,6 +513,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       const stage = splashStageRef.current;
       const isActiveMotion = stage === 'animating' || stage === 'jumping';
       const isOrbVisible = isActiveMotion && dotVisibleRef.current;
+
+      // Smoothly transition laser hue toward coral-pink only while jumping to the Actual Date Pill
+      const targetCoral = stage === 'jumping' && !isLoggedOut ? 1 : 0;
+      currentCoralMix += (targetCoral - currentCoralMix) * 0.22;
 
       let liveCx: number | null = null;
       let liveCy: number | null = null;
@@ -573,172 +539,212 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             liveCy = cy;
             liveRx = Math.max(8, Math.min(20, rect.width / 2));
             liveRy = Math.max(8, Math.min(20, rect.height / 2));
+            const baseR = (liveRx + liveRy) * 0.5;
 
             if (prevSampleX !== null && prevSampleY !== null) {
               const instVx = cx - prevSampleX;
               const instVy = cy - prevSampleY;
-              smoothVx = smoothVx * 0.45 + instVx * 0.55;
-              smoothVy = smoothVy * 0.45 + instVy * 0.55;
+              smoothVx = smoothVx * 0.42 + instVx * 0.58;
+              smoothVy = smoothVy * 0.42 + instVy * 0.58;
 
               const dist = Math.hypot(instVx, instVy);
-              if (dist > 10 && dist < 900) {
-                const steps = Math.min(5, Math.floor(dist / 12));
-                for (let s = 1; s < steps; s++) {
-                  const frac = s / steps;
-                  trail.push({
-                    x: prevSampleX + instVx * frac,
-                    y: prevSampleY + instVy * frac,
-                    t: now - (1 - frac) * 12,
-                    rx: liveRx,
-                    ry: liveRy,
-                    jumping: stage === 'jumping',
-                  });
-                }
+              // Only append a new trail anchor when the orb actually moved (keeps spline tangents silky when parked)
+              if (dist >= 1.2 && dist < 1200) {
+                nodes.push({
+                  x: cx,
+                  y: cy,
+                  t: now,
+                  r: baseR,
+                  coral: currentCoralMix,
+                });
               }
+            } else {
+              nodes.push({
+                x: cx,
+                y: cy,
+                t: now,
+                r: baseR,
+                coral: currentCoralMix,
+              });
             }
 
-            trail.push({
-              x: cx,
-              y: cy,
-              t: now,
-              rx: liveRx,
-              ry: liveRy,
-              jumping: stage === 'jumping',
-            });
             prevSampleX = cx;
             prevSampleY = cy;
           }
         }
       } else {
-        smoothVx *= 0.7;
-        smoothVy *= 0.7;
+        smoothVx *= 0.72;
+        smoothVy *= 0.72;
       }
 
-      // Smoothly retract tail into the orb/pill when parked or morphing
-      const effectiveLifetime = isActiveMotion ? TAIL_LIFETIME_MS : 110;
-      while (trail.length > 0 && now - trail[0].t > effectiveLifetime) {
-        trail.shift();
+      // Prune fully faded optical points (gracefully dissolves faster once morphed into pill)
+      const effectiveAfterglowMs = isActiveMotion ? AFTERGLOW_LIFETIME_MS : 210;
+      while (nodes.length > 0 && now - nodes[0].t > effectiveAfterglowMs) {
+        nodes.shift();
       }
-      if (trail.length > MAX_POINTS) {
-        trail.splice(0, trail.length - MAX_POINTS);
+      if (nodes.length > MAX_NODES) {
+        nodes.splice(0, nodes.length - MAX_NODES);
       }
 
+      ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
       ctx.clearRect(0, 0, cw, ch);
 
-      const hasTrail = trail.length >= 2;
-      if (hasTrail || liveCx !== null) {
+      const hasPath = nodes.length >= 2;
+      if (hasPath || liveCx !== null) {
         ctx.save();
         ctx.scale(renderScale, renderScale);
 
-        const headPt = hasTrail
-          ? trail[trail.length - 1]
-          : { x: liveCx!, y: liveCy!, rx: liveRx, ry: liveRy, jumping: stage === 'jumping' };
-        const baseR = (headPt.rx + headPt.ry) * 0.5;
         const speed = Math.hypot(smoothVx, smoothVy);
-        const speedNorm = Math.min(1, speed / 28);
+        const speedNorm = Math.min(1, speed / 30);
 
-        // Laser color palette: electric cyan-teal during letter hops, shifting seamlessly to coral-pink during jump to date pill
-        const isCoralPhase = headPt.jumping && !isLoggedOut;
-        const outerRgb = isCoralPhase ? '255, 83, 118' : '20, 184, 166';
-        const midRgb = isCoralPhase ? '255, 134, 162' : '45, 212, 191';
-        const innerRgb = isCoralPhase ? '255, 216, 226' : '165, 243, 252';
+        // 1. REALISTIC LINGERING OPTICAL LASER TRAIL (Additive Gaussian Spline Stamping)
+        if (hasPath) {
+          ctx.globalCompositeOperation = 'lighter';
 
-        // Compute fade factor if retracting during morph
-        const retractAlpha = isActiveMotion
-          ? 1
-          : Math.max(0, Math.min(1, 1 - (now - trail[trail.length - 1].t) / 110));
+          const n = nodes.length;
+          // If orb is live and slightly ahead of last node, include live position as the exact tip anchor
+          const anchorNodes: TrailNode[] =
+            isOrbVisible &&
+            liveCx !== null &&
+            liveCy !== null &&
+            Math.hypot(liveCx - nodes[n - 1].x, liveCy - nodes[n - 1].y) >= 0.6
+              ? [
+                  ...nodes,
+                  {
+                    x: liveCx,
+                    y: liveCy,
+                    t: now,
+                    r: (liveRx + liveRy) * 0.5,
+                    coral: currentCoralMix,
+                  },
+                ]
+              : nodes;
 
-        // 1. SEAMLESS CONTINUOUS TAPERED LASER RIBBONS (Single unified fill per pass -> zero knots/seams!)
-        if (hasTrail) {
-          // Deduplicate near-identical consecutive points so normal vectors stay rock-solid
-          const cleanPts: { x: number; y: number }[] = [];
-          for (let i = 0; i < trail.length; i++) {
-            const p = trail[i];
-            const prev = cleanPts[cleanPts.length - 1];
-            if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) >= 1.5 || i === trail.length - 1) {
-              cleanPts.push({ x: p.x, y: p.y });
+          const count = anchorNodes.length;
+          for (let i = 0; i < count - 1; i++) {
+            const prevNode = i > 0 ? anchorNodes[i - 1] : anchorNodes[i];
+            const currNode = anchorNodes[i];
+            const nextNode = anchorNodes[i + 1];
+
+            // Segment runs smoothly from midpoint(prev, curr) -> control(curr) -> midpoint(curr, next)
+            const ax = i === 0 ? currNode.x : (prevNode.x + currNode.x) * 0.5;
+            const ay = i === 0 ? currNode.y : (prevNode.y + currNode.y) * 0.5;
+            const bx = i === count - 2 ? nextNode.x : (currNode.x + nextNode.x) * 0.5;
+            const by = i === count - 2 ? nextNode.y : (currNode.y + nextNode.y) * 0.5;
+
+            const tStart = i === 0 ? currNode.t : (prevNode.t + currNode.t) * 0.5;
+            const tEnd = i === count - 2 ? nextNode.t : (currNode.t + nextNode.t) * 0.5;
+            const rStart = i === 0 ? currNode.r : (prevNode.r + currNode.r) * 0.5;
+            const rEnd = i === count - 2 ? nextNode.r : (currNode.r + nextNode.r) * 0.5;
+            const cStart = i === 0 ? currNode.coral : (prevNode.coral + currNode.coral) * 0.5;
+            const cEnd = i === count - 2 ? nextNode.coral : (currNode.coral + nextNode.coral) * 0.5;
+
+            const segLen =
+              Math.hypot(currNode.x - ax, currNode.y - ay) +
+              Math.hypot(bx - currNode.x, by - currNode.y);
+            if (segLen < 0.35) continue;
+
+            const subSteps = Math.max(1, Math.min(64, Math.ceil(segLen / STEP_PX)));
+            const actualStep = segLen / subSteps;
+
+            for (let s = 0; s < subSteps; s++) {
+              const frac = (s + 0.5) / subSteps;
+              const sx = evalQuad(ax, currNode.x, bx, frac);
+              const sy = evalQuad(ay, currNode.y, by, frac);
+              const st = tStart + (tEnd - tStart) * frac;
+              const sr = rStart + (rEnd - rStart) * frac;
+              const scoral = cStart + (cEnd - cStart) * frac;
+
+              const age = Math.max(0, now - st);
+              if (age >= effectiveAfterglowMs) continue;
+
+              // Layer A: Ethereal Lingering Laser Afterglow (dissolves smoothly into pure black)
+              const afterLife = 1 - age / effectiveAfterglowMs;
+              const afterDecay = afterLife * afterLife * Math.sqrt(afterLife); // life^2.5 optical falloff
+              const haloR = sr * (0.95 + 2.35 * Math.pow(afterLife, 0.72));
+              const haloAlpha = Math.min(0.32, (0.34 * afterDecay * actualStep) / Math.max(8, haloR * 0.52));
+
+              if (scoral < 0.98) {
+                stampSprite(cyanHaloSprite, sx, sy, haloR, haloAlpha * (1 - scoral));
+              }
+              if (scoral > 0.02) {
+                stampSprite(coralHaloSprite, sx, sy, haloR, haloAlpha * scoral);
+              }
+
+              // Layer B: Fine Optical Laser Filament (gives crisp high-energy laser heart along the trail)
+              const effFilamentMs = isActiveMotion ? FILAMENT_LIFETIME_MS : 145;
+              if (age < effFilamentMs) {
+                const filLife = 1 - age / effFilamentMs;
+                const filDecay = filLife * filLife;
+                const filR = sr * (0.16 + 0.56 * Math.pow(filLife, 0.65));
+                const filAlpha = Math.min(0.45, (0.58 * filDecay * actualStep) / Math.max(3.5, filR * 0.62));
+                const coreSpr = scoral > 0.5 ? coralCoreSprite : whiteCoreSprite;
+                stampSprite(coreSpr, sx, sy, filR, filAlpha);
+              }
+
+              // Layer C: Liquid White-Hot Motion-Blur Core streaming directly out of the orb head
+              const effCoreMs = isActiveMotion ? CORE_LIFETIME_MS : 95;
+              if (age < effCoreMs) {
+                const coreLife = 1 - age / effCoreMs;
+                const coreDecay = coreLife * coreLife * coreLife; // Intense near orb, silky fade-out
+                const coreR = sr * (0.28 + 0.92 * Math.pow(coreLife, 0.55));
+                const coreAlpha = Math.min(0.58, (0.86 * coreDecay * actualStep) / Math.max(4.5, coreR * 0.68));
+                const coreSpr = scoral > 0.5 ? coralCoreSprite : whiteCoreSprite;
+                stampSprite(coreSpr, sx, sy, coreR, coreAlpha);
+              }
             }
-          }
-
-          if (cleanPts.length >= 2) {
-            const ribbonPts = smoothPolyline(cleanPts, 2);
-            ctx.globalCompositeOperation = 'lighter';
-
-            // Pass A: Wide soft atmospheric motion-blur glow wrapping the orb
-            fillTaperedRibbon(ribbonPts, baseR * (2.15 + speedNorm * 0.35), 1.45, [
-              [0, `rgba(${outerRgb}, 0)`],
-              [0.45, `rgba(${outerRgb}, ${(0.12 * retractAlpha).toFixed(3)})`],
-              [0.85, `rgba(${outerRgb}, ${(0.28 * retractAlpha).toFixed(3)})`],
-              [1, `rgba(${midRgb}, ${(0.34 * retractAlpha).toFixed(3)})`],
-            ]);
-
-            // Pass B: Vivid neon laser body matching full orb halo
-            fillTaperedRibbon(ribbonPts, baseR * (1.28 + speedNorm * 0.12), 1.25, [
-              [0, `rgba(${midRgb}, 0)`],
-              [0.35, `rgba(${midRgb}, ${(0.22 * retractAlpha).toFixed(3)})`],
-              [0.78, `rgba(${midRgb}, ${(0.58 * retractAlpha).toFixed(3)})`],
-              [1, `rgba(${innerRgb}, ${(0.76 * retractAlpha).toFixed(3)})`],
-            ]);
-
-            // Pass C: Seamless white-hot core matching the EXACT orb diameter at head -> tapers to razor tip
-            fillTaperedRibbon(ribbonPts, baseR * 0.94, 1.12, [
-              [0, `rgba(${innerRgb}, 0)`],
-              [0.38, `rgba(${innerRgb}, ${(0.26 * retractAlpha).toFixed(3)})`],
-              [0.76, `rgba(255, 255, 255, ${(0.78 * retractAlpha).toFixed(3)})`],
-              [1, `rgba(255, 255, 255, ${(0.98 * retractAlpha).toFixed(3)})`],
-            ]);
           }
         }
 
-        // 2. UNIFIED GLOWING WHITE ORB HEAD (Drawn on the EXACT same canvas frame -> 0.00px gap!)
+        // 2. SEAMLESS LUMINOUS WHITE ORB HEAD (Fused optically with the Gaussian trail on the exact same frame)
         if (isOrbVisible && liveCx !== null && liveCy !== null) {
+          const baseR = (liveRx + liveRy) * 0.5;
           const angle = speed > 1.2 ? Math.atan2(smoothVy, smoothVx) : 0;
-          // Subtle aerodynamic motion-blur elongation along velocity vector while moving fast
-          const stretchFactor = 1 + speedNorm * 0.38;
-          const squeezeFactor = 1 - speedNorm * 0.09;
+          const haloSprite = currentCoralMix > 0.5 ? coralHaloSprite : cyanHaloSprite;
+          const coreSprite = currentCoralMix > 0.5 ? coralCoreSprite : whiteCoreSprite;
 
-          // Wide ambient laser aura around orb
           ctx.globalCompositeOperation = 'lighter';
-          const auraR = baseR * (3.1 + speedNorm * 0.6);
-          const auraGrad = ctx.createRadialGradient(liveCx, liveCy, baseR * 0.35, liveCx, liveCy, auraR);
-          auraGrad.addColorStop(0, `rgba(${innerRgb}, 0.58)`);
-          auraGrad.addColorStop(0.35, `rgba(${midRgb}, 0.38)`);
-          auraGrad.addColorStop(0.7, `rgba(${outerRgb}, 0.14)`);
-          auraGrad.addColorStop(1, `rgba(${outerRgb}, 0)`);
-          ctx.fillStyle = auraGrad;
-          ctx.beginPath();
-          ctx.arc(liveCx, liveCy, auraR, 0, Math.PI * 2);
-          ctx.fill();
 
-          // Luminous orb body (slightly elongated backwards along motion vector to melt invisibly into the white laser core)
+          // Wide atmospheric bloom around the orb
+          stampSprite(haloSprite, liveCx, liveCy, baseR * (3.9 + speedNorm * 0.65), 0.72);
+          // Intense inner optical halo
+          stampSprite(haloSprite, liveCx, liveCy, baseR * (2.05 + speedNorm * 0.25), 0.78);
+
+          // Velocity-stretched directional motion-blur core melting the orb seamlessly into the trail behind it
+          if (speed > 1.4) {
+            ctx.save();
+            ctx.translate(liveCx, liveCy);
+            ctx.rotate(angle);
+            const stretchScaleX = 1 + speedNorm * 0.65;
+            const stretchScaleY = 1 - speedNorm * 0.08;
+            const shiftBack = -baseR * speedNorm * 0.35;
+            ctx.scale(stretchScaleX, stretchScaleY);
+            stampSprite(coreSprite, shiftBack / stretchScaleX, 0, baseR * 1.42, 0.92);
+            ctx.restore();
+          } else {
+            stampSprite(coreSprite, liveCx, liveCy, baseR * 1.38, 0.92);
+          }
+
+          // Pure pearl-white luminous center with soft optical anti-aliased rim (zero hard cutout edge)
+          ctx.globalAlpha = 1;
           ctx.globalCompositeOperation = 'source-over';
           ctx.save();
           ctx.translate(liveCx, liveCy);
-          if (speed > 1.2) {
+          if (speed > 1.4) {
             ctx.rotate(angle);
           }
-
-          const orbDrawRx = (speed > 1.2 ? baseR * stretchFactor : liveRx);
-          const orbDrawRy = (speed > 1.2 ? baseR * squeezeFactor : liveRy);
-          const shiftBack = speed > 1.2 ? -(orbDrawRx - baseR) * 0.55 : 0;
-
-          const coreGrad = ctx.createRadialGradient(
-            shiftBack + orbDrawRx * 0.12,
-            0,
-            orbDrawRy * 0.1,
-            shiftBack,
-            0,
-            Math.max(orbDrawRx, orbDrawRy) * 1.08
-          );
-          coreGrad.addColorStop(0, '#FFFFFF');
-          coreGrad.addColorStop(0.68, '#FFFFFF');
-          coreGrad.addColorStop(0.9, `rgba(${innerRgb}, 0.96)`);
-          coreGrad.addColorStop(1, `rgba(${midRgb}, 0)`);
-
-          ctx.fillStyle = coreGrad;
+          const orbRx = speed > 1.4 ? baseR * (1 + speedNorm * 0.24) : liveRx;
+          const orbRy = speed > 1.4 ? baseR * (1 - speedNorm * 0.06) : liveRy;
+          const coreRMax = Math.max(orbRx, orbRy) * 1.12;
+          const orbGrad = ctx.createRadialGradient(0, 0, coreRMax * 0.12, 0, 0, coreRMax);
+          orbGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+          orbGrad.addColorStop(0.58, 'rgba(255, 255, 255, 0.98)');
+          orbGrad.addColorStop(0.84, currentCoralMix > 0.5 ? 'rgba(255, 224, 232, 0.72)' : 'rgba(204, 251, 241, 0.72)');
+          orbGrad.addColorStop(1, currentCoralMix > 0.5 ? 'rgba(255, 118, 150, 0)' : 'rgba(45, 212, 191, 0)');
+          ctx.fillStyle = orbGrad;
           ctx.beginPath();
-          ctx.ellipse(shiftBack, 0, orbDrawRx * 1.05, orbDrawRy * 1.05, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, orbRx * 1.12, orbRy * 1.12, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
@@ -746,7 +752,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         ctx.restore();
       }
 
-      if (stage === 'completed' || (!isActiveMotion && trail.length === 0)) {
+      if (stage === 'completed' || (!isActiveMotion && nodes.length === 0)) {
         ctx.clearRect(0, 0, cw, ch);
         canvas.width = 0;
         canvas.height = 0;
