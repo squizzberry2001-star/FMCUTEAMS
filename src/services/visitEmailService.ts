@@ -799,7 +799,7 @@ export function buildVisitEmailDraft(
   const hasCaUrl = /^https?:\/\//i.test(resolvedCaUrl);
   const caLinkMarkdown = hasCaUrl
     ? `[CA Store Assignment - ${storeNameUpper}](${resolvedCaUrl})`
-    : `file Excel CA Store Assignment - ${storeNameUpper}`;
+    : `Google Spreadsheet CA Store Assignment - ${storeNameUpper}`;
 
   const trialPrefix = trialMode ? '[TRIAL] ' : '';
   const subjectStoreLabel = storeCode ? `${storeNameUpper} (${storeCode})` : storeNameUpper;
@@ -1172,8 +1172,8 @@ export function buildVisitEmailHtml(params: {
                 <td valign="top" style="padding:0 0 10px 6px;">
                   <strong style="color:#0f172a;">Isi Feedback Perbaikan</strong> &mdash; ${
                     hasCaUrl
-                      ? 'Klik tombol <strong>CA Assignment Store (Feedback Perbaikan)</strong> di atas atau gunakan file Excel CA terlampir untuk melaporkan progres perbaikan.'
-                      : 'Buka file <strong>Excel CA Assignment Store</strong> terlampir untuk mencatat progres perbaikan toko.'
+                      ? 'Klik tombol <strong>CA Assignment Store (Feedback Perbaikan)</strong> di atas untuk membuka Google Spreadsheet CA dan melaporkan progres perbaikan.'
+                      : 'Buka <strong>Google Spreadsheet CA Assignment Store</strong> di folder Drive toko untuk mencatat progres perbaikan toko.'
                   }
                 </td>
               </tr>

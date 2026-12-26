@@ -6,7 +6,7 @@ import {
   Paperclip,
   FileText,
   FileSpreadsheet,
-  Images,
+  ExternalLink,
   CheckCircle2,
   AlertTriangle,
   Loader2,
@@ -40,9 +40,8 @@ import {
   isValidEmailAddress,
   isValidGasWebAppUrl,
   normalizeEmailList,
-  prepareCaExcelAttachment,
   preparePdfReportAttachment,
-  prepareQscPdfAttachment,
+  resolveEmailCaActionUrl,
   resolvePersonalSenderProfile,
   resolveVisitEmailGasConfig,
   resolveVisitRecipientHints,
@@ -94,16 +93,10 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   const [subject, setSubject] = useState<string>('');
   const [body, setBody] = useState<string>('');
 
-  // Auto-Attachments State
+  // Auto-Attachments State (Hanya PDF Laporan + Google Spreadsheet CA Store, tanpa .xlsx & tanpa Kolase QSC)
   const [pdfAttachment, setPdfAttachment] = useState<PreparedEmailAttachment | null>(null);
-  const [caAttachment, setCaAttachment] = useState<PreparedEmailAttachment | null>(null);
-  const [qscAttachment, setQscAttachment] = useState<PreparedEmailAttachment | null>(null);
   const [includePdf, setIncludePdf] = useState<boolean>(true);
-  const [includeCaExcel, setIncludeCaExcel] = useState<boolean>(true);
-  const [includeQscPdf, setIncludeQscPdf] = useState<boolean>(false);
   const [loadingPdfAtt, setLoadingPdfAtt] = useState<boolean>(false);
-  const [loadingCaAtt, setLoadingCaAtt] = useState<boolean>(false);
-  const [loadingQscAtt, setLoadingQscAtt] = useState<boolean>(false);
   const [attachmentError, setAttachmentError] = useState<string>('');
 
   // Backend GAS Connection State (Hybrid: Personal GAS for Widia/Marisa, Shared Regional GAS for others)
@@ -145,16 +138,18 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
   const recipientHints = useMemo(() => resolveVisitRecipientHints(data), [data]);
   const lastSentLog = useMemo(() => getLastSentEmailForReport(data), [data, sendResult]);
-  const hasQscSheetPhoto = Boolean(data.qscSheetPhoto || data.qscSheetTop || data.qscSheetBottom);
+  const resolvedCaSpreadsheetUrl = useMemo(
+    () => resolveEmailCaActionUrl(data, syncResult),
+    [data, syncResult]
+  );
+  const hasCaSpreadsheetUrl = /^https?:\/\//i.test(resolvedCaSpreadsheetUrl);
 
-  // Selected attachments currently active
+  // Selected binary attachments currently active (PDF Laporan saja; Google Spreadsheet CA otomatis sebagai tautan Google Sheets di email)
   const activeAttachments = useMemo(() => {
     const list: PreparedEmailAttachment[] = [];
     if (includePdf && pdfAttachment) list.push(pdfAttachment);
-    if (includeCaExcel && caAttachment) list.push(caAttachment);
-    if (includeQscPdf && qscAttachment) list.push(qscAttachment);
     return list;
-  }, [includePdf, pdfAttachment, includeCaExcel, caAttachment, includeQscPdf, qscAttachment]);
+  }, [includePdf, pdfAttachment]);
 
   const totalAttachmentBytes = useMemo(
     () => activeAttachments.reduce((acc, item) => acc + (item.sizeBytes || 0), 0),
@@ -250,40 +245,23 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     };
     initBackend();
 
-    // 4. Auto-Prepare BOTH mandatory attachments: PDF Laporan + CA Assignment (.xlsx)
+    // 4. Auto-Prepare lampiran PDF Laporan (tanpa .xlsx; Spreadsheet CA disertakan langsung via link Google Spreadsheet Drive)
     const prepareMandatoryAttachments = async () => {
       setAttachmentError('');
       setLoadingPdfAtt(true);
-      setLoadingCaAtt(true);
 
-      const [pdfRes, caRes] = await Promise.allSettled([
-        preparePdfReportAttachment(currentData, currentCachedBlob),
-        prepareCaExcelAttachment(currentData),
-      ]);
-
-      if (cancelled) return;
-
-      if (pdfRes.status === 'fulfilled') {
-        createdBlobUrlsRef.current.push(pdfRes.value.blobUrl);
-        setPdfAttachment(pdfRes.value);
-      } else {
-        console.error('Failed to prepare PDF attachment:', pdfRes.reason);
-        setAttachmentError('Sebagian lampiran PDF gagal disiapkan. Klik Muat Ulang Lampiran.');
+      try {
+        const pdfAtt = await preparePdfReportAttachment(currentData, currentCachedBlob);
+        if (cancelled) return;
+        createdBlobUrlsRef.current.push(pdfAtt.blobUrl);
+        setPdfAttachment(pdfAtt);
+      } catch (err) {
+        if (cancelled) return;
+        console.error('Failed to prepare PDF attachment:', err);
+        setAttachmentError('Lampiran PDF gagal disiapkan. Klik Muat Ulang Lampiran.');
+      } finally {
+        if (!cancelled) setLoadingPdfAtt(false);
       }
-      setLoadingPdfAtt(false);
-
-      if (caRes.status === 'fulfilled') {
-        createdBlobUrlsRef.current.push(caRes.value.blobUrl);
-        setCaAttachment(caRes.value);
-      } else {
-        console.error('Failed to prepare CA Excel attachment:', caRes.reason);
-        setAttachmentError((prev) =>
-          prev
-            ? prev
-            : 'Lampiran CA Assignment (.xlsx) gagal disiapkan. Klik Muat Ulang Lampiran.'
-        );
-      }
-      setLoadingCaAtt(false);
     };
 
     prepareMandatoryAttachments();
@@ -305,46 +283,17 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     };
   }, [isOpen]);
 
-  // On-demand QSC PDF preparation when user toggles it ON
-  const handleToggleQscAttachment = async () => {
-    const nextVal = !includeQscPdf;
-    setIncludeQscPdf(nextVal);
-    if (nextVal && !qscAttachment && hasQscSheetPhoto) {
-      setLoadingQscAtt(true);
-      try {
-        const prepared = await prepareQscPdfAttachment(data);
-        if (prepared) {
-          createdBlobUrlsRef.current.push(prepared.blobUrl);
-          setQscAttachment(prepared);
-        } else {
-          setIncludeQscPdf(false);
-        }
-      } catch (err) {
-        console.warn('QSC attachment prep error:', err);
-        setIncludeQscPdf(false);
-      } finally {
-        setLoadingQscAtt(false);
-      }
-    }
-  };
-
   const handleRebuildAttachments = async () => {
     setAttachmentError('');
     setLoadingPdfAtt(true);
-    setLoadingCaAtt(true);
     try {
-      const [pdfAtt, caAtt] = await Promise.all([
-        preparePdfReportAttachment(data, cachedPdfBlob),
-        prepareCaExcelAttachment(data),
-      ]);
-      createdBlobUrlsRef.current.push(pdfAtt.blobUrl, caAtt.blobUrl);
+      const pdfAtt = await preparePdfReportAttachment(data, cachedPdfBlob);
+      createdBlobUrlsRef.current.push(pdfAtt.blobUrl);
       setPdfAttachment(pdfAtt);
-      setCaAttachment(caAtt);
     } catch (err: any) {
-      setAttachmentError(err?.message || 'Gagal menyiapkan ulang lampiran.');
+      setAttachmentError(err?.message || 'Gagal menyiapkan ulang lampiran PDF.');
     } finally {
       setLoadingPdfAtt(false);
-      setLoadingCaAtt(false);
     }
   };
 
@@ -571,8 +520,8 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       return;
     }
 
-    if (loadingPdfAtt || loadingCaAtt || loadingQscAtt) {
-      setSendError('Mohon tunggu sebentar hingga lampiran selesai disiapkan.');
+    if (loadingPdfAtt) {
+      setSendError('Mohon tunggu sebentar hingga lampiran PDF selesai disiapkan.');
       return;
     }
 
@@ -669,7 +618,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     ? personalProfile?.displayName || backendStatus?.ownerName || data.visitorName || 'Email Pribadi'
     : 'FMCU Regional Bestie';
 
-  const isPreparingAnyAttachment = loadingPdfAtt || loadingCaAtt || loadingQscAtt;
+  const isPreparingAnyAttachment = loadingPdfAtt;
   const formattedLastSentTime = lastSentLog?.sentAtIso
     ? new Date(lastSentLog.sentAtIso).toLocaleTimeString('id-ID', {
         hour: '2-digit',
@@ -829,6 +778,11 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                           📎 {name}
                         </div>
                       ))}
+                      {hasCaSpreadsheetUrl && (
+                        <div className="font-bold text-emerald-700">
+                          📊 Google Spreadsheet CA Store (Tautan Drive)
+                        </div>
+                      )}
                       {typeof sendResult.totalAttachmentBytes === 'number' && (
                         <div className="text-[11px] text-slate-500">
                           Total {formatFileSize(sendResult.totalAttachmentBytes)}
@@ -1232,13 +1186,13 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
               </div>
 
               {/* ============================================================ */}
-              {/* ATTACHMENTS SECTION (PDF LAPORAN + CA ASSIGNMENT .XLSX)      */}
+              {/* ATTACHMENTS SECTION (PDF LAPORAN + GOOGLE SPREADSHEET CA)    */}
               {/* ============================================================ */}
               <div className="bg-slate-50/90 px-4 sm:px-5 py-3.5 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <Paperclip className="w-4 h-4 text-slate-600" />
-                    <span className="text-xs font-black text-slate-800">Lampiran</span>
+                    <span className="text-xs font-black text-slate-800">Lampiran Email</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${
                         isOverAttachmentLimit
@@ -1246,7 +1200,8 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                           : 'bg-white text-slate-600 border-slate-200'
                       }`}
                     >
-                      {activeAttachments.length} berkas • {formatFileSize(totalAttachmentBytes)} / 24 MB
+                      {activeAttachments.length} berkas PDF • {formatFileSize(totalAttachmentBytes)} / 24 MB
+                      {hasCaSpreadsheetUrl ? ' + Spreadsheet CA' : ''}
                     </span>
                   </div>
 
@@ -1322,82 +1277,39 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
                     )}
                   </div>
 
-                  {/* Attachment 2: CA Assignment Store (.xlsx) */}
-                  <div
-                    className={`p-3 rounded-2xl border transition flex items-center justify-between gap-2.5 ${
-                      includeCaExcel
-                        ? 'bg-white border-emerald-200 shadow-2xs'
-                        : 'bg-slate-100/70 border-slate-200 opacity-70'
-                    }`}
-                  >
-                    <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={includeCaExcel}
-                        onChange={(e) => setIncludeCaExcel(e.target.checked)}
-                        className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
-                      />
+                  {/* Document 2: Google Spreadsheet CA Store (Link Drive langsung, tanpa .xlsx) */}
+                  <div className="p-3 rounded-2xl border bg-white border-emerald-200 shadow-2xs flex items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div className="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
-                        {loadingCaAtt ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <FileSpreadsheet className="w-4 h-4" />
-                        )}
+                        <FileSpreadsheet className="w-4 h-4" />
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-extrabold text-slate-900 truncate">
-                          CA Assignment Store (.xlsx)
+                          Google Spreadsheet CA Store
                         </div>
                         <div className="text-[10.5px] text-slate-500 truncate">
-                          {loadingCaAtt
-                            ? 'Menyusun Excel temuan...'
-                            : caAttachment
-                            ? `${caAttachment.fileName}`
-                            : 'Belum siap'}
+                          CA Store Assignment - {String(data.storeName || 'Store').toUpperCase()}
                         </div>
-                        {caAttachment && !loadingCaAtt && (
-                          <div className="text-[10px] font-bold text-emerald-700 mt-0.5">
-                            ✓ Terlampir • {formatFileSize(caAttachment.sizeBytes)}
-                          </div>
-                        )}
+                        <div className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
+                          {hasCaSpreadsheetUrl
+                            ? '✓ Tersedia sebagai tautan Google Spreadsheet'
+                            : 'Simpan ke Drive untuk tautan langsung'}
+                        </div>
                       </div>
-                    </label>
-                    {caAttachment && !loadingCaAtt && (
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadAttachmentPreview(caAttachment)}
-                        className="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition cursor-pointer"
-                        title="Unduh untuk cek file CA Assignment Excel"
+                    </div>
+                    {hasCaSpreadsheetUrl && (
+                      <a
+                        href={resolvedCaSpreadsheetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-8 h-8 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 flex items-center justify-center shrink-0 transition cursor-pointer"
+                        title="Buka Google Spreadsheet CA Store di tab baru"
                       >
-                        <Download className="w-3.5 h-3.5" />
-                      </button>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
                     )}
                   </div>
                 </div>
-
-                {/* Optional Attachment 3: Lembar QSC PDF */}
-                {hasQscSheetPhoto && (
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/80 border border-slate-200/80 text-[11px]">
-                    <label className="flex items-center gap-2 cursor-pointer select-none min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={includeQscPdf}
-                        onChange={handleToggleQscAttachment}
-                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-                      />
-                      <Images className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                      <span className="font-bold text-slate-700 truncate">
-                        Opsional: Lampirkan juga Lembar QSC (.pdf)
-                      </span>
-                      {loadingQscAtt && <Loader2 className="w-3 h-3 animate-spin text-teal-600" />}
-                      {includeQscPdf && qscAttachment && !loadingQscAtt && (
-                        <span className="text-emerald-700 font-bold shrink-0">
-                          ({formatFileSize(qscAttachment.sizeBytes)})
-                        </span>
-                      )}
-                    </label>
-                  </div>
-                )}
               </div>
 
               {/* ERROR BANNER */}

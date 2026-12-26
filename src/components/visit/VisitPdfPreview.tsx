@@ -38,10 +38,6 @@ import {
   FMCU_REPORT_GDRIVE_FOLDER_ID
 } from '../../services/pdfGeneratorService';
 import {
-  downloadCAAssignmentExcel,
-  getCaAssignmentFileName
-} from '../../services/caAssignmentExcelService';
-import {
   VisitEmailSendResult,
   getLastSentEmailForReport
 } from '../../services/visitEmailService';
@@ -319,7 +315,6 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   };
 
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
-  const [isGeneratingExcel, setIsGeneratingExcel] = useState(false);
   const [isSyncingGdrive, setIsSyncingGdrive] = useState(false);
   const [syncProgress, setSyncProgress] = useState(0);
   const [syncStatusStep, setSyncStatusStep] = useState<1 | 2 | 3 | 4>(1);
@@ -748,18 +743,12 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     }
   };
 
-  const handleDownloadCaExcel = async () => {
-    try {
-      setIsGeneratingExcel(true);
-      const fileName = getCaAssignmentFileName(effectiveData);
-      showToast(`Menyiapkan dan mengunduh berkas ${fileName}...`, 'info');
-      await downloadCAAssignmentExcel(effectiveData);
-      showToast(`Berkas CA Assignment Excel (${fileName}) berhasil diunduh!`, 'success');
-    } catch (err: any) {
-      console.error('Download CA Assignment error:', err);
-      showToast(err?.message || 'Gagal mengunduh berkas CA Assignment Excel.', 'error');
-    } finally {
-      setIsGeneratingExcel(false);
+  const handleOpenCaSpreadsheet = () => {
+    const url = syncResult?.caSpreadsheetUrl || resolveDirectCaSpreadsheetUrl(effectiveData);
+    if (url && /^https?:\/\//i.test(url)) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } else {
+      showToast('Simpan ke Drive terlebih dahulu untuk membuka Google Spreadsheet CA.', 'info');
     }
   };
 
@@ -1072,22 +1061,15 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                     <span>{isGeneratingPdf ? 'Membuat...' : 'PDF'}</span>
                   </button>
 
-                  {/* Unduh CA Assignment Excel (.xlsx) Button */}
+                  {/* Buka Google Spreadsheet CA Assignment Button */}
                   <button
                     type="button"
-                    onClick={handleDownloadCaExcel}
-                    disabled={isGeneratingExcel}
-                    className="h-9 sm:h-10 px-3 sm:px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 disabled:opacity-50 shrink-0"
-                    title="Unduh Berkas CA Assignment Excel (.xlsx) dengan Temuan & Target Selesai Otomatis"
+                    onClick={handleOpenCaSpreadsheet}
+                    className="h-9 sm:h-10 px-3 sm:px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0"
+                    title="Buka Google Spreadsheet CA Assignment Store di Google Drive"
                   >
-                    {isGeneratingExcel ? (
-                      <div className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                    ) : (
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-200" />
-                    )}
-                    <span className="whitespace-nowrap">
-                      {isGeneratingExcel ? 'Membuat...' : 'CA (.xlsx)'}
-                    </span>
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-200" />
+                    <span className="whitespace-nowrap">Spreadsheet CA</span>
                   </button>
 
                   {/* Kirim Email Laporan Button */}
@@ -1294,14 +1276,14 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                 <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
                   {isReportSaved ? (
                     <>
-                      Kirim email laporan kunjungan ke tim Store, Area Manager, Regional Manager, dan tim Operasional lengkap dengan lampiran{' '}
+                      Kirim email laporan kunjungan ke tim Store, Area Manager, Regional Manager, dan tim Operasional lengkap dengan{' '}
                       <strong className="text-emerald-300">PDF Laporan</strong> +{' '}
-                      <strong className="text-emerald-300">CA Store Assignment (.xlsx)</strong>.
+                      <strong className="text-emerald-300">Google Spreadsheet CA Store</strong>.
                     </>
                   ) : (
                     <>
                       Simpan laporan ke <strong className="text-emerald-300">Google Drive</strong> terlebih dahulu agar link{' '}
-                      <strong className="text-emerald-300">CA Assignment Store</strong> otomatis siap sebelum mengirim email ke tim Store &amp; Operasional.
+                      <strong className="text-emerald-300">Google Spreadsheet CA Store</strong> otomatis siap sebelum mengirim email ke tim Store &amp; Operasional.
                     </>
                   )}
                 </p>
@@ -1314,7 +1296,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/10 border border-white/10">
                     <FileSpreadsheet className="w-3 h-3 text-emerald-300" />
                     <span className="truncate max-w-[200px] sm:max-w-[260px]">
-                      {getCaAssignmentFileName(data)}
+                      Google Spreadsheet CA Store
                     </span>
                   </span>
                 </div>
@@ -1418,7 +1400,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                         : syncProgress < 65
                         ? 'Menyusun lembar QSC & mengenkripsi dokumen...'
                         : syncStatusStep === 3
-                        ? 'Menyusun berkas CA Assignment Excel (.xlsx)...'
+                        ? 'Menyusun Google Spreadsheet CA Assignment...'
                         : syncProgress < 95
                         ? 'Mentransmisikan data ke Google Drive FMCU...'
                         : 'Memvalidasi direktori toko & menyelesaikan sinkronisasi...'
@@ -1551,7 +1533,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                 </div>
               </div>
 
-              {/* File 3: CA Assignment Excel */}
+              {/* File 3: Google Spreadsheet CA Assignment */}
               <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50/80 transition-all duration-300">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -1560,14 +1542,14 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="font-extrabold text-xs text-slate-900 truncate">
-                        3. CA Assignment Excel (.xlsx)
+                        3. Google Spreadsheet CA Assignment
                       </div>
                       <div className="text-[10px] text-slate-500 font-medium truncate">
                         {syncStatusStep > 3 || syncProgress === 100
-                          ? 'Daftar temuan tersimpan & siap diunduh'
+                          ? 'Google Spreadsheet CA tersimpan & siap diisi tim store'
                           : syncStatusStep === 3
-                          ? 'Menyusun berkas Excel CA Assignment...'
-                          : 'Menunggu giliran format Excel...'}
+                          ? 'Menyusun Google Spreadsheet CA Assignment...'
+                          : 'Menunggu giliran penyusunan Spreadsheet...'}
                       </div>
                     </div>
                   </div>
@@ -1681,18 +1663,12 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      handleDownloadCaExcel();
-                    }}
-                    disabled={isGeneratingExcel}
-                    className="h-10 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black flex items-center justify-center gap-2 shadow-sm transition active:scale-95 cursor-pointer disabled:opacity-50"
+                    onClick={handleOpenCaSpreadsheet}
+                    className="h-10 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black flex items-center justify-center gap-2 shadow-sm transition active:scale-95 cursor-pointer"
                   >
-                    {isGeneratingExcel ? (
-                      <div className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                    ) : (
-                      <FileSpreadsheet className="w-4 h-4 text-emerald-200" />
-                    )}
-                    <span className="truncate">Unduh CA Assignment (.xlsx)</span>
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-200" />
+                    <span className="truncate">Buka Spreadsheet CA</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-emerald-200 shrink-0" />
                   </button>
                 </div>
 

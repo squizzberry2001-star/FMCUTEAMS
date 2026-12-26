@@ -33,23 +33,32 @@ export function stripFormatMarkers(value: any): string {
   if (typeof window !== 'undefined' && typeof (window as any).stripObservationFormatMarkers === 'function') {
     text = (window as any).stripObservationFormatMarkers(text);
   }
-  if (/<[^>]+>/.test(text)) {
+  if (/<[^>]*>/.test(text)) {
     const withLineBreaks = text
       .replace(/<br\s*\/?\s*>/gi, '\n')
-      .replace(/<\/p>|<\/div>|<\/li>/gi, '\n');
+      .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '• ');
     // Safe DOMParser (never executes inline scripts/event handlers like <img onerror=...>)
     if (typeof DOMParser !== 'undefined') {
       try {
         const parsed = new DOMParser().parseFromString(withLineBreaks, 'text/html');
         text = parsed.body?.textContent || '';
       } catch {
-        text = withLineBreaks.replace(/<[^>]+>/g, '');
+        text = withLineBreaks;
       }
     } else {
-      text = withLineBreaks.replace(/<[^>]+>/g, '');
+      text = withLineBreaks;
     }
+    text = text.replace(/<\/?[a-z][a-z0-9]*(?:\s[^>]*)?\/?>/gi, '');
   }
   return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\u00a0/g, ' ')
     .replace(/<u>([\s\S]*?)<\/u>/gi, '$1')
     .replace(/\*\*([\s\S]*?)\*\*/g, '$1')
     .replace(/(^|[^\*])\*([^\*\n]+?)\*/g, '$1$2')

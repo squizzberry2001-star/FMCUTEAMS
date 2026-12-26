@@ -2452,12 +2452,105 @@ export async function generateVerticalQscCollagePdf(report: VisitReportData): Pr
 }
 
 /**
- * Live upload & sync report to official FMCU Google Drive folder (15Nb6vesuhbx5yZCqHekV8Fo5e9kyB0i8)
+ * Bersihkan teks temuan untuk Google Spreadsheet CA Assignment:
+ * - Menghapus seluruh tag HTML bocor (<div>, </div>, <br>, <p>, <b>, <i>, <span>, dll.)
+ * - Mengonversi entitas HTML (&nbsp;, &amp;, dll.) & format markdown (**bold**, *italic*)
+ * - Mempertahankan struktur baris baru yang rapi untuk dibaca tim store
+ */
+function cleanFindingTextForCaSpreadsheet(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  let text = String(val);
+
+  if (/<[^>]*>/.test(text)) {
+    const withBreaks = text
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '• ');
+
+    if (typeof DOMParser !== 'undefined') {
+      try {
+        const parsed = new DOMParser().parseFromString(withBreaks, 'text/html');
+        text = parsed.body?.textContent || '';
+      } catch {
+        text = withBreaks;
+      }
+    } else {
+      text = withBreaks;
+    }
+    // Safety net: pastikan tidak ada tag HTML tersisa (termasuk tag malformed/tak tertutup)
+    text = text.replace(/<\/?[a-z][a-z0-9]*(?:\s[^>]*)?\/?>/gi, '');
+  }
+
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\u00a0/g, ' ')
+    .replace(/\*\*([\s\S]*?)\*\*/g, '$1')
+    .replace(/(^|[^*])\*([^*\n]+?)\*/g, '$1$2')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Format tanggal untuk Google Sheets dengan prefiks apostrof (') agar selalu disimpan
+ * sebagai teks murni rata kiri (tidak otomatis diubah Google Sheets jadi serial angka/kanan).
+ */
+function formatSpreadsheetTextDate(dateStr?: string, fallbackFormatted?: string): string {
+  const formatted =
+    (fallbackFormatted && fallbackFormatted.trim() && fallbackFormatted.trim() !== '-'
+      ? fallbackFormatted.trim()
+      : formatIndonesianDate(dateStr, false)) || '';
+  const clean = formatted.replace(/^'+/, '').trim();
+  if (!clean || clean === '-') return '';
+  return `'${clean}`;
+}
+
+/**
+ * Live upload & sync report to official FMCU Google Drive folder (15Nb6vesuhbx5yZCqHekV8Fo5e9kyB0i8).
+ * Menyimpan 3 berkas resmi ke Drive:
+ * 1. PDF Laporan Visit (16:9 HD)
+ * 2. Google Spreadsheet CA Assignment (tanpa .xlsx, tanpa tag HTML bocor, tanpa bagian Action)
+ * 3. Lembar Kolase QSC (Vertikal HD)
  */
 export async function syncReportToGoogleDrive(
   report: VisitReportData,
   onProgress?: (pct: number, stage: string) => void
 ): Promise<GDriveSyncResult> {
+  // Siapkan daftar temuan bersih untuk Google Spreadsheet CA:
+  // - Bersih dari syntax HTML (<div>, <br>, &nbsp;, dll.)
+  // - Bagian Action (tindakanPerbaikan) dikosongkan agar tidak dimunculkan di Spreadsheet CA
+  const cleanedCaObservations = (report.observations || [])
+    .map((o) => {
+      const cleanedFinding = cleanFindingTextForCaSpreadsheet(
+        o.auditFinding || (o as any).temuan || ''
+      );
+      return {
+        temuan: cleanedFinding,
+        tindakanPerbaikan: '',
+        deadline: o.deadline || '',
+        deadlineFormatted: formatSpreadsheetTextDate(o.deadline, o.deadlineFormatted),
+      };
+    })
+    .filter((o) => Boolean(o.temuan) && o.temuan !== '-');
+
+  // Resolve Store Head / PIC Store agar konsisten di createCaSpreadsheet & sendReport
+  let resolvedStoreHead = report.storeHead || '';
+  if (!resolvedStoreHead && Array.isArray(report.crews)) {
+    const headCrew = report.crews.find((c) => /store\s*head|leader|kepala/i.test(c.role || ''));
+    if (headCrew?.name) resolvedStoreHead = headCrew.name;
+  }
+
+  const cleanStoreCode = String(report.storeCode || '').trim();
+  const visitDateTextForSheet = formatSpreadsheetTextDate(report.visitDate);
+
   // 1. Resolve or pre-fetch exact CA Spreadsheet direct link before generating PDF document
   let resolvedCaUrl = resolveDirectCaSpreadsheetUrl(report);
   const isDirectFileUrl =
@@ -2476,15 +2569,15 @@ export async function syncReportToGoogleDrive(
         body: JSON.stringify({
           action: 'createCaSpreadsheet',
           report: {
-            storeCode: report.storeCode,
+            storeCode: cleanStoreCode,
+            storeCodeText: cleanStoreCode ? `'${cleanStoreCode}` : '',
             storeName: report.storeName,
             visitorName: report.visitorName,
-            observations: (report.observations || []).map((o) => ({
-              temuan: o.auditFinding || '',
-              tindakanPerbaikan: o.actionPlan || '',
-              deadline: o.deadline || '',
-              deadlineFormatted: o.deadlineFormatted || formatIndonesianDate(o.deadline, false)
-            }))
+            auditorName: report.visitorName || 'Visitor',
+            storeHead: resolvedStoreHead,
+            visitDate: report.visitDate,
+            visitDateFormatted: visitDateTextForSheet,
+            observations: cleanedCaObservations,
           }
         })
       });
@@ -2502,55 +2595,47 @@ export async function syncReportToGoogleDrive(
     }
   }
 
-  onProgress?.(25, 'Merender dokumen PDF HD 16:9, Lembar QSC & CA Assignment Excel...');
-  const { generateCaAssignmentBase64, getCaAssignmentFileName } = await import('./caAssignmentExcelService');
-  const [doc, qscDoc, caExcelBase64] = await Promise.all([
+  onProgress?.(25, 'Merender PDF Laporan HD 16:9, Google Spreadsheet CA & Lembar Kolase QSC...');
+  const [doc, qscDoc] = await Promise.all([
     generatePdfDoc(report),
     generateVerticalQscCollagePdf(report),
-    generateCaAssignmentBase64(report).catch((err) => {
-      console.warn('CA Assignment generation warning during sync:', err);
-      return '';
-    }),
   ]);
   const pdfBase64 = doc.output('datauristring');
   const qscPdfBase64 = qscDoc ? qscDoc.output('datauristring') : '';
   const fileName = getPdfFileName(report);
-  const caFileName = getCaAssignmentFileName(report);
 
-  onProgress?.(65, 'Mengunggah 3 berkas laporan (PDF, Lembar QSC & CA Assignment) ke Google Apps Script & Google Drive...');
+  onProgress?.(65, 'Mengunggah 3 berkas (PDF Laporan, Google Spreadsheet CA & Kolase QSC) ke Google Drive...');
 
   const sanitizedReport = {
     id: report.id,
-    storeCode: report.storeCode,
+    storeCode: cleanStoreCode,
+    storeCodeText: cleanStoreCode ? `'${cleanStoreCode}` : '',
     storeName: report.storeName,
     storeType: report.storeType || 'CVS',
     auditorName: report.visitorName || 'Visitor',
     visitDate: report.visitDate,
-    visitDateFormatted: formatIndonesianDate(report.visitDate, false),
+    visitDateFormatted: visitDateTextForSheet,
     visitDayDateFormatted: formatIndonesianDate(report.visitDate, true),
-    storeHead: report.storeHead || '',
+    storeHead: resolvedStoreHead,
     areaManager: report.areaManager || '',
     regionalManager: report.regionalManager || 'Novy Rusnani',
     storeEmail: report.storeEmail || '',
     actualIn: report.actualIn || '',
     actualOut: report.actualOut || '',
-    observations: (report.observations || []).map((o) => ({
-      temuan: o.auditFinding || '',
-      tindakanPerbaikan: o.actionPlan || '',
-      deadline: o.deadline || '',
-      deadlineFormatted: o.deadlineFormatted || formatIndonesianDate(o.deadline, false)
-    }))
+    observations: cleanedCaObservations,
   };
 
+  // File .xlsx dihapus dari Drive Sync: hanya PDF Laporan, Google Spreadsheet CA, & Kolase QSC
   const payload = {
     action: 'sendReport',
     report: sanitizedReport,
     visitorName: report.visitorName || 'Visitor',
     pdfBase64,
     qscPdfBase64,
-    caExcelBase64,
+    caExcelBase64: '',
     fileName,
-    caFileName,
+    caFileName: '',
+    skipCaExcel: true,
     gdriveFolderId: FMCU_REPORT_GDRIVE_FOLDER_ID,
     sendEmail: false
   };
