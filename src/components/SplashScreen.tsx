@@ -30,6 +30,28 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     };
   }, []);
 
+  // Randomized letter visit order & arc curvature (like original choreography, kept 100% centered on every letter)
+  const randomChoreography = useMemo(() => {
+    const indices = CHARACTERS.map((ch, idx) => (ch === ' ' ? -1 : idx)).filter(
+      (idx) => idx !== -1
+    );
+    for (let i = indices.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [indices[i], indices[j]] = [indices[j], indices[i]];
+    }
+    if (indices[0] === 0 && indices.length > 1) {
+      const swapIdx = 1 + Math.floor(Math.random() * (indices.length - 1));
+      [indices[0], indices[swapIdx]] = [indices[swapIdx], indices[0]];
+    }
+
+    // Gentle organic vertical arc bias per hop so laser trails sweep in fluid curves
+    const arcSigns = indices.map((_, idx) => (idx % 2 === 0 ? -1 : 1));
+    const dropRatioX = 0.25 + Math.random() * 0.5;
+    const dropOffsetY = Math.round((Math.random() > 0.5 ? -1 : 1) * (18 + Math.random() * 14));
+
+    return { visitOrder: indices, arcSigns, dropRatioX, dropOffsetY };
+  }, []);
+
   // Only used for the final morphed Actual Date Pill / Login Button placement (Layer B — fixed viewport coords for 0px mobile drift)
   const [pillBox, setPillBox] = useState<{
     screenX: number;
@@ -52,6 +74,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const animFrameIdRef = useRef<number | null>(null);
   const laserRafIdRef = useRef<number | null>(null);
   const splashStageRef = useRef(splashStage);
+  const charRevealedRef = useRef<Set<number>>(new Set());
   const isDissolvingRef = useRef(false);
 
   splashStageRef.current = splashStage;
@@ -449,15 +472,19 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       ctx.drawImage(sprite, x - radius, y - radius, d, d);
     };
 
-    // Timeline constants (ms) — crisp, fluid, cinematic pacing
-    const DROP_MS = 620;
-    const SWEEP_MS = 860;
-    const HOLD_MS = 580;
+    // Timeline constants (ms) — randomized curved laser hops where every letter blooms directly from behind the ball
+    const DROP_MS = 640;
+    const HOP_MS = 165;
+    const PARK_GLIDE_MS = 180;
+    const HOLD_MS = 620;
     const JUMP_MS = 340;
     const MORPH_MS = 360;
 
-    const T_SWEEP_START = DROP_MS;
-    const T_HOLD_START = T_SWEEP_START + SWEEP_MS;
+    const visitOrder = randomChoreography.visitOrder;
+    const arcSigns = randomChoreography.arcSigns;
+    const T_HOPS_START = DROP_MS;
+    const T_PARK_START = T_HOPS_START + visitOrder.length * HOP_MS;
+    const T_HOLD_START = T_PARK_START + PARK_GLIDE_MS;
     const T_JUMP_START = T_HOLD_START + HOLD_MS;
     const T_MORPH_START = T_JUMP_START + JUMP_MS;
     const T_DISSOLVE_START = T_MORPH_START + MORPH_MS;
@@ -474,20 +501,20 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     const AFTERGLOW_LIFETIME_MS = 420;
     const FILAMENT_LIFETIME_MS = 280;
     const CORE_LIFETIME_MS = 190;
-    const MAX_NODES = 64;
+    const MAX_NODES = 72;
     const STEP_PX = 2.8;
 
     let startedAt: number | null = null;
     let initAttempts = 0;
-    let sweepBoundsRefreshed = false;
-    let textLeft = 0;
-    let textRight = 0;
+    let hopBoundsRefreshed = false;
     let baselineY = window.innerHeight * 0.5;
-    let startX = window.innerWidth * 0.25;
+    let dropX = window.innerWidth * 0.5;
+    let dropY = window.innerHeight * 0.5;
     let parkX = window.innerWidth * 0.75;
     let orbBaseR = 12.5;
-    let charCentersX: (number | null)[] = [];
-    const charFlashed = new Set<number>();
+    let charCenters: ({ x: number; y: number } | null)[] = [];
+    const charRevealed = charRevealedRef.current;
+    charRevealed.clear();
 
     let jumpTriggered = false;
     let morphTriggered = false;
@@ -504,38 +531,52 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     let smoothVx = 0;
     let smoothVy = 0;
 
-    const setClipPathBoth = (el: HTMLDivElement | null, value: string) => {
+    const revealCharDirectlyBehindBall = (charIdx: number) => {
+      if (charRevealed.has(charIdx)) return;
+      charRevealed.add(charIdx);
+      const el = charRefs.current[charIdx];
       if (!el) return;
-      el.style.clipPath = value;
-      (el.style as CSSStyleDeclaration & { webkitClipPath?: string }).webkitClipPath = value;
+      el.style.opacity = '1';
+      el.style.transform = 'translate3d(0, 0, 0) scale3d(1.06, 1.06, 1)';
+      el.style.textShadow = '0 0 24px rgba(165, 243, 252, 0.98), 0 0 12px rgba(45, 212, 191, 0.92)';
+      setTimeout(() => {
+        if (el) {
+          el.style.transform = 'translate3d(0, 0, 0) scale3d(1, 1, 1)';
+          el.style.textShadow = '0 0 10px rgba(45, 212, 191, 0.45)';
+        }
+      }, 150);
     };
 
     const measureTypographyBounds = (): boolean => {
-      const maskEl = textMaskRef.current;
       const firstChar = charRefs.current[0];
       const lastChar = charRefs.current[CHARACTERS.length - 1];
-      if (!maskEl || !firstChar || !lastChar) return false;
+      if (!firstChar || !lastChar) return false;
 
       const fRect = firstChar.getBoundingClientRect();
       const lRect = lastChar.getBoundingClientRect();
       if (fRect.width <= 0 || lRect.width <= 0) return false;
 
       // Map all measurements into the exact canvas coordinate space (eliminates any mobile offset drift!)
-      textLeft = fRect.left - canvasOffsetLeft;
-      textRight = lRect.right - canvasOffsetLeft;
-      // Optical vertical center of uppercase glyphs sits cleanly at top + height * 0.50
+      const tLeft = fRect.left - canvasOffsetLeft;
+      const tRight = lRect.right - canvasOffsetLeft;
+      const spanW = Math.max(100, tRight - tLeft);
       baselineY = fRect.top - canvasOffsetTop + fRect.height * 0.5;
-      // Scale orb proportionally on compact mobile screens vs desktop so it aligns cleanly with the letters
+      // Scale orb proportionally on compact mobile screens vs desktop so it fits cleanly in front of letters
       orbBaseR = Math.max(9.5, Math.min(13.5, fRect.height * 0.24));
-      startX = Math.max(orbBaseR + 8, textLeft - orbBaseR * 1.45);
-      parkX = Math.min(canvasCssWidth - orbBaseR - 8, textRight + orbBaseR * 1.45);
 
-      charCentersX = CHARACTERS.map((ch, idx) => {
+      dropX = Math.max(orbBaseR + 12, Math.min(canvasCssWidth - orbBaseR - 12, tLeft + spanW * randomChoreography.dropRatioX));
+      dropY = baselineY + randomChoreography.dropOffsetY;
+      parkX = Math.min(canvasCssWidth - orbBaseR - 8, tRight + orbBaseR * 1.45);
+
+      charCenters = CHARACTERS.map((ch, idx) => {
         if (ch === ' ') return null;
         const el = charRefs.current[idx];
         if (!el) return null;
         const r = el.getBoundingClientRect();
-        return r.left - canvasOffsetLeft + r.width * 0.5;
+        return {
+          x: r.left - canvasOffsetLeft + r.width * 0.5,
+          y: r.top - canvasOffsetTop + r.height * 0.5,
+        };
       });
       return true;
     };
@@ -552,7 +593,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           return;
         }
         startedAt = now;
-        setClipPathBoth(textMaskRef.current, 'inset(-40px 100% -40px -40px)');
       }
 
       if (isDissolvingRef.current || splashStageRef.current === 'completed') {
@@ -572,102 +612,114 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       let coralMix = 0;
 
       // ------------------------------------------------------------------
-      // PHASE 1: Drop from top & elastic double-bounce right beside 'F'
+      // PHASE 1: Drop from top & elastic double-bounce at random starting point
       // ------------------------------------------------------------------
-      if (elapsed < T_SWEEP_START) {
+      if (elapsed < T_HOPS_START) {
         const u = elapsed / DROP_MS;
-        orbX = startX;
+        orbX = dropX;
 
         if (u < 0.44) {
           const f = u / 0.44;
           const startTopY = -48;
-          orbY = startTopY + (baselineY - startTopY) * (f * f);
+          orbY = startTopY + (dropY - startTopY) * (f * f);
           const stretch = Math.min(1, f * 1.15);
           orbRx = orbBaseR * (1 - stretch * 0.14);
           orbRy = orbBaseR * (1 + stretch * 0.28);
         } else if (u < 0.74) {
           const f = (u - 0.44) / 0.3;
           const impactSquash = Math.max(0, 1 - f * 5.2);
-          const bounceH = Math.min(86, Math.max(54, baselineY * 0.22));
+          const bounceH = Math.min(86, Math.max(54, dropY * 0.22));
           const height = Math.sin(f * Math.PI) * bounceH;
-          orbY = baselineY - height;
+          orbY = dropY - height;
           orbRx = orbBaseR * (1 + impactSquash * 0.32 - (1 - impactSquash) * Math.sin(f * Math.PI) * 0.08);
           orbRy = orbBaseR * (1 - impactSquash * 0.28 + (1 - impactSquash) * Math.sin(f * Math.PI) * 0.12);
         } else if (u < 0.92) {
           const f = (u - 0.74) / 0.18;
           const impactSquash = Math.max(0, 1 - f * 4.5);
           const height = Math.sin(f * Math.PI) * 18;
-          orbY = baselineY - height;
+          orbY = dropY - height;
           orbRx = orbBaseR * (1 + impactSquash * 0.16);
           orbRy = orbBaseR * (1 - impactSquash * 0.15);
         } else {
-          orbY = baselineY;
+          orbY = dropY;
           orbRx = orbBaseR;
           orbRy = orbBaseR;
         }
-
-        setClipPathBoth(textMaskRef.current, 'inset(-40px 100% -40px -40px)');
       }
       // ------------------------------------------------------------------
-      // PHASE 2: Smooth High-Speed Laser Sweep Across "FMCU TEAMS"
-      // Every single pixel of every letter unveils RIGHT FROM BEHIND THE BALL!
+      // PHASE 2: Randomized Smooth Curved Hops Across Every Letter of "FMCU TEAMS"
+      // Ball stays strictly IN FRONT (z-20) of letters (z-10); each letter blooms
+      // right from BEHIND the ball the exact instant the ball arrives over its center!
       // ------------------------------------------------------------------
-      else if (elapsed < T_HOLD_START) {
-        // Re-measure right at sweep start so late mobile webfont/viewport shifts never misalign the sweep!
-        if (!sweepBoundsRefreshed) {
-          sweepBoundsRefreshed = true;
+      else if (elapsed < T_PARK_START) {
+        if (!hopBoundsRefreshed) {
+          hopBoundsRefreshed = true;
           resizeCanvas();
           measureTypographyBounds();
         }
 
-        const u = (elapsed - T_SWEEP_START) / SWEEP_MS;
-        const ease =
-          u < 0.5
-            ? 2.0 * u * u
-            : 1.0 - Math.pow(-2.0 * u + 2.0, 2) / 2.0;
+        const hopElapsed = elapsed - T_HOPS_START;
+        const stepIdx = Math.min(visitOrder.length - 1, Math.floor(hopElapsed / HOP_MS));
+        const stepU = Math.min(1, (hopElapsed - stepIdx * HOP_MS) / HOP_MS);
 
-        orbX = startX + (parkX - startX) * ease;
-        // Keep the orb locked tightly onto the exact letter midline on mobile & desktop
-        orbY = baselineY - Math.sin(u * Math.PI) * (orbBaseR * 0.22);
-
-        // Live pixel-exact behind-the-ball clipPath (in the exact same canvas/viewport coordinate system!)
-        const maskEl = textMaskRef.current;
-        if (maskEl) {
-          const mRect = maskEl.getBoundingClientRect();
-          const mRightInCanvas = mRect.right - canvasOffsetLeft;
-          const revealEdgeX = orbX - orbBaseR * 0.25;
-          const clipRightPx = Math.max(0, mRightInCanvas - revealEdgeX);
-          setClipPathBoth(maskEl, `inset(-40px ${clipRightPx.toFixed(1)}px -40px -40px)`);
+        // Ensure all previous letters in visitOrder are already revealed
+        for (let k = 0; k < stepIdx; k++) {
+          revealCharDirectlyBehindBall(visitOrder[k]);
         }
 
-        // Catch luminous cyan light bloom on each letter the exact instant the ball passes over it
-        for (let i = 0; i < charCentersX.length; i++) {
-          const cx = charCentersX[i];
-          if (cx !== null && !charFlashed.has(i) && orbX >= cx) {
-            charFlashed.add(i);
-            const el = charRefs.current[i];
-            if (el) {
-              el.style.textShadow = '0 0 24px rgba(165, 243, 252, 0.98), 0 0 12px rgba(45, 212, 191, 0.9)';
-              el.style.transform = 'translate3d(0, 0, 0) scale3d(1.06, 1.06, 1)';
-              setTimeout(() => {
-                if (el) {
-                  el.style.textShadow = '0 0 10px rgba(45, 212, 191, 0.45)';
-                  el.style.transform = 'translate3d(0, 0, 0) scale3d(1, 1, 1)';
-                }
-              }, 160);
-            }
-          }
+        const fromPt =
+          stepIdx === 0
+            ? { x: dropX, y: dropY }
+            : charCenters[visitOrder[stepIdx - 1]] || { x: dropX, y: baselineY };
+        const targetCharIdx = visitOrder[stepIdx];
+        const toPt = charCenters[targetCharIdx] || { x: parkX, y: baselineY };
+
+        // Smooth curved Bezier hop between random letters (keeps Gaussian laser trail fluid & organic)
+        const chordDist = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y);
+        const arcLift = Math.min(34, Math.max(12, chordDist * 0.16)) * (arcSigns[stepIdx] || -1);
+        const ctrlX = (fromPt.x + toPt.x) * 0.5;
+        const ctrlY = (fromPt.y + toPt.y) * 0.5 + arcLift;
+
+        // Smooth cubic ease-in-out so the ball glides cleanly across and kisses the letter center
+        const ease =
+          stepU < 0.5
+            ? 4 * stepU * stepU * stepU
+            : 1 - Math.pow(-2 * stepU + 2, 3) / 2;
+
+        orbX = evalQuad(fromPt.x, ctrlX, toPt.x, ease);
+        orbY = evalQuad(fromPt.y, ctrlY, toPt.y, ease);
+
+        // Reveal the target letter the exact instant the glowing ball covers its center (behind the ball!)
+        const distToCenter = Math.hypot(orbX - toPt.x, orbY - toPt.y);
+        if (stepU >= 0.72 || (stepU >= 0.45 && distToCenter <= orbBaseR * 1.45)) {
+          revealCharDirectlyBehindBall(targetCharIdx);
         }
       }
       // ------------------------------------------------------------------
-      // PHASE 3: Crisp Readable Hold beside 'S' while laser trail dissolves
+      // PHASE 2b: Smooth Final Glide to Park Right Beside 'S'
+      // ------------------------------------------------------------------
+      else if (elapsed < T_HOLD_START) {
+        // Guarantee all letters are revealed
+        for (let k = 0; k < visitOrder.length; k++) {
+          revealCharDirectlyBehindBall(visitOrder[k]);
+        }
+
+        const lastCharPt = charCenters[visitOrder[visitOrder.length - 1]] || { x: parkX - 30, y: baselineY };
+        const u = Math.min(1, (elapsed - T_PARK_START) / PARK_GLIDE_MS);
+        const ease = 1 - Math.pow(1 - u, 3);
+        const ctrlX = (lastCharPt.x + parkX) * 0.5;
+        const ctrlY = Math.min(lastCharPt.y, baselineY) - 16;
+
+        orbX = evalQuad(lastCharPt.x, ctrlX, parkX, ease);
+        orbY = evalQuad(lastCharPt.y, ctrlY, baselineY, ease);
+      }
+      // ------------------------------------------------------------------
+      // PHASE 3: Crisp Readable Hold beside 'S' while laser trails dissolve
       // ------------------------------------------------------------------
       else if (elapsed < T_JUMP_START) {
         const holdSec = (elapsed - T_HOLD_START) / 1000;
         orbX = parkX;
         orbY = baselineY + Math.sin(holdSec * 5.2) * 2.2;
-
-        setClipPathBoth(textMaskRef.current, 'inset(-40px -40px -40px -40px)');
       }
       // ------------------------------------------------------------------
       // PHASE 4: Parabolic Laser Jump to Actual Date Pill / Login Button
@@ -932,7 +984,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         laserRafIdRef.current = null;
       }
     };
-  }, [isLoggedOut]);
+  }, [isLoggedOut, randomChoreography]);
 
   if (splashStage === 'completed') return null;
 
@@ -1075,19 +1127,17 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           ref={lettersContainerRef}
           className="relative inline-flex items-center justify-center overflow-visible max-w-full"
         >
-          {/* Typography "FMCU TEAMS" — Live pixel-exact clip-path unveiled directly FROM BEHIND the sweeping ball (z-10) */}
+          {/* Typography "FMCU TEAMS" (Strictly z-10 BEHIND the z-20 glowing ball & laser; each letter blooms from behind the ball on arrival!) */}
           <div
             ref={textMaskRef}
             className="relative z-10 flex items-center justify-center text-[clamp(2rem,8.4vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-[0.04em] sm:tracking-[0.16em] font-sans overflow-visible whitespace-nowrap"
             style={{
-              clipPath: 'inset(-40px 100% -40px -40px)',
-              WebkitClipPath: 'inset(-40px 100% -40px -40px)',
               opacity: isJumpingOrLater ? 0 : 1,
               transform: isJumpingOrLater
                 ? 'translate3d(0, 0, 0) scale3d(0.95, 0.95, 1)'
                 : 'translate3d(0, 0, 0) scale3d(1, 1, 1)',
               transition: 'opacity 220ms ease-out, transform 220ms ease-out',
-              willChange: 'clip-path, opacity, transform',
+              willChange: 'opacity, transform',
               backfaceVisibility: 'hidden',
             }}
           >
@@ -1104,16 +1154,23 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 );
               }
 
+              const alreadyShown = charRevealedRef.current.has(idx);
               return (
                 <span
                   key={idx}
                   ref={(el) => (charRefs.current[idx] = el)}
                   className="inline-block select-none overflow-visible"
                   style={{
+                    opacity: alreadyShown ? 1 : 0,
                     color: '#FFFFFF',
-                    textShadow: '0 0 10px rgba(45, 212, 191, 0.45)',
+                    textShadow: alreadyShown ? '0 0 10px rgba(45, 212, 191, 0.45)' : 'none',
                     transformOrigin: '50% 50%',
-                    transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1), text-shadow 200ms ease-out',
+                    transform: alreadyShown
+                      ? 'translate3d(0, 0, 0) scale3d(1, 1, 1)'
+                      : 'translate3d(0, 0, 0) scale3d(0.42, 0.42, 1)',
+                    transition:
+                      'transform 125ms cubic-bezier(0.16, 1, 0.3, 1), opacity 95ms ease-out, text-shadow 180ms ease-out',
+                    willChange: 'transform, opacity',
                   }}
                 >
                   {char}
