@@ -205,13 +205,13 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   }
 
   // Remote HTTP/HTTPS URLs:
-  // For Google Drive / googleusercontent URLs, hit our 24h edge-cached /api/proxy FIRST
-  // (avoids wasting 1-4.5s per photo on doomed browser CORS redirects!)
-  const isGoogleDriveHosted =
-    /googleusercontent\.com|drive\.google\.com|drive\.usercontent\.google\.com/i.test(url);
+  // - lh3.googleusercontent.com serves Access-Control-Allow-Origin: * directly from Google's local edge CDN (~2x faster than proxying!)
+  // - drive.google.com / drive.usercontent.google.com redirect without CORS, so hit edge-cached /api/proxy first!
+  const isDriveRedirectHost =
+    /drive\.google\.com|drive\.usercontent\.google\.com/i.test(url);
 
-  if (isGoogleDriveHosted) {
-    const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 8_000);
+  if (isDriveRedirectHost) {
+    const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 7_500);
     if (proxiedB64 && proxiedB64.startsWith('data:image')) {
       assetCache[url] = proxiedB64;
       return proxiedB64;
@@ -233,20 +233,20 @@ export async function loadImageAsBase64(url: string): Promise<string> {
     return '';
   }
 
-  // Non-Drive remote URLs: direct CORS fetch -> /api/proxy -> <img> fallback
-  const directB64 = await fetchImageDirectAsBase64(url, 4_500);
+  // lh3.googleusercontent.com & other CORS-enabled CDNs: direct edge fetch FIRST -> /api/proxy fallback -> <img> fallback
+  const directB64 = await fetchImageDirectAsBase64(url, 4_000);
   if (directB64 && directB64.startsWith('data:image')) {
     assetCache[url] = directB64;
     return directB64;
   }
 
-  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 8_000);
+  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 7_500);
   if (proxiedB64 && proxiedB64.startsWith('data:image')) {
     assetCache[url] = proxiedB64;
     return proxiedB64;
   }
 
-  const imgB64 = await loadImageViaElementAsBase64(url, 4_000);
+  const imgB64 = await loadImageViaElementAsBase64(url, 3_500);
   if (imgB64 && imgB64.startsWith('data:image')) {
     assetCache[url] = imgB64;
     return imgB64;

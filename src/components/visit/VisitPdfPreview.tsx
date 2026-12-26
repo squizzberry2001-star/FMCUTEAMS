@@ -117,10 +117,11 @@ export const preloadPdfJsEngine = (): Promise<any> => {
 
   if ((window as any).pdfjsLib) {
     const lib = (window as any).pdfjsLib;
-    lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
-    if (!lib.GlobalWorkerOptions.workerSrc) {
-      lib.GlobalWorkerOptions.workerSrc = PDFJS_LOCAL_WORKER_URL;
-    }
+    try {
+      if (lib.GlobalWorkerOptions && !lib.GlobalWorkerOptions.workerSrc) {
+        lib.GlobalWorkerOptions.workerSrc = PDFJS_LOCAL_WORKER_URL;
+      }
+    } catch {}
     return Promise.resolve(lib);
   }
 
@@ -129,26 +130,30 @@ export const preloadPdfJsEngine = (): Promise<any> => {
   pdfJsLoadPromise = (async () => {
     try {
       await loadScriptWithTimeout(PDFJS_LOCAL_SCRIPT_URL, 6_000);
-      const lib = (window as any).pdfjsLib;
+      const lib = (window as any).pdfjsLib || (globalThis as any).pdfjsLib;
       if (lib) {
-        lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
-        lib.GlobalWorkerOptions.workerSrc = PDFJS_LOCAL_WORKER_URL;
+        // NOTE: In ES strict mode, lib.GlobalWorkerOptions is a read-only getter on the webpack UMD exports object!
+        // NEVER assign `lib.GlobalWorkerOptions = ...` (throws TypeError). Only set `.workerSrc` on the existing object!
+        if (lib.GlobalWorkerOptions) {
+          lib.GlobalWorkerOptions.workerSrc = PDFJS_LOCAL_WORKER_URL;
+        }
         return lib;
       }
-    } catch {
-      // Fallback to CDN below
+    } catch (err) {
+      console.warn('Local PDF.js load failed, trying CDN:', err);
     }
 
     try {
       await loadScriptWithTimeout(PDFJS_CDN_SCRIPT_URL, 6_000);
-      const lib = (window as any).pdfjsLib;
+      const lib = (window as any).pdfjsLib || (globalThis as any).pdfjsLib;
       if (lib) {
-        lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
-        lib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER_URL;
+        if (lib.GlobalWorkerOptions) {
+          lib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER_URL;
+        }
         return lib;
       }
-    } catch {
-      // Clear cached promise so a future retry can succeed
+    } catch (err) {
+      console.warn('CDN PDF.js load failed:', err);
     }
 
     pdfJsLoadPromise = null;
