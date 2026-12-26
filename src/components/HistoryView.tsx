@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { DeveloperFooter } from './DeveloperFooter';
 import { LeaderboardTopVisit } from './LeaderboardTopVisit';
+import { PdfPreviewSkeleton } from './common/SkeletonLoaders';
 import { ScheduleAgenda, User } from '../types';
 import { VisitReportData } from '../types/visitReport';
 import {
@@ -582,9 +583,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         {/* Direct In-Web PDF Preview Frame */}
         <div className="flex-1 w-full bg-slate-900 p-2 sm:p-4 flex flex-col relative overflow-hidden">
           {isGeneratingPdf && !activeReportViewer.gdriveEmbedUrl ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-slate-400 gap-3">
-              <div className="w-8 h-8 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-              <p className="text-xs font-semibold">Memuat preview PDF dari Google Drive...</p>
+            <div className="flex-1 flex items-center justify-center p-2 sm:p-4">
+              <PdfPreviewSkeleton progressText="Memuat preview PDF dari Google Drive..." dark />
             </div>
           ) : (
             <iframe

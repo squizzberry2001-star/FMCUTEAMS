@@ -18,7 +18,6 @@ import {
   User as UserIcon,
   Loader2
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { User } from '../types';
 import { uploadProfilePhotoToGasGDrive } from '../utils/gdriveGasSync';
 import { saveCustomUserAvatarLocally, pushCustomAvatarToCloud } from '../services/userAvatarSyncService';
@@ -146,13 +145,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       setAvatarSuccess('Foto profil berhasil diperbarui!');
       setTimeout(() => setAvatarSuccess(null), 3500);
-
-      confetti({
-        particleCount: 35,
-        spread: 45,
-        origin: { y: 0.3 },
-        colors: ['#2BB3A0', '#4E80EE'],
-      });
     } catch (err) {
       console.error('Gagal memproses foto profil:', err);
       alert('Gagal memproses foto profil. Silakan pilih foto lain.');
@@ -255,13 +247,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           ? 'Sandi berhasil diubah dan tersinkronisasi online di semua perangkat!'
           : 'Sandi berhasil diperbarui dan tersimpan di perangkat ini.'
       );
-
-      confetti({
-        particleCount: 50,
-        spread: 60,
-        origin: { y: 0.6 },
-        colors: ['#2BB3A0', '#10B981', '#3B82F6'],
-      });
 
       setTimeout(() => {
         setPasswordSuccess(null);

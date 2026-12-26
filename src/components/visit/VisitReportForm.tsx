@@ -56,7 +56,6 @@ import {
   Type,
   Eraser
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { ScheduleAgenda, User } from '../../types';
 import {
   VisitReportData,
@@ -2680,12 +2679,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   }, [flushNowToLocalAndCloud, onBack]);
 
   const handleOpenPreviewSafe = useCallback(
-    (withConfetti = false) => {
+    (_legacyFlag = false) => {
       flushNowToLocalAndCloud(true);
       setShowPreview(true);
-      if (withConfetti) {
-        confetti({ particleCount: 50, spread: 60, origin: { y: 0.6 } });
-      }
     },
     [flushNowToLocalAndCloud]
   );
@@ -3190,7 +3186,6 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
       setUploadStatusMsg('Foto Lembar QSC berhasil diunggah & otomatis di-split!');
       setTimeout(() => setUploadStatusMsg(null), 3500);
-      confetti({ zIndex: 9999999, particleCount: 35, spread: 50, origin: { y: 0.5 } });
     } catch (err) {
       console.error('QSC Upload & Auto-Split Error:', err);
       setUploadStatusMsg('Gagal memproses gambar. Silakan coba foto lainnya.');
@@ -3414,8 +3409,6 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           }),
           { persistNow: true, pushCloudNow: true }
         );
-
-        confetti({ particleCount: 30, spread: 50, origin: { y: 0.6 } });
       } else {
         alert('Analisa AI gagal mendapatkan respon dari API Key. Silakan periksa koneksi internet atau coba beberapa saat lagi.');
       }
@@ -3477,8 +3470,6 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           }),
           { persistNow: true, pushCloudNow: true }
         );
-
-        confetti({ particleCount: 50, spread: 65, origin: { y: 0.6 } });
       } else {
         alert('Analisa AI gagal mendapatkan respon. Silakan periksa koneksi internet atau coba kembali.');
       }
@@ -3531,7 +3522,6 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
       setUploadStatusMsg(`${createdPhotos.length} foto berhasil ter-attach ke form visit & tersinkron!`);
       setTimeout(() => setUploadStatusMsg(null), 3000);
-      confetti({ particleCount: 25, spread: 45, origin: { y: 0.6 } });
 
       // 2. BACKGROUND SYNC KE GDRIVE SECARA ASINKRON (FIRST LOCAL STORAGE JIKA GAGAL/OFFLINE)
       (async () => {
@@ -3774,7 +3764,6 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     });
 
     setEditingPhotoState(null);
-    confetti({ particleCount: 30, spread: 50, origin: { y: 0.6 } });
   };
 
   const handleOpenZoomPhoto = useCallback((idx: number, isCa: boolean) => {

@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
-import confetti from 'canvas-confetti';
 import { ScheduleAgenda, User } from './types';
 import { initialAgendas, initialUsers } from './data/mockData';
 import { HomeScreen } from './components/HomeScreen';
@@ -11,6 +10,7 @@ import { AgendaDetailView } from './components/AgendaDetailView';
 import { LoginPage } from './components/LoginPage';
 import { SplashScreen } from './components/SplashScreen';
 import { PageTransitionLoader } from './components/PageTransitionLoader';
+import { HistorySectionSkeleton } from './components/common/SkeletonLoaders';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 import {
   fetchSchedulesFromCloud,
@@ -816,13 +816,6 @@ export const App: React.FC = () => {
     setAdminPreviewMode(false);
     setMobileTab('home');
     setMobileScreen('main');
-
-    confetti({
-      particleCount: 40,
-      spread: 50,
-      origin: { y: 0.5 },
-      colors: ['#2BB3A0', '#4E80EE', '#F59E0B'],
-    });
   };
 
   const handleLogout = () => {
@@ -894,13 +887,6 @@ export const App: React.FC = () => {
     setShowNewAgendaModal(false);
     pushSingleAgendaToCloud(newAgenda);
     notifyMonitoringSheetAgendaCreated(newAgenda);
-
-    confetti({
-      particleCount: 50,
-      spread: 60,
-      origin: { y: 0.6 },
-      colors: ['#2BB3A0', '#FF6B8B', '#FFB085', '#5C86FA'],
-    });
   };
 
   const handleUpdateAgenda = (updated: ScheduleAgenda) => {
@@ -1302,9 +1288,12 @@ export const App: React.FC = () => {
       <PwaInstallPrompt readyToShow={!showSplash} />
       <PageTransitionLoader visible={isPageTransitioning} />
       {isInitialCloudSyncing && !showSplash && (
-        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[9990] pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-slate-900/90 text-white text-[11px] font-semibold shadow-lg backdrop-blur-md">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-          <span>Menyinkronkan jadwal terbaru...</span>
+        <div
+          className="fixed top-0 inset-x-0 h-[3px] z-[9990] pointer-events-none overflow-hidden bg-teal-100/70"
+          role="progressbar"
+          aria-label="Menyinkronkan jadwal terbaru"
+        >
+          <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-teal-400 via-emerald-500 to-teal-400 fmcu-top-sync-indicator" />
         </div>
       )}
       <div className="h-[100dvh] w-full bg-[#F8F9FD] flex flex-col overflow-hidden relative select-none">
@@ -1375,6 +1364,7 @@ export const App: React.FC = () => {
                 <HomeScreen
                   user={user}
                   agendas={agendas}
+                  isSyncingSchedules={isInitialCloudSyncing}
                   selectedDate={selectedDate}
                   onSelectDate={setSelectedDate}
                   onSelectAgenda={handleSelectAgenda}
@@ -1408,7 +1398,7 @@ export const App: React.FC = () => {
 
               {/* Section 3: Coverage Store & History Aktivitas */}
               {mobileTab === 'history' && (
-                <Suspense fallback={<PageTransitionLoader visible={true} />}>
+                <Suspense fallback={<HistorySectionSkeleton />}>
                   <HistoryView
                     user={user}
                     agendas={agendas}
@@ -1439,6 +1429,7 @@ export const App: React.FC = () => {
           <DesktopDashboard
             user={user}
             agendas={agendas}
+            isSyncingSchedules={isInitialCloudSyncing}
             selectedAgenda={selectedAgenda}
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}

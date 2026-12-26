@@ -11,7 +11,6 @@ import {
   FileText,
   RefreshCw,
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { ScheduleAgenda, User } from '../types';
 import { initialUsers } from '../data/mockData';
 import { isSamePersonName, getStoresWithOwnership } from '../data/masterStoresData';
@@ -169,11 +168,6 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
       });
 
       setGdriveReports(Array.from(reportMap.values()));
-
-      // Animasi confetti selebrasi keluar SETELAH data laporan GDrive berhasil disinkronkan
-      setTimeout(() => {
-        fireConfetti();
-      }, 350);
     } catch (err) {
       console.warn('Gdrive reports fetch error:', err);
     } finally {
@@ -236,28 +230,7 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
     }
   }, [users]);
 
-  // 3. Efek Animasi Confetti (Celebration)
-  const fireConfetti = () => {
-    try {
-      // Dual-cannon celebration confetti
-      confetti({
-        particleCount: 65,
-        spread: 60,
-        origin: { y: 0.6, x: 0.25 },
-        colors: ['#a855f7', '#ec4899', '#f59e0b', '#10b981', '#38bdf8', '#ffffff'],
-      });
-      confetti({
-        particleCount: 65,
-        spread: 60,
-        origin: { y: 0.6, x: 0.75 },
-        colors: ['#a855f7', '#ec4899', '#f59e0b', '#10b981', '#38bdf8', '#ffffff'],
-      });
-    } catch {
-      // ignore
-    }
-  };
-
-  // 4. Filter 36 Staff Users (exclude Admin)
+  // 3. Filter 36 Staff Users (exclude Admin)
   const staffMembers = useMemo(() => {
     return users.filter((u) => !u.isAdmin && u.name !== 'Admin FMCU');
   }, [users]);
@@ -453,7 +426,7 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
         <div className="absolute -top-16 -right-16 w-48 h-48 bg-fuchsia-500/25 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute top-1/2 -left-20 w-48 h-48 bg-purple-400/20 rounded-full blur-3xl pointer-events-none" />
 
-        {/* Header: Tombol Back, Judul Leaderboard, & Selebrasi Confetti */}
+        {/* Header: Tombol Back, Judul Leaderboard, & Badge Trophy */}
         <div className="relative z-10 flex items-center justify-between mb-4">
           {onBack ? (
             <button
@@ -477,15 +450,13 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
             </p>
           </div>
 
-          {/* Interactive Confetti Trophy Button */}
-          <button
-            type="button"
-            onClick={fireConfetti}
-            className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 active:scale-90 transition-all flex items-center justify-center text-amber-300 border border-white/20 shadow-md cursor-pointer hover:rotate-12"
-            title="Selebrasi Confetti! 🎉 (Klik untuk memicu confetti)"
+          {/* Trophy Badge */}
+          <div
+            className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center text-amber-300 border border-white/20 shadow-md"
+            title="Top Visit Leaderboard"
           >
             <Trophy className="w-5 h-5 drop-shadow" />
-          </button>
+          </div>
         </div>
 
         {/* Realtime GDrive Reports Detection Status Bar */}
@@ -540,7 +511,7 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
 
         {/* =====================================================================
             TOP 3 PODIUM DISPLAY (JUARA 2 DI KIRI, JUARA 1 DI TENGAH, JUARA 3 DI KANAN)
-            Dengan Animasi 60fps Motion Slide-Up, Confetti & Deteksi Laporan GDrive
+            Dengan Animasi 60fps Motion Slide-Up & Deteksi Laporan GDrive
             ===================================================================== */}
         <div className="relative z-10 flex items-end justify-center gap-2 sm:gap-3 pt-4 pb-2">
           {/* PODIUM 2: RANK 2 (KIRI - KEDUA TERTINGGI) */}
@@ -604,15 +575,13 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
                     fallbackClass="bg-gradient-to-tr from-amber-600 via-amber-700 to-slate-950 text-white text-lg"
                   />
                 </div>
-                {/* Crown Interaktif: Klik untuk Confetti! */}
-                <button
-                  type="button"
-                  onClick={fireConfetti}
-                  className="absolute -top-3 -right-1 w-7 h-7 rounded-full bg-gradient-to-tr from-amber-500 via-yellow-400 to-amber-200 text-slate-950 font-black text-xs flex items-center justify-center shadow-lg ring-2 ring-[#7c3aed] cursor-pointer animate-bounce hover:scale-110 active:scale-95 transition-transform"
-                  title="Klik untuk Selebrasi Juara! 🎉"
+                {/* Crown Juara 1 */}
+                <div
+                  className="absolute -top-3 -right-1 w-7 h-7 rounded-full bg-gradient-to-tr from-amber-500 via-yellow-400 to-amber-200 text-slate-950 font-black text-xs flex items-center justify-center shadow-lg ring-2 ring-[#7c3aed]"
+                  title="Juara 1 Top Visit"
                 >
                   <Crown className="w-4 h-4 text-slate-950 fill-amber-300" />
-                </button>
+                </div>
               </div>
 
               {/* Nama Juara 1 */}

@@ -37,6 +37,7 @@ import { ScheduleAgenda, User, SCHEDULE_CATEGORY_OPTIONS } from '../types';
 import { CalendarStrip, CalendarFocusTrigger } from './CalendarStrip';
 import { DeveloperFooter } from './DeveloperFooter';
 import { ScheduleCard } from './ScheduleCard';
+import { AgendaListSkeleton, HistorySectionSkeleton } from './common/SkeletonLoaders';
 import { CalendarScheduleView } from './CalendarScheduleView';
 
 const HistoryView = lazy(() =>
@@ -55,6 +56,7 @@ import {
 interface DesktopDashboardProps {
   user: User;
   agendas: ScheduleAgenda[];
+  isSyncingSchedules?: boolean;
   selectedAgenda?: ScheduleAgenda | null;
   selectedDate: string;
   onSelectDate: (date: string) => void;
@@ -76,6 +78,7 @@ interface DesktopDashboardProps {
 export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
   user,
   agendas,
+  isSyncingSchedules = false,
   selectedAgenda,
   selectedDate,
   onSelectDate,
@@ -512,7 +515,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
             />
           ) : activeMenu === 'coverage' ? (
             /* Halaman Coverage Store & Leaderboard */
-            <Suspense fallback={null}>
+            <Suspense fallback={<HistorySectionSkeleton />}>
               <HistoryView
                 user={user}
                 agendas={agendas}
@@ -807,7 +810,9 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
 
               {/* List Schedule Agenda Grid */}
               <div className="grid grid-cols-1 2xl:grid-cols-2 gap-4 pb-8">
-                {filteredAgendas.length === 0 ? (
+                {isSyncingSchedules && agendas.length === 0 ? (
+                  <AgendaListSkeleton variant="desktop" count={4} />
+                ) : filteredAgendas.length === 0 ? (
                   <div className="col-span-full py-10 text-center bg-white rounded-3xl p-6 border border-slate-100 shadow-soft-card">
                     <p className="text-slate-400 text-xs font-medium">
                       Belum ada agenda yang cocok untuk {selectedPeriod === 'Today' ? `tanggal ${selectedDate}` : `minggu ${formatWeekRangeDisplay(currentWeekMonday)}`}.

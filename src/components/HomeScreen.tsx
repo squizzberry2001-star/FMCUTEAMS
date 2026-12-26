@@ -10,6 +10,7 @@ import {
 import { ScheduleAgenda, User, SCHEDULE_CATEGORY_OPTIONS } from '../types';
 import { CalendarStrip, CalendarFocusTrigger } from './CalendarStrip';
 import { ScheduleCard } from './ScheduleCard';
+import { AgendaListSkeleton } from './common/SkeletonLoaders';
 import { BottomNavbar, NavTabType } from './BottomNavbar';
 import { EmployeeStoriesBar } from './EmployeeStoriesBar';
 import { DeveloperFooter } from './DeveloperFooter';
@@ -22,6 +23,7 @@ import { isSamePersonName } from '../data/masterStoresData';
 interface HomeScreenProps {
   user?: User | null;
   agendas: ScheduleAgenda[];
+  isSyncingSchedules?: boolean;
   selectedDate: string;
   onSelectDate: (date: string) => void;
   onSelectAgenda?: (agenda: ScheduleAgenda) => void;
@@ -100,6 +102,7 @@ const LiveHeaderClockSubtitle: React.FC = React.memo(() => {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   user,
   agendas,
+  isSyncingSchedules = false,
   selectedDate,
   onSelectDate,
   onSelectAgenda,
@@ -511,7 +514,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* Section 1 Item 3 & 5: List Schedule Agenda */}
       <div className="space-y-3 pt-1">
-        {displayedAgendas.length === 0 ? (
+        {isSyncingSchedules && agendas.length === 0 ? (
+          <AgendaListSkeleton variant="mobile" count={4} />
+        ) : displayedAgendas.length === 0 ? (
           <div className="text-center py-10 bg-white rounded-3xl p-6 border border-slate-100 shadow-soft-card">
             <p className="text-slate-500 text-xs font-semibold">
               {selectedPeriod === 'AllTeam'

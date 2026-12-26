@@ -37,34 +37,34 @@ export const PageTransitionLoader: React.FC<PageTransitionLoaderProps> = ({
       aria-live="polite"
       aria-busy="true"
     >
-      {/* Underlying Page Silhouette Layer (Siluet Halaman Sedang Dimuat) */}
-      <div className="absolute inset-0 max-w-xl mx-auto px-5 pt-[max(1.5rem,env(safe-area-inset-top,24px))] space-y-4 opacity-45">
+      {/* Underlying Page Shimmer Silhouette Layer (GPU-composited .fmcu-skeleton) */}
+      <div className="absolute inset-0 max-w-xl mx-auto px-5 pt-[max(1.5rem,env(safe-area-inset-top,24px))] space-y-4 opacity-75">
         {/* Top Header Silhouette */}
         <div className="flex items-center justify-between">
-          <div className="w-10 h-10 rounded-full bg-slate-300/60 animate-pulse" />
+          <div className="w-10 h-10 rounded-full fmcu-skeleton" />
           <div className="space-y-1.5 flex flex-col items-center">
-            <div className="w-24 h-2.5 rounded-full bg-teal-300/50 animate-pulse" />
-            <div className="w-36 h-4 rounded-full bg-slate-300/70 animate-pulse" />
+            <div className="w-24 h-2.5 rounded-full fmcu-skeleton" />
+            <div className="w-36 h-4 rounded-full fmcu-skeleton" />
           </div>
-          <div className="w-10 h-10 rounded-full bg-slate-300/60 animate-pulse" />
+          <div className="w-10 h-10 rounded-full fmcu-skeleton" />
         </div>
 
         {/* Hero Banner Silhouette */}
-        <div className="w-full h-28 rounded-3xl bg-slate-300/50 animate-pulse" />
+        <div className="w-full h-28 rounded-3xl fmcu-skeleton" />
 
         {/* Content Cards Silhouette */}
         <div className="grid grid-cols-2 gap-3">
-          <div className="h-20 rounded-2xl bg-slate-200/70 animate-pulse" />
-          <div className="h-20 rounded-2xl bg-slate-200/70 animate-pulse" />
+          <div className="h-20 rounded-2xl fmcu-skeleton" />
+          <div className="h-20 rounded-2xl fmcu-skeleton" />
         </div>
-        <div className="w-full h-44 rounded-3xl bg-slate-200/65 animate-pulse" />
-        <div className="w-full h-32 rounded-3xl bg-slate-200/55 animate-pulse" />
+        <div className="w-full h-40 rounded-3xl fmcu-skeleton" />
+        <div className="w-full h-28 rounded-3xl fmcu-skeleton" />
       </div>
 
-      {/* Blur Background Frosted Layer over the Page Silhouette */}
-      <div className="absolute inset-0 bg-[#F8F9FD]/55 backdrop-blur-md" />
+      {/* Light Frosted Veil (Low GPU Cost on Mobile) */}
+      <div className="absolute inset-0 bg-[#F8F9FD]/60 backdrop-blur-xs" />
 
-      {/* Center Mini Bouncing Text "FMCU....." (Text Only, No Container Background) */}
+      {/* Center Mini Bouncing Text "FMCU....." */}
       <div className="relative z-10 flex items-baseline font-black text-[12px] tracking-[0.14em] text-slate-900">
         {FMCU_BOUNCE_CHARS.map((char, idx) => (
           <span

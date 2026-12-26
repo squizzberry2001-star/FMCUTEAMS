@@ -17,7 +17,6 @@ import {
   AlertTriangle,
   RotateCw
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { ScheduleAgenda, User } from '../types';
 import {
   ExcelWorkbookParseResult,
@@ -70,7 +69,6 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
       const res = await parseScheduleExcelFile(file, existingUsers, sheetChoice);
       setParseResult(res);
       setSelectedSheetMode(res.resolvedSheetMode);
-      confetti({ particleCount: 30, spread: 50, origin: { y: 0.6 } });
     } catch (err: any) {
       console.error('Excel Parsing Error:', err);
       setErrorMessage(
@@ -128,7 +126,6 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
         const gasLabel = res.gasSynced ? 'GAS Vault: OK' : 'GAS Vault: Gagal/Tertunda';
 
         if (res.ok && !res.queuedOffline) {
-          confetti({ particleCount: 90, spread: 75, origin: { y: 0.6 } });
           setSaveFeedback({
             ok: true,
             title: `Berhasil menyimpan & sinkronisasi ${summary.agendas.length} jadwal ke Cloud!`,
@@ -149,7 +146,6 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
       } else if (res === false) {
         setErrorMessage('Gagal menyimpan jadwal ke sistem. Silakan coba lagi.');
       } else {
-        confetti({ particleCount: 90, spread: 75, origin: { y: 0.6 } });
         onClose();
       }
     } catch (err: any) {

@@ -15,7 +15,6 @@ import {
   Move,
   RefreshCw
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { EvidencePhoto } from '../../types/visitReport';
 import { loadImageAsBase64 } from '../../services/pdfGeneratorService';
 
@@ -595,7 +594,6 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
       setHistory([]);
       setCropBox({ x: 5, y: 5, width: 90, height: 90 });
       setActiveTab('view');
-      confetti({ particleCount: 25, spread: 45, origin: { y: 0.5 } });
     } catch (err) {
       console.warn('handleApplyCrop CORS/canvas error:', err);
       setEditError('Foto remote masih diproses untuk crop. Tunggu sebentar atau klik "Ganti Foto".');
@@ -681,7 +679,6 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
       }
 
       onSave({ photoUrl: finalDataUrl, caption: photo.caption || '', isFreshReplacement });
-      confetti({ zIndex: 9999999, particleCount: 45, spread: 60, origin: { y: 0.5 } });
       onClose();
     } catch (err) {
       console.warn('handleSave fallback:', err);

@@ -23,8 +23,8 @@ import {
   Paperclip,
   AlertTriangle
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import { VisitReportData } from '../../types/visitReport';
+import { PdfPreviewSkeleton } from '../common/SkeletonLoaders';
 import {
   generatePdfDoc,
   downloadReportPdf,
@@ -752,40 +752,6 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     }
   };
 
-  const triggerCelebrationConfetti = () => {
-    try {
-      // Direct high-z-index explosion on top of the modal (z-[999999])
-      confetti({
-        zIndex: 9999999,
-        particleCount: 130,
-        spread: 85,
-        origin: { y: 0.5 },
-      });
-
-      // Left & right celebration cannons
-      setTimeout(() => {
-        try {
-          confetti({
-            zIndex: 9999999,
-            particleCount: 75,
-            angle: 60,
-            spread: 60,
-            origin: { x: 0.15, y: 0.55 },
-          });
-          confetti({
-            zIndex: 9999999,
-            particleCount: 75,
-            angle: 120,
-            spread: 60,
-            origin: { x: 0.85, y: 0.55 },
-          });
-        } catch {}
-      }, 250);
-    } catch (e) {
-      console.warn('Confetti error:', e);
-    }
-  };
-
   const handleCloseSyncModal = () => {
     setShowSyncModal(false);
     // User menutup modal loading save -> aktifkan tombol download PDF & CA Assignment di top banner hanya jika sukses tersimpan!
@@ -838,7 +804,6 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
       setIsSyncingGdrive(false);
       setIsReportSaved(true);
       showToast('Laporan sukses tersimpan dan disinkronkan ke Google Drive Toko!', 'success');
-      triggerCelebrationConfetti();
       if (onSyncGdrive) {
         try {
           onSyncGdrive(result);
@@ -1112,15 +1077,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
         {/* LOADING SKELETON STATE                                             */}
         {/* ================================================================== */}
         {isLoadingPdf && (
-          <div className="bg-white rounded-3xl p-10 text-center shadow-lg border border-slate-200 space-y-4 max-w-2xl mx-auto">
-            <div className="w-12 h-12 rounded-full border-4 border-teal-600 border-t-transparent animate-spin mx-auto" />
-            <h3 className="text-base font-extrabold text-slate-900">
-              {loadingProgressText}
-            </h3>
-            <p className="text-xs text-slate-500">
-              Merender setiap halaman dokumen PDF asli secara berurutan dengan kualitas grafis tinggi...
-            </p>
-          </div>
+          <PdfPreviewSkeleton progressText={loadingProgressText} />
         )}
 
         {/* ================================================================== */}
@@ -1786,7 +1743,6 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
             `Email laporan berhasil dikirim ke ${res.to.join(', ')} (${res.attachmentCount} lampiran)!`,
             'success'
           );
-          triggerCelebrationConfetti();
         }}
       />
     </div>

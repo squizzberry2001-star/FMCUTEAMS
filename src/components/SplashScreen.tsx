@@ -84,10 +84,16 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   const charRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const afterSRef = useRef<HTMLSpanElement>(null);
   const dotCarrierRef = useRef<HTMLDivElement>(null);
+  const orbRef = useRef<HTMLDivElement>(null);
   const lettersContainerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const laserCanvasRef = useRef<HTMLCanvasElement>(null);
   const animFrameIdRef = useRef<number | null>(null);
+  const laserRafIdRef = useRef<number | null>(null);
+  const splashStageRef = useRef(splashStage);
   const isDissolvingRef = useRef(false);
+
+  splashStageRef.current = splashStage;
 
   // Synchronize mobile status bar / theme-color / AMOLED pitch black during splash
   useEffect(() => {
@@ -114,6 +120,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     return () => {
       if (animFrameIdRef.current) {
         cancelAnimationFrame(animFrameIdRef.current);
+      }
+      if (laserRafIdRef.current) {
+        cancelAnimationFrame(laserRafIdRef.current);
       }
       const mTheme = document.querySelector('meta[name="theme-color"]');
       if (mTheme) mTheme.setAttribute('content', targetThemeColor);
@@ -389,6 +398,243 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
     return () => clearTimeout(watchdog);
   }, []);
+
+  // 1b. High-FPS Additive Laser Tail + Directional Motion Blur Canvas (Zero CSS filter:blur jank!)
+  useEffect(() => {
+    const canvas = laserCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: true });
+    if (!ctx) return;
+
+    let isMounted = true;
+    let renderScale = 1;
+    let cw = 1;
+    let ch = 1;
+
+    const resizeCanvas = () => {
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.35);
+      const maxLongestEdge = 960;
+      renderScale = Math.min(dpr, maxLongestEdge / Math.max(vw, vh));
+      cw = Math.max(120, Math.round(vw * renderScale));
+      ch = Math.max(120, Math.round(vh * renderScale));
+      canvas.width = cw;
+      canvas.height = ch;
+    };
+
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    interface TrailPoint {
+      x: number;
+      y: number;
+      t: number;
+      jumping: boolean;
+    }
+
+    const trail: TrailPoint[] = [];
+    const TAIL_LIFETIME_MS = 235;
+    const MAX_POINTS = 28;
+    let prevSampleX: number | null = null;
+    let prevSampleY: number | null = null;
+
+    const drawLaserFrame = (now: number) => {
+      if (!isMounted) return;
+
+      const stage = splashStageRef.current;
+      const isActiveMotion = stage === 'animating' || stage === 'jumping';
+
+      if (isActiveMotion && orbRef.current) {
+        const rect = orbRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const isValidOnScreen =
+            Number.isFinite(cx) &&
+            Number.isFinite(cy) &&
+            cy > -window.innerHeight * 1.15 &&
+            cy < window.innerHeight * 1.15;
+
+          if (isValidOnScreen) {
+            // Interpolate intermediate sub-points during rapid jumps so the laser beam stays silky-smooth
+            if (prevSampleX !== null && prevSampleY !== null) {
+              const dist = Math.hypot(cx - prevSampleX, cy - prevSampleY);
+              if (dist > 14 && dist < 900) {
+                const steps = Math.min(4, Math.floor(dist / 16));
+                for (let s = 1; s < steps; s++) {
+                  const frac = s / steps;
+                  trail.push({
+                    x: prevSampleX + (cx - prevSampleX) * frac,
+                    y: prevSampleY + (cy - prevSampleY) * frac,
+                    t: now - (1 - frac) * 10,
+                    jumping: stage === 'jumping',
+                  });
+                }
+              }
+            }
+            trail.push({
+              x: cx,
+              y: cy,
+              t: now,
+              jumping: stage === 'jumping',
+            });
+            prevSampleX = cx;
+            prevSampleY = cy;
+          }
+        }
+      }
+
+      // Faster retraction once orb morphs into pill so there is no lingering streak
+      const effectiveLifetime = isActiveMotion ? TAIL_LIFETIME_MS : 115;
+      while (trail.length > 0 && now - trail[0].t > effectiveLifetime) {
+        trail.shift();
+      }
+      if (trail.length > MAX_POINTS) {
+        trail.splice(0, trail.length - MAX_POINTS);
+      }
+
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.clearRect(0, 0, cw, ch);
+
+      if (trail.length >= 2) {
+        ctx.save();
+        ctx.scale(renderScale, renderScale);
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        const head = trail[trail.length - 1];
+        const prev = trail[Math.max(0, trail.length - 3)];
+        const vx = head.x - prev.x;
+        const vy = head.y - prev.y;
+        const speed = Math.hypot(vx, vy);
+        const speedIntensity = Math.min(1, speed / 26);
+
+        // Laser color palette: electric cyan-teal during letter hops, shifting to coral-pink during jump to date pill
+        const isCoralPhase = head.jumping && !isLoggedOut;
+        const outerRgb = isCoralPhase ? '255, 92, 132' : '20, 184, 166';
+        const midRgb = isCoralPhase ? '255, 146, 174' : '45, 212, 191';
+        const innerRgb = isCoralPhase ? '255, 224, 232' : '165, 243, 252';
+
+        // Multi-pass tapered laser beam (segments progress from tail=0 to head=1)
+        const segCount = trail.length - 1;
+        for (let i = 0; i < segCount; i++) {
+          const p0 = trail[i];
+          const p1 = trail[i + 1];
+          const segDist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+          if (segDist < 0.25) continue;
+
+          const ageNorm = Math.max(0, 1 - (now - p1.t) / effectiveLifetime);
+          const posNorm = (i + 1) / segCount;
+          const t = Math.pow(Math.min(ageNorm, posNorm), 1.35);
+          if (t <= 0.015) continue;
+
+          // Pass 1: Wide atmospheric laser motion-blur aura
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.strokeStyle = `rgba(${outerRgb}, ${(0.22 * t).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1.5, 24 * t);
+          ctx.stroke();
+
+          // Pass 2: Vivid neon laser body
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.strokeStyle = `rgba(${midRgb}, ${(0.52 * t).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1.2, 12.5 * t);
+          ctx.stroke();
+
+          // Pass 3: High-energy inner laser sheath
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.strokeStyle = `rgba(${innerRgb}, ${(0.76 * t).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1, 5.5 * t);
+          ctx.stroke();
+
+          // Pass 4: Razor-sharp pure white laser core
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.strokeStyle = `rgba(255, 255, 255, ${(0.95 * t).toFixed(3)})`;
+          ctx.lineWidth = Math.max(0.8, 2.4 * t);
+          ctx.stroke();
+        }
+
+        // Directional Motion Blur Smear & Ghost Afterimages when moving fast
+        if (speed > 2.2) {
+          const angle = Math.atan2(vy, vx);
+          const stretchX = 14 + Math.min(34, speed * 0.65);
+          const stretchY = Math.max(7, 12.5 - speedIntensity * 3.5);
+
+          // 3 soft directional motion-blur ghosts trailing behind the orb
+          for (let g = 1; g <= 3; g++) {
+            const backDist = g * Math.min(18, speed * 0.38);
+            const gx = head.x - Math.cos(angle) * backDist;
+            const gy = head.y - Math.sin(angle) * backDist;
+            const gAlpha = (0.34 / g) * (0.45 + 0.55 * speedIntensity);
+            const gRx = stretchX * (1 - g * 0.14);
+            const gRy = stretchY * (1 - g * 0.14);
+
+            ctx.save();
+            ctx.translate(gx, gy);
+            ctx.rotate(angle);
+            const ghostGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, gRx);
+            ghostGrad.addColorStop(0, `rgba(255, 255, 255, ${(gAlpha * 0.9).toFixed(3)})`);
+            ghostGrad.addColorStop(0.45, `rgba(${midRgb}, ${(gAlpha * 0.65).toFixed(3)})`);
+            ghostGrad.addColorStop(1, `rgba(${outerRgb}, 0)`);
+            ctx.fillStyle = ghostGrad;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, gRx, gRy, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Laser flare flash at orb head aligned along motion vector
+          ctx.save();
+          ctx.translate(head.x, head.y);
+          ctx.rotate(angle);
+          const flareRx = 16 + speedIntensity * 26;
+          const flareRy = 9 + speedIntensity * 2;
+          const headGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, flareRx);
+          headGrad.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+          headGrad.addColorStop(0.35, `rgba(${innerRgb}, 0.62)`);
+          headGrad.addColorStop(0.7, `rgba(${midRgb}, 0.24)`);
+          headGrad.addColorStop(1, `rgba(${outerRgb}, 0)`);
+          ctx.fillStyle = headGrad;
+          ctx.beginPath();
+          ctx.ellipse(-flareRx * 0.18, 0, flareRx, flareRy, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+
+      if (stage === 'completed' || (!isActiveMotion && trail.length === 0)) {
+        ctx.clearRect(0, 0, cw, ch);
+        canvas.width = 0;
+        canvas.height = 0;
+        laserRafIdRef.current = null;
+        return;
+      }
+
+      laserRafIdRef.current = requestAnimationFrame(drawLaserFrame);
+    };
+
+    laserRafIdRef.current = requestAnimationFrame(drawLaserFrame);
+
+    return () => {
+      isMounted = false;
+      window.removeEventListener('resize', resizeCanvas);
+      if (laserRafIdRef.current !== null) {
+        cancelAnimationFrame(laserRafIdRef.current);
+        laserRafIdRef.current = null;
+      }
+    };
+  }, [isLoggedOut]);
 
   // 2. Smooth rAF-Synced Choreography (Zero setInterval jitter, locked 60/120fps)
   useEffect(() => {
@@ -670,6 +916,21 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         </div>
       </div>
 
+      {/* High-FPS Additive Laser Tail + Motion Blur Canvas */}
+      <canvas
+        ref={laserCanvasRef}
+        className="fixed inset-0 pointer-events-none z-[25]"
+        style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100vw',
+          height: '100vh',
+          display: isDissolving ? 'none' : 'block',
+          willChange: 'contents',
+        }}
+      />
+
       {/* GPU-Upscaled Low-Res Feathered Portal Canvas (Locked 60/120fps on Mobile & Desktop) */}
       <canvas
         ref={canvasRef}
@@ -710,6 +971,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           >
             {/* Layer A: Glowing White Orb (Fixed 26x26, pure GPU transform & opacity) */}
             <div
+              ref={orbRef}
               className={`absolute top-0 left-0 rounded-full ${
                 dotPos.isBouncing
                   ? 'animate-ball-drop-bounce'
@@ -724,8 +986,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                   dotPos.isBouncing || dotPos.isJumping
                     ? undefined
                     : 'translate3d(-50%, -50%, 0)',
-                background: '#FFFFFF',
-                boxShadow: '0 0 14px 2px rgba(255,255,255,0.95), 0 0 28px 6px rgba(45,212,191,0.75)',
+                background: 'radial-gradient(circle at 38% 38%, #FFFFFF 0%, #FFFFFF 55%, #CCFBF1 100%)',
+                boxShadow:
+                  '0 0 12px 3px rgba(255,255,255,0.98), 0 0 28px 8px rgba(45,212,191,0.85), 0 0 46px 12px rgba(20,184,166,0.35)',
                 opacity: isPillMorphed ? 0 : 1,
                 transition: 'opacity 140ms ease-out',
                 willChange: 'transform, opacity',
