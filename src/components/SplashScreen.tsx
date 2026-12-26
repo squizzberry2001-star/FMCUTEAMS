@@ -21,10 +21,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     'animating' | 'jumping' | 'morphing' | 'dissolving' | 'completed'
   >('animating');
 
-  const [revealedSet, setRevealedSet] = useState<Set<number>>(() => new Set());
-  const [currentActiveChar, setCurrentActiveChar] = useState<number>(-1);
-
-  // Memoize calendar days so SplashScreen never allocates ~50 Date objects on every hop render
+  // Memoize calendar days once so SplashScreen allocates zero Date objects during animation
   const { weekDays, todayItem } = useMemo(() => {
     const list = getCurrentWeekDays();
     return {
@@ -33,64 +30,31 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     };
   }, []);
 
-  // Randomized ball trajectory across letters while keeping "FMCU TEAMS" text 100% neat & straight
-  const randomChoreography = useMemo(() => {
-    const indices = CHARACTERS.map((ch, idx) => (ch === ' ' ? -1 : idx)).filter(
-      (idx) => idx !== -1
-    );
-    for (let i = indices.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [indices[i], indices[j]] = [indices[j], indices[i]];
-    }
-    if (indices[0] === 0 && indices.length > 1) {
-      const swapIdx = 1 + Math.floor(Math.random() * (indices.length - 1));
-      [indices[0], indices[swapIdx]] = [indices[swapIdx], indices[0]];
-    }
-
-    // Target exact center of each letter so the ball passes directly over the letter as it emerges from behind it
-    const ballOffsets = CHARACTERS.map(() => ({ dx: 0, dy: 0 }));
-
-    const dropRatioX = 0.25 + Math.random() * 0.5;
-    const dropOffsetY = Math.round((Math.random() > 0.5 ? -1 : 1) * (24 + Math.random() * 14));
-
-    return { ballOffsets, visitOrder: indices, dropRatioX, dropOffsetY };
-  }, []);
-
-  const [dotPos, setDotPos] = useState<{
-    x: number;
-    y: number;
+  // Only used for the final morphed Actual Date Pill / Login Button placement (Layer B — fixed viewport coords for 0px mobile drift)
+  const [pillBox, setPillBox] = useState<{
+    screenX: number;
+    screenY: number;
     width: number;
     height: number;
-    opacity: number;
-    isBouncing: boolean;
-    isJumping: boolean;
-    isMorphingPill: boolean;
   }>({
-    x: 0,
-    y: 0,
-    width: 26,
-    height: 26,
-    opacity: 0,
-    isBouncing: false,
-    isJumping: false,
-    isMorphingPill: false,
+    screenX: 0,
+    screenY: 0,
+    width: 46,
+    height: 74,
   });
 
   const charRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const afterSRef = useRef<HTMLSpanElement>(null);
-  const dotCarrierRef = useRef<HTMLDivElement>(null);
-  const orbRef = useRef<HTMLDivElement>(null);
+  const textMaskRef = useRef<HTMLDivElement>(null);
   const lettersContainerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const laserCanvasRef = useRef<HTMLCanvasElement>(null);
   const animFrameIdRef = useRef<number | null>(null);
   const laserRafIdRef = useRef<number | null>(null);
   const splashStageRef = useRef(splashStage);
-  const dotVisibleRef = useRef(false);
   const isDissolvingRef = useRef(false);
 
   splashStageRef.current = splashStage;
-  dotVisibleRef.current = dotPos.opacity > 0;
 
   // Synchronize mobile status bar / theme-color / AMOLED pitch black during splash
   useEffect(() => {
@@ -132,7 +96,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     };
   }, [targetThemeColor]);
 
-  // Measure the exact DOM bounding box of the target element (Mobile & Desktop 100% pixel-accurate):
+  // Measure exact DOM bounding box of the target element (Mobile & Desktop 100% pixel-accurate):
   // - If not logged in (!user): Target is the Login Submit Button
   // - If logged in (user): Target is the real Actual Date Pill inside HomeScreen (mobile) or DesktopDashboard (desktop)
   const measureActualDatePill = (ensureVisible = false) => {
@@ -171,14 +135,12 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       };
     }
 
-    // Prefer the real rendered Actual Date Pill in CalendarStrip (works on BOTH Mobile HomeScreen & DesktopDashboard!)
     const livePill =
       (document.querySelector('[data-splash-target="actual-date-pill"]') as HTMLElement | null) ||
       (document.querySelector('[data-selected-date-pill="true"]') as HTMLElement | null);
 
     if (livePill && contRect) {
       if (ensureVisible) {
-        // Ensure horizontal CalendarStrip shows Monday -> Today without clipping on Desktop or Mobile
         const stripParent = livePill.parentElement;
         if (stripParent && stripParent.scrollWidth > stripParent.clientWidth) {
           const pr = stripParent.getBoundingClientRect();
@@ -191,7 +153,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             stripParent.scrollLeft = Math.max(0, Math.round(stripParent.scrollLeft + (wr.left - pr.left)));
           }
         }
-        // On shorter desktop screens where CalendarStrip sits lower in <main>, scroll it cleanly into view before landing
         const rBefore = livePill.getBoundingClientRect();
         if (rBefore.bottom > window.innerHeight - 12 || rBefore.top < 12) {
           try {
@@ -224,7 +185,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       }
     }
 
-    // Fallback (Admin / Executive portals without CalendarStrip)
     const fallbackPill = document.querySelector(
       '[data-splash-fallback-pill="actual-date-pill"]'
     ) as HTMLElement | null;
@@ -257,10 +217,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
   };
 
   // Ultra-Smooth 60/120fps Circular Aperture Portal Reveal centered pixel-perfectly on the Actual Date Pill
-  // Uses a GPU-upscaled low-res backing canvas (<= 420px longest edge -> ~90K pixels vs 8.3M pixels on 4K!)
-  // so soft radial feathering renders in <0.4ms/frame with zero lag on mobile & desktop!
   const triggerDissolve = (customOriginX?: number, customOriginY?: number, customInitRadius?: number) => {
-    if (isDissolvingRef.current || splashStage === 'completed') return;
+    if (isDissolvingRef.current || splashStageRef.current === 'completed') return;
     isDissolvingRef.current = true;
 
     setSplashStage('dissolving');
@@ -278,8 +236,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       return;
     }
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    const canvasRect = canvas.getBoundingClientRect();
+    const vw = Math.max(1, canvasRect.width || window.innerWidth);
+    const vh = Math.max(1, canvasRect.height || window.innerHeight);
     const maxEdge = Math.max(vw, vh, 1);
     const renderScale = Math.min(1, 420 / maxEdge);
     const cw = Math.max(120, Math.round(vw * renderScale));
@@ -296,8 +255,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       return;
     }
 
-    const ox = originX * renderScale;
-    const oy = originY * renderScale;
+    const ox = (originX - canvasRect.left) * renderScale;
+    const oy = (originY - canvasRect.top) * renderScale;
     const maxRadius =
       Math.max(
         Math.hypot(ox, oy),
@@ -349,7 +308,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       }
     };
 
-    // Frame 0 immediately (zero flash)
     drawPortal(initialRadius, 0);
 
     const renderFrame = (now: number) => {
@@ -391,14 +349,15 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       if (!isDissolvingRef.current) {
         triggerDissolve();
       }
-    }, 6500);
+    }, 6200);
 
     return () => clearTimeout(watchdog);
   }, []);
 
-  // 1b. Cinema-Grade Optical Gaussian Laser Trail + Seamless Luminous Orb (60/120fps)
-  // Uses pre-rendered physical Gaussian bloom sprites stamped at uniform arc-length along a
-  // Centripetal Catmull-Rom spline with per-point exponential persistence decay (zero hard edges, zero kink artifacts).
+  // 2. Unified 60/120fps Analytical Physics + Optical Gaussian Laser Trail + Live Pixel-Exact Behind-the-Ball Letter Reveal
+  // Driving ball motion, Gaussian laser persistence, and text clipPath in ONE single rAF loop guarantees:
+  // - 0.000ms lag between the glowing ball, its fading laser afterglow, and every unveiled pixel of "FMCU TEAMS"
+  // - Every letter literally emerges pixel-by-pixel directly from BEHIND the glowing ball as it sweeps left -> right!
   useEffect(() => {
     const canvas = laserCanvasRef.current;
     if (!canvas) return;
@@ -409,10 +368,18 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     let renderScale = 1;
     let cw = 1;
     let ch = 1;
+    let canvasOffsetLeft = 0;
+    let canvasOffsetTop = 0;
+    let canvasCssWidth = window.innerWidth;
 
     const resizeCanvas = () => {
-      const vw = Math.max(1, window.innerWidth);
-      const vh = Math.max(1, window.innerHeight);
+      // Measure actual rendered visual-viewport canvas box (fixes mobile 100vh vs 100dvh vertical stretch drift!)
+      const rect = canvas.getBoundingClientRect();
+      const vw = Math.max(1, rect.width || window.innerWidth);
+      const vh = Math.max(1, rect.height || window.innerHeight);
+      canvasOffsetLeft = rect.left;
+      canvasOffsetTop = rect.top;
+      canvasCssWidth = vw;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const maxLongestEdge = 1280;
       renderScale = Math.min(dpr, maxLongestEdge / Math.max(vw, vh));
@@ -424,8 +391,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
+    window.addEventListener('orientationchange', resizeCanvas);
+    const vv = window.visualViewport;
+    if (vv) vv.addEventListener('resize', resizeCanvas);
 
-    // Pre-render smooth 128x128 physical Gaussian optical sprites once (zero per-frame gradient allocations, silky falloff)
+    // Pre-render smooth 128x128 physical Gaussian optical sprites once (zero per-frame gradient allocations)
     const createGaussianSprite = (
       innerRgb: string,
       midRgb: string,
@@ -456,34 +426,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       return spr;
     };
 
-    const cyanHaloSprite = createGaussianSprite('186, 250, 255', '45, 212, 191', '13, 148, 136', 4.6, 0.12);
-    const coralHaloSprite = createGaussianSprite('255, 226, 234', '255, 118, 150', '244, 63, 94', 4.6, 0.12);
-    const whiteCoreSprite = createGaussianSprite('255, 255, 255', '255, 255, 255', '210, 252, 255', 6.4, 0.35);
-    const coralCoreSprite = createGaussianSprite('255, 255, 255', '255, 240, 244', '255, 182, 200', 6.4, 0.35);
+    const cyanHaloSprite = createGaussianSprite('186, 250, 255', '45, 212, 191', '13, 148, 136', 4.4, 0.14);
+    const coralHaloSprite = createGaussianSprite('255, 226, 234', '255, 118, 150', '244, 63, 94', 4.4, 0.14);
+    const whiteCoreSprite = createGaussianSprite('255, 255, 255', '255, 255, 255', '210, 252, 255', 6.2, 0.36);
+    const coralCoreSprite = createGaussianSprite('255, 255, 255', '255, 240, 244', '255, 182, 200', 6.2, 0.36);
 
-    interface TrailNode {
-      x: number;
-      y: number;
-      t: number;
-      r: number;
-      coral: number;
-    }
-
-    const nodes: TrailNode[] = [];
-    const AFTERGLOW_LIFETIME_MS = 390; // Lingering realistic laser trace that slowly dissolves into black
-    const CORE_LIFETIME_MS = 185;      // Bright incandescent core streaming directly out of the orb
-    const FILAMENT_LIFETIME_MS = 265;  // Fine inner optical laser filament
-    const MAX_NODES = 48;
-    const STEP_PX = 3.0;
-
-    let prevSampleX: number | null = null;
-    let prevSampleY: number | null = null;
-    let smoothVx = 0;
-    let smoothVy = 0;
-    let currentCoralMix = 0;
-
-    // Quadratic Bezier interpolation between segment midpoints: C1 smooth & strictly convex-hull bounded
-    // (guaranteed zero overshoot or kinks even on 180-degree floor bounces and rapid letter hops)
     const evalQuad = (a: number, ctrl: number, b: number, t: number) => {
       const inv = 1 - t;
       return inv * inv * a + 2 * inv * t * ctrl + t * t * b;
@@ -502,78 +449,314 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       ctx.drawImage(sprite, x - radius, y - radius, d, d);
     };
 
-    const drawLaserFrame = (now: number) => {
+    // Timeline constants (ms) — crisp, fluid, cinematic pacing
+    const DROP_MS = 620;
+    const SWEEP_MS = 860;
+    const HOLD_MS = 580;
+    const JUMP_MS = 340;
+    const MORPH_MS = 360;
+
+    const T_SWEEP_START = DROP_MS;
+    const T_HOLD_START = T_SWEEP_START + SWEEP_MS;
+    const T_JUMP_START = T_HOLD_START + HOLD_MS;
+    const T_MORPH_START = T_JUMP_START + JUMP_MS;
+    const T_DISSOLVE_START = T_MORPH_START + MORPH_MS;
+
+    interface TrailNode {
+      x: number;
+      y: number;
+      t: number;
+      r: number;
+      coral: number;
+    }
+
+    const nodes: TrailNode[] = [];
+    const AFTERGLOW_LIFETIME_MS = 420;
+    const FILAMENT_LIFETIME_MS = 280;
+    const CORE_LIFETIME_MS = 190;
+    const MAX_NODES = 64;
+    const STEP_PX = 2.8;
+
+    let startedAt: number | null = null;
+    let initAttempts = 0;
+    let sweepBoundsRefreshed = false;
+    let textLeft = 0;
+    let textRight = 0;
+    let baselineY = window.innerHeight * 0.5;
+    let startX = window.innerWidth * 0.25;
+    let parkX = window.innerWidth * 0.75;
+    let orbBaseR = 12.5;
+    let charCentersX: (number | null)[] = [];
+    const charFlashed = new Set<number>();
+
+    let jumpTriggered = false;
+    let morphTriggered = false;
+    let dissolveTriggered = false;
+    let jumpStartX = 0;
+    let jumpStartY = 0;
+    let jumpTargetX = window.innerWidth * 0.5;
+    let jumpTargetY = window.innerHeight * 0.25;
+    let jumpCtrlX = window.innerWidth * 0.5;
+    let jumpCtrlY = window.innerHeight * 0.25;
+
+    let prevOrbX: number | null = null;
+    let prevOrbY: number | null = null;
+    let smoothVx = 0;
+    let smoothVy = 0;
+
+    const setClipPathBoth = (el: HTMLDivElement | null, value: string) => {
+      if (!el) return;
+      el.style.clipPath = value;
+      (el.style as CSSStyleDeclaration & { webkitClipPath?: string }).webkitClipPath = value;
+    };
+
+    const measureTypographyBounds = (): boolean => {
+      const maskEl = textMaskRef.current;
+      const firstChar = charRefs.current[0];
+      const lastChar = charRefs.current[CHARACTERS.length - 1];
+      if (!maskEl || !firstChar || !lastChar) return false;
+
+      const fRect = firstChar.getBoundingClientRect();
+      const lRect = lastChar.getBoundingClientRect();
+      if (fRect.width <= 0 || lRect.width <= 0) return false;
+
+      // Map all measurements into the exact canvas coordinate space (eliminates any mobile offset drift!)
+      textLeft = fRect.left - canvasOffsetLeft;
+      textRight = lRect.right - canvasOffsetLeft;
+      // Optical vertical center of uppercase glyphs sits cleanly at top + height * 0.50
+      baselineY = fRect.top - canvasOffsetTop + fRect.height * 0.5;
+      // Scale orb proportionally on compact mobile screens vs desktop so it aligns cleanly with the letters
+      orbBaseR = Math.max(9.5, Math.min(13.5, fRect.height * 0.24));
+      startX = Math.max(orbBaseR + 8, textLeft - orbBaseR * 1.45);
+      parkX = Math.min(canvasCssWidth - orbBaseR - 8, textRight + orbBaseR * 1.45);
+
+      charCentersX = CHARACTERS.map((ch, idx) => {
+        if (ch === ' ') return null;
+        const el = charRefs.current[idx];
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return r.left - canvasOffsetLeft + r.width * 0.5;
+      });
+      return true;
+    };
+
+    const tick = (now: number) => {
       if (!isMounted) return;
 
-      const stage = splashStageRef.current;
-      const isActiveMotion = stage === 'animating' || stage === 'jumping';
-      const isOrbVisible = isActiveMotion && dotVisibleRef.current;
+      // Wait until typography layout is ready (usually frame 0 or 1)
+      if (startedAt === null) {
+        resizeCanvas();
+        if (!measureTypographyBounds() && initAttempts < 12) {
+          initAttempts++;
+          laserRafIdRef.current = requestAnimationFrame(tick);
+          return;
+        }
+        startedAt = now;
+        setClipPathBoth(textMaskRef.current, 'inset(-40px 100% -40px -40px)');
+      }
 
-      // Smoothly transition laser hue toward coral-pink only while jumping to the Actual Date Pill
-      const targetCoral = stage === 'jumping' && !isLoggedOut ? 1 : 0;
-      currentCoralMix += (targetCoral - currentCoralMix) * 0.22;
+      if (isDissolvingRef.current || splashStageRef.current === 'completed') {
+        ctx.clearRect(0, 0, cw, ch);
+        canvas.width = 0;
+        canvas.height = 0;
+        laserRafIdRef.current = null;
+        return;
+      }
 
-      let liveCx: number | null = null;
-      let liveCy: number | null = null;
-      let liveRx = 13;
-      let liveRy = 13;
+      const elapsed = now - startedAt;
+      let orbX = parkX;
+      let orbY = baselineY;
+      let orbRx = orbBaseR;
+      let orbRy = orbBaseR;
+      let orbVisible = true;
+      let coralMix = 0;
 
-      if (isOrbVisible && orbRef.current) {
-        const rect = orbRef.current.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          const cx = rect.left + rect.width / 2;
-          const cy = rect.top + rect.height / 2;
-          const isValidOnScreen =
-            Number.isFinite(cx) &&
-            Number.isFinite(cy) &&
-            cy > -window.innerHeight * 1.15 &&
-            cy < window.innerHeight * 1.15;
+      // ------------------------------------------------------------------
+      // PHASE 1: Drop from top & elastic double-bounce right beside 'F'
+      // ------------------------------------------------------------------
+      if (elapsed < T_SWEEP_START) {
+        const u = elapsed / DROP_MS;
+        orbX = startX;
 
-          if (isValidOnScreen) {
-            liveCx = cx;
-            liveCy = cy;
-            liveRx = Math.max(8, Math.min(20, rect.width / 2));
-            liveRy = Math.max(8, Math.min(20, rect.height / 2));
-            const baseR = (liveRx + liveRy) * 0.5;
+        if (u < 0.44) {
+          const f = u / 0.44;
+          const startTopY = -48;
+          orbY = startTopY + (baselineY - startTopY) * (f * f);
+          const stretch = Math.min(1, f * 1.15);
+          orbRx = orbBaseR * (1 - stretch * 0.14);
+          orbRy = orbBaseR * (1 + stretch * 0.28);
+        } else if (u < 0.74) {
+          const f = (u - 0.44) / 0.3;
+          const impactSquash = Math.max(0, 1 - f * 5.2);
+          const bounceH = Math.min(86, Math.max(54, baselineY * 0.22));
+          const height = Math.sin(f * Math.PI) * bounceH;
+          orbY = baselineY - height;
+          orbRx = orbBaseR * (1 + impactSquash * 0.32 - (1 - impactSquash) * Math.sin(f * Math.PI) * 0.08);
+          orbRy = orbBaseR * (1 - impactSquash * 0.28 + (1 - impactSquash) * Math.sin(f * Math.PI) * 0.12);
+        } else if (u < 0.92) {
+          const f = (u - 0.74) / 0.18;
+          const impactSquash = Math.max(0, 1 - f * 4.5);
+          const height = Math.sin(f * Math.PI) * 18;
+          orbY = baselineY - height;
+          orbRx = orbBaseR * (1 + impactSquash * 0.16);
+          orbRy = orbBaseR * (1 - impactSquash * 0.15);
+        } else {
+          orbY = baselineY;
+          orbRx = orbBaseR;
+          orbRy = orbBaseR;
+        }
 
-            if (prevSampleX !== null && prevSampleY !== null) {
-              const instVx = cx - prevSampleX;
-              const instVy = cy - prevSampleY;
-              smoothVx = smoothVx * 0.42 + instVx * 0.58;
-              smoothVy = smoothVy * 0.42 + instVy * 0.58;
+        setClipPathBoth(textMaskRef.current, 'inset(-40px 100% -40px -40px)');
+      }
+      // ------------------------------------------------------------------
+      // PHASE 2: Smooth High-Speed Laser Sweep Across "FMCU TEAMS"
+      // Every single pixel of every letter unveils RIGHT FROM BEHIND THE BALL!
+      // ------------------------------------------------------------------
+      else if (elapsed < T_HOLD_START) {
+        // Re-measure right at sweep start so late mobile webfont/viewport shifts never misalign the sweep!
+        if (!sweepBoundsRefreshed) {
+          sweepBoundsRefreshed = true;
+          resizeCanvas();
+          measureTypographyBounds();
+        }
 
-              const dist = Math.hypot(instVx, instVy);
-              // Only append a new trail anchor when the orb actually moved (keeps spline tangents silky when parked)
-              if (dist >= 1.2 && dist < 1200) {
-                nodes.push({
-                  x: cx,
-                  y: cy,
-                  t: now,
-                  r: baseR,
-                  coral: currentCoralMix,
-                });
-              }
-            } else {
-              nodes.push({
-                x: cx,
-                y: cy,
-                t: now,
-                r: baseR,
-                coral: currentCoralMix,
-              });
+        const u = (elapsed - T_SWEEP_START) / SWEEP_MS;
+        const ease =
+          u < 0.5
+            ? 2.0 * u * u
+            : 1.0 - Math.pow(-2.0 * u + 2.0, 2) / 2.0;
+
+        orbX = startX + (parkX - startX) * ease;
+        // Keep the orb locked tightly onto the exact letter midline on mobile & desktop
+        orbY = baselineY - Math.sin(u * Math.PI) * (orbBaseR * 0.22);
+
+        // Live pixel-exact behind-the-ball clipPath (in the exact same canvas/viewport coordinate system!)
+        const maskEl = textMaskRef.current;
+        if (maskEl) {
+          const mRect = maskEl.getBoundingClientRect();
+          const mRightInCanvas = mRect.right - canvasOffsetLeft;
+          const revealEdgeX = orbX - orbBaseR * 0.25;
+          const clipRightPx = Math.max(0, mRightInCanvas - revealEdgeX);
+          setClipPathBoth(maskEl, `inset(-40px ${clipRightPx.toFixed(1)}px -40px -40px)`);
+        }
+
+        // Catch luminous cyan light bloom on each letter the exact instant the ball passes over it
+        for (let i = 0; i < charCentersX.length; i++) {
+          const cx = charCentersX[i];
+          if (cx !== null && !charFlashed.has(i) && orbX >= cx) {
+            charFlashed.add(i);
+            const el = charRefs.current[i];
+            if (el) {
+              el.style.textShadow = '0 0 24px rgba(165, 243, 252, 0.98), 0 0 12px rgba(45, 212, 191, 0.9)';
+              el.style.transform = 'translate3d(0, 0, 0) scale3d(1.06, 1.06, 1)';
+              setTimeout(() => {
+                if (el) {
+                  el.style.textShadow = '0 0 10px rgba(45, 212, 191, 0.45)';
+                  el.style.transform = 'translate3d(0, 0, 0) scale3d(1, 1, 1)';
+                }
+              }, 160);
             }
-
-            prevSampleX = cx;
-            prevSampleY = cy;
           }
         }
+      }
+      // ------------------------------------------------------------------
+      // PHASE 3: Crisp Readable Hold beside 'S' while laser trail dissolves
+      // ------------------------------------------------------------------
+      else if (elapsed < T_JUMP_START) {
+        const holdSec = (elapsed - T_HOLD_START) / 1000;
+        orbX = parkX;
+        orbY = baselineY + Math.sin(holdSec * 5.2) * 2.2;
+
+        setClipPathBoth(textMaskRef.current, 'inset(-40px -40px -40px -40px)');
+      }
+      // ------------------------------------------------------------------
+      // PHASE 4: Parabolic Laser Jump to Actual Date Pill / Login Button
+      // ------------------------------------------------------------------
+      else if (elapsed < T_MORPH_START) {
+        if (!jumpTriggered) {
+          jumpTriggered = true;
+          resizeCanvas();
+          const target = measureActualDatePill(true);
+          jumpStartX = parkX;
+          jumpStartY = baselineY;
+          jumpTargetX = target.screenX - canvasOffsetLeft;
+          jumpTargetY = target.screenY - canvasOffsetTop;
+          jumpCtrlX = (jumpStartX + jumpTargetX) * 0.5;
+          jumpCtrlY = Math.min(jumpStartY, jumpTargetY) - 56;
+          setPillBox({
+            screenX: target.screenX,
+            screenY: target.screenY,
+            width: target.width,
+            height: target.height,
+          });
+          setSplashStage('jumping');
+        }
+
+        const u = Math.min(1, (elapsed - T_JUMP_START) / JUMP_MS);
+        const ease = 1 - Math.pow(1 - u, 2.5);
+        orbX = evalQuad(jumpStartX, jumpCtrlX, jumpTargetX, ease);
+        orbY = evalQuad(jumpStartY, jumpCtrlY, jumpTargetY, ease);
+        coralMix = isLoggedOut ? 0 : Math.min(1, u * 1.4);
+      }
+      // ------------------------------------------------------------------
+      // PHASE 5: Elastic Pill Morph (coral Actual Date Pill / Login Button)
+      // ------------------------------------------------------------------
+      else if (elapsed < T_DISSOLVE_START) {
+        if (!morphTriggered) {
+          morphTriggered = true;
+          const exactPill = measureActualDatePill(true);
+          setPillBox({
+            screenX: exactPill.screenX,
+            screenY: exactPill.screenY,
+            width: exactPill.width,
+            height: exactPill.height,
+          });
+          setSplashStage('morphing');
+        }
+        orbVisible = false;
+        coralMix = isLoggedOut ? 0 : 1;
+      }
+      // ------------------------------------------------------------------
+      // PHASE 6: Circular Feathered Aperture Portal Dissolve
+      // ------------------------------------------------------------------
+      else {
+        if (!dissolveTriggered) {
+          dissolveTriggered = true;
+          const finalPill = measureActualDatePill(false);
+          triggerDissolve(
+            finalPill.screenX,
+            finalPill.screenY,
+            Math.max(finalPill.width, finalPill.height) * 0.45
+          );
+        }
+        orbVisible = false;
+      }
+
+      // Track smooth velocity & append trail nodes whenever the orb moves
+      if (orbVisible) {
+        const baseR = (orbRx + orbRy) * 0.5;
+        if (prevOrbX !== null && prevOrbY !== null) {
+          const instVx = orbX - prevOrbX;
+          const instVy = orbY - prevOrbY;
+          smoothVx = smoothVx * 0.35 + instVx * 0.65;
+          smoothVy = smoothVy * 0.35 + instVy * 0.65;
+
+          const dist = Math.hypot(instVx, instVy);
+          if (dist >= 1.0 && dist < 1200) {
+            nodes.push({ x: orbX, y: orbY, t: now, r: baseR, coral: coralMix });
+          }
+        } else {
+          nodes.push({ x: orbX, y: orbY, t: now, r: baseR, coral: coralMix });
+        }
+        prevOrbX = orbX;
+        prevOrbY = orbY;
       } else {
         smoothVx *= 0.72;
         smoothVy *= 0.72;
       }
 
-      // Prune fully faded optical points (gracefully dissolves faster once morphed into pill)
-      const effectiveAfterglowMs = isActiveMotion ? AFTERGLOW_LIFETIME_MS : 210;
+      // Prune fully faded trail nodes
+      const effectiveAfterglowMs = orbVisible ? AFTERGLOW_LIFETIME_MS : 220;
       while (nodes.length > 0 && now - nodes[0].t > effectiveAfterglowMs) {
         nodes.shift();
       }
@@ -581,39 +764,27 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         nodes.splice(0, nodes.length - MAX_NODES);
       }
 
+      // Render Gaussian Optical Laser Trail + Unified Orb Head
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
       ctx.clearRect(0, 0, cw, ch);
 
       const hasPath = nodes.length >= 2;
-      if (hasPath || liveCx !== null) {
+      if (hasPath || orbVisible) {
         ctx.save();
         ctx.scale(renderScale, renderScale);
 
         const speed = Math.hypot(smoothVx, smoothVy);
-        const speedNorm = Math.min(1, speed / 30);
+        const speedNorm = Math.min(1, speed / 28);
 
-        // 1. REALISTIC LINGERING OPTICAL LASER TRAIL (Additive Gaussian Spline Stamping)
+        // 1. REALISTIC LINGERING GAUSSIAN LASER TRAIL
         if (hasPath) {
           ctx.globalCompositeOperation = 'lighter';
 
           const n = nodes.length;
-          // If orb is live and slightly ahead of last node, include live position as the exact tip anchor
           const anchorNodes: TrailNode[] =
-            isOrbVisible &&
-            liveCx !== null &&
-            liveCy !== null &&
-            Math.hypot(liveCx - nodes[n - 1].x, liveCy - nodes[n - 1].y) >= 0.6
-              ? [
-                  ...nodes,
-                  {
-                    x: liveCx,
-                    y: liveCy,
-                    t: now,
-                    r: (liveRx + liveRy) * 0.5,
-                    coral: currentCoralMix,
-                  },
-                ]
+            orbVisible && Math.hypot(orbX - nodes[n - 1].x, orbY - nodes[n - 1].y) >= 0.5
+              ? [...nodes, { x: orbX, y: orbY, t: now, r: (orbRx + orbRy) * 0.5, coral: coralMix }]
               : nodes;
 
           const count = anchorNodes.length;
@@ -622,7 +793,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             const currNode = anchorNodes[i];
             const nextNode = anchorNodes[i + 1];
 
-            // Segment runs smoothly from midpoint(prev, curr) -> control(curr) -> midpoint(curr, next)
             const ax = i === 0 ? currNode.x : (prevNode.x + currNode.x) * 0.5;
             const ay = i === 0 ? currNode.y : (prevNode.y + currNode.y) * 0.5;
             const bx = i === count - 2 ? nextNode.x : (currNode.x + nextNode.x) * 0.5;
@@ -654,10 +824,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               const age = Math.max(0, now - st);
               if (age >= effectiveAfterglowMs) continue;
 
-              // Layer A: Ethereal Lingering Laser Afterglow (dissolves smoothly into pure black)
+              // Layer A: Soft lingering optical laser mist (dissolves slowly into pitch black)
               const afterLife = 1 - age / effectiveAfterglowMs;
-              const afterDecay = afterLife * afterLife * Math.sqrt(afterLife); // life^2.5 optical falloff
-              const haloR = sr * (0.95 + 2.35 * Math.pow(afterLife, 0.72));
+              const afterDecay = afterLife * afterLife * Math.sqrt(afterLife);
+              const haloR = sr * (0.9 + 2.4 * Math.pow(afterLife, 0.72));
               const haloAlpha = Math.min(0.32, (0.34 * afterDecay * actualStep) / Math.max(8, haloR * 0.52));
 
               if (scoral < 0.98) {
@@ -667,79 +837,79 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                 stampSprite(coralHaloSprite, sx, sy, haloR, haloAlpha * scoral);
               }
 
-              // Layer B: Fine Optical Laser Filament (gives crisp high-energy laser heart along the trail)
-              const effFilamentMs = isActiveMotion ? FILAMENT_LIFETIME_MS : 145;
+              // Layer B: Fine inner optical laser filament
+              const effFilamentMs = orbVisible ? FILAMENT_LIFETIME_MS : 145;
               if (age < effFilamentMs) {
                 const filLife = 1 - age / effFilamentMs;
                 const filDecay = filLife * filLife;
                 const filR = sr * (0.16 + 0.56 * Math.pow(filLife, 0.65));
                 const filAlpha = Math.min(0.45, (0.58 * filDecay * actualStep) / Math.max(3.5, filR * 0.62));
-                const coreSpr = scoral > 0.5 ? coralCoreSprite : whiteCoreSprite;
-                stampSprite(coreSpr, sx, sy, filR, filAlpha);
+                stampSprite(scoral > 0.5 ? coralCoreSprite : whiteCoreSprite, sx, sy, filR, filAlpha);
               }
 
-              // Layer C: Liquid White-Hot Motion-Blur Core streaming directly out of the orb head
-              const effCoreMs = isActiveMotion ? CORE_LIFETIME_MS : 95;
+              // Layer C: Liquid white-hot motion-blur core flowing out from the orb
+              const effCoreMs = orbVisible ? CORE_LIFETIME_MS : 95;
               if (age < effCoreMs) {
                 const coreLife = 1 - age / effCoreMs;
-                const coreDecay = coreLife * coreLife * coreLife; // Intense near orb, silky fade-out
+                const coreDecay = coreLife * coreLife * coreLife;
                 const coreR = sr * (0.28 + 0.92 * Math.pow(coreLife, 0.55));
                 const coreAlpha = Math.min(0.58, (0.86 * coreDecay * actualStep) / Math.max(4.5, coreR * 0.68));
-                const coreSpr = scoral > 0.5 ? coralCoreSprite : whiteCoreSprite;
-                stampSprite(coreSpr, sx, sy, coreR, coreAlpha);
+                stampSprite(scoral > 0.5 ? coralCoreSprite : whiteCoreSprite, sx, sy, coreR, coreAlpha);
               }
             }
           }
         }
 
-        // 2. SEAMLESS LUMINOUS WHITE ORB HEAD (Fused optically with the Gaussian trail on the exact same frame)
-        if (isOrbVisible && liveCx !== null && liveCy !== null) {
-          const baseR = (liveRx + liveRy) * 0.5;
+        // 2. SEAMLESS LUMINOUS WHITE ORB HEAD (0.00px gap from laser core & reveal edge)
+        if (orbVisible) {
+          const baseR = (orbRx + orbRy) * 0.5;
           const angle = speed > 1.2 ? Math.atan2(smoothVy, smoothVx) : 0;
-          const haloSprite = currentCoralMix > 0.5 ? coralHaloSprite : cyanHaloSprite;
-          const coreSprite = currentCoralMix > 0.5 ? coralCoreSprite : whiteCoreSprite;
+          const haloSprite = coralMix > 0.5 ? coralHaloSprite : cyanHaloSprite;
+          const coreSprite = coralMix > 0.5 ? coralCoreSprite : whiteCoreSprite;
 
           ctx.globalCompositeOperation = 'lighter';
+          stampSprite(haloSprite, orbX, orbY, baseR * (3.9 + speedNorm * 0.65), 0.72);
+          stampSprite(haloSprite, orbX, orbY, baseR * (2.05 + speedNorm * 0.25), 0.78);
 
-          // Wide atmospheric bloom around the orb
-          stampSprite(haloSprite, liveCx, liveCy, baseR * (3.9 + speedNorm * 0.65), 0.72);
-          // Intense inner optical halo
-          stampSprite(haloSprite, liveCx, liveCy, baseR * (2.05 + speedNorm * 0.25), 0.78);
-
-          // Velocity-stretched directional motion-blur core melting the orb seamlessly into the trail behind it
           if (speed > 1.4) {
             ctx.save();
-            ctx.translate(liveCx, liveCy);
+            ctx.translate(orbX, orbY);
             ctx.rotate(angle);
-            const stretchScaleX = 1 + speedNorm * 0.65;
+            const stretchScaleX = 1 + speedNorm * 0.62;
             const stretchScaleY = 1 - speedNorm * 0.08;
-            const shiftBack = -baseR * speedNorm * 0.35;
+            const shiftBack = -baseR * speedNorm * 0.32;
             ctx.scale(stretchScaleX, stretchScaleY);
             stampSprite(coreSprite, shiftBack / stretchScaleX, 0, baseR * 1.42, 0.92);
             ctx.restore();
           } else {
-            stampSprite(coreSprite, liveCx, liveCy, baseR * 1.38, 0.92);
+            stampSprite(coreSprite, orbX, orbY, baseR * 1.38, 0.92);
           }
 
-          // Pure pearl-white luminous center with soft optical anti-aliased rim (zero hard cutout edge)
+          // Pure luminous white orb body with soft feathered optical edge
           ctx.globalAlpha = 1;
           ctx.globalCompositeOperation = 'source-over';
           ctx.save();
-          ctx.translate(liveCx, liveCy);
+          ctx.translate(orbX, orbY);
           if (speed > 1.4) {
             ctx.rotate(angle);
           }
-          const orbRx = speed > 1.4 ? baseR * (1 + speedNorm * 0.24) : liveRx;
-          const orbRy = speed > 1.4 ? baseR * (1 - speedNorm * 0.06) : liveRy;
-          const coreRMax = Math.max(orbRx, orbRy) * 1.12;
+          const drawRx = speed > 1.4 ? baseR * (1 + speedNorm * 0.22) : orbRx;
+          const drawRy = speed > 1.4 ? baseR * (1 - speedNorm * 0.06) : orbRy;
+          const coreRMax = Math.max(drawRx, drawRy) * 1.12;
           const orbGrad = ctx.createRadialGradient(0, 0, coreRMax * 0.12, 0, 0, coreRMax);
           orbGrad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-          orbGrad.addColorStop(0.58, 'rgba(255, 255, 255, 0.98)');
-          orbGrad.addColorStop(0.84, currentCoralMix > 0.5 ? 'rgba(255, 224, 232, 0.72)' : 'rgba(204, 251, 241, 0.72)');
-          orbGrad.addColorStop(1, currentCoralMix > 0.5 ? 'rgba(255, 118, 150, 0)' : 'rgba(45, 212, 191, 0)');
+          orbGrad.addColorStop(0.6, 'rgba(255, 255, 255, 0.98)');
+          orbGrad.addColorStop(
+            0.85,
+            coralMix > 0.5 ? 'rgba(255, 224, 232, 0.72)' : 'rgba(204, 251, 241, 0.72)'
+          );
+          orbGrad.addColorStop(
+            1,
+            coralMix > 0.5 ? 'rgba(255, 118, 150, 0)' : 'rgba(45, 212, 191, 0)'
+          );
           ctx.fillStyle = orbGrad;
           ctx.beginPath();
-          ctx.ellipse(0, 0, orbRx * 1.12, orbRy * 1.12, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, drawRx * 1.12, drawRy * 1.12, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
@@ -747,295 +917,22 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         ctx.restore();
       }
 
-      if (stage === 'completed' || (!isActiveMotion && nodes.length === 0)) {
-        ctx.clearRect(0, 0, cw, ch);
-        canvas.width = 0;
-        canvas.height = 0;
-        laserRafIdRef.current = null;
-        return;
-      }
-
-      laserRafIdRef.current = requestAnimationFrame(drawLaserFrame);
+      laserRafIdRef.current = requestAnimationFrame(tick);
     };
 
-    laserRafIdRef.current = requestAnimationFrame(drawLaserFrame);
+    laserRafIdRef.current = requestAnimationFrame(tick);
 
     return () => {
       isMounted = false;
       window.removeEventListener('resize', resizeCanvas);
+      window.removeEventListener('orientationchange', resizeCanvas);
+      if (vv) vv.removeEventListener('resize', resizeCanvas);
       if (laserRafIdRef.current !== null) {
         cancelAnimationFrame(laserRafIdRef.current);
         laserRafIdRef.current = null;
       }
     };
   }, [isLoggedOut]);
-
-  // 2. Smooth rAF-Synced Choreography (Zero setInterval jitter, locked 60/120fps)
-  useEffect(() => {
-    let isMounted = true;
-    let rafHandle: number | null = null;
-    const timerIds: ReturnType<typeof setTimeout>[] = [];
-
-    const measurePositions = (): { x: number; y: number }[] | null => {
-      const contEl = lettersContainerRef.current;
-      if (!contEl) return null;
-      const contRect = contEl.getBoundingClientRect();
-      if (contRect.width === 0 || contRect.height === 0) return null;
-
-      const positions: { x: number; y: number }[] = [];
-      for (let i = 0; i < CHARACTERS.length; i++) {
-        const el = charRefs.current[i];
-        const ballOff = randomChoreography.ballOffsets[i] || { dx: 0, dy: 0 };
-        if (el) {
-          positions.push({
-            x: el.offsetLeft + el.offsetWidth / 2 + ballOff.dx,
-            y: el.offsetTop + el.offsetHeight / 2 + ballOff.dy,
-          });
-        } else {
-          positions.push({ x: ballOff.dx, y: contRect.height / 2 + ballOff.dy });
-        }
-      }
-
-      const sEl = charRefs.current[CHARACTERS.length - 1];
-      if (sEl) {
-        positions.push({
-          x: sEl.offsetLeft + sEl.offsetWidth + 20,
-          y: sEl.offsetTop + sEl.offsetHeight / 2,
-        });
-      } else if (afterSRef.current) {
-        positions.push({
-          x: afterSRef.current.offsetLeft + afterSRef.current.offsetWidth / 2,
-          y: afterSRef.current.offsetTop + afterSRef.current.offsetHeight / 2,
-        });
-      } else {
-        const last = positions[positions.length - 1];
-        positions.push({ x: last ? last.x + 34 : 260, y: last ? last.y : 35 });
-      }
-
-      return positions;
-    };
-
-    let attempts = 0;
-    const initAndRun = () => {
-      if (!isMounted) return;
-
-      const pos = measurePositions();
-      if ((!pos || pos[0].x <= 0) && attempts < 10) {
-        attempts++;
-        rafHandle = requestAnimationFrame(initAndRun);
-        return;
-      }
-
-      const validPositions =
-        pos && pos[0].x > 0
-          ? pos
-          : [
-              { x: 30, y: 35 },
-              { x: 60, y: 35 },
-              { x: 90, y: 35 },
-              { x: 120, y: 35 },
-              { x: 140, y: 35 },
-              { x: 165, y: 35 },
-              { x: 195, y: 35 },
-              { x: 225, y: 35 },
-              { x: 255, y: 35 },
-              { x: 285, y: 35 },
-              { x: 315, y: 35 },
-            ];
-
-      const fPos = validPositions[0];
-      const lastCharPos = validPositions[CHARACTERS.length - 1] || fPos;
-      const spanWidth = Math.max(120, lastCharPos.x - fPos.x);
-
-      const initialDropX = Math.round(fPos.x + spanWidth * randomChoreography.dropRatioX);
-      const initialDropY = Math.round(fPos.y + randomChoreography.dropOffsetY);
-
-      // Phase 1: Bouncing ball drop (760ms)
-      setDotPos({
-        x: initialDropX,
-        y: initialDropY,
-        width: 26,
-        height: 26,
-        opacity: 1,
-        isBouncing: true,
-        isJumping: false,
-        isMorphingPill: false,
-      });
-
-      const order = randomChoreography.visitOrder;
-      const HOP_MS = 155;
-
-      // Phase 2 & 3: Smooth rAF-clocked sequential letter hops where each letter emerges
-      // right from BEHIND the glowing ball at the exact moment the ball passes over its center!
-      const tBounce = setTimeout(() => {
-        if (!isMounted) return;
-
-        let currentStep = -1;
-        let pendingRevealCharIdx: number | null = null;
-        let stepLaunchedAtMs = 0;
-        const revealedLocal = new Set<number>();
-        const hopStartMs = performance.now();
-
-        const revealCharNow = (idx: number) => {
-          if (revealedLocal.has(idx)) return;
-          revealedLocal.add(idx);
-          setCurrentActiveChar(idx);
-          setRevealedSet((prev) => {
-            if (prev.has(idx)) return prev;
-            const next = new Set(prev);
-            next.add(idx);
-            return next;
-          });
-        };
-
-        const tickHops = (now: number) => {
-          if (!isMounted) return;
-          const nextStep = Math.floor((now - hopStartMs) / HOP_MS);
-
-          // Check whether the live ball has arrived right over the pending target letter
-          if (pendingRevealCharIdx !== null) {
-            const elapsedInStep = now - stepLaunchedAtMs;
-            let hasReachedCenter = elapsedInStep >= 98; // Guaranteed arrival fallback
-
-            if (!hasReachedCenter && elapsedInStep >= 28 && orbRef.current) {
-              const charEl = charRefs.current[pendingRevealCharIdx];
-              if (charEl) {
-                const orbRect = orbRef.current.getBoundingClientRect();
-                const charRect = charEl.getBoundingClientRect();
-                const orbCx = orbRect.left + orbRect.width / 2;
-                const orbCy = orbRect.top + orbRect.height / 2;
-                const charCx = charRect.left + charRect.width / 2;
-                const charCy = charRect.top + charRect.height / 2;
-                // Trigger exact moment the 26px white ball covers the letter center
-                if (Math.hypot(orbCx - charCx, orbCy - charCy) <= 20) {
-                  hasReachedCenter = true;
-                }
-              }
-            }
-
-            if (hasReachedCenter) {
-              revealCharNow(pendingRevealCharIdx);
-              pendingRevealCharIdx = null;
-            }
-          }
-
-          if (nextStep !== currentStep && nextStep < order.length) {
-            // Ensure previous step's letter is always revealed before advancing
-            if (pendingRevealCharIdx !== null) {
-              revealCharNow(pendingRevealCharIdx);
-              pendingRevealCharIdx = null;
-            }
-
-            currentStep = nextStep;
-            const charIdx = order[currentStep];
-            const target = validPositions[charIdx];
-            stepLaunchedAtMs = now;
-            pendingRevealCharIdx = charIdx;
-
-            setDotPos({
-              x: target.x,
-              y: target.y,
-              width: 26,
-              height: 26,
-              opacity: 1,
-              isBouncing: false,
-              isJumping: false,
-              isMorphingPill: false,
-            });
-          }
-
-          if (nextStep < order.length) {
-            rafHandle = requestAnimationFrame(tickHops);
-          } else {
-            // Ensure the final letter is cleanly revealed from behind the ball before gliding to park right of 'S'
-            if (pendingRevealCharIdx !== null) {
-              revealCharNow(pendingRevealCharIdx);
-              pendingRevealCharIdx = null;
-            }
-
-            // All letters revealed -> park cleanly to the right of 'S'
-            setCurrentActiveChar(-1);
-            const afterSTarget =
-              validPositions[CHARACTERS.length] || {
-                x: (validPositions[CHARACTERS.length - 1]?.x || 250) + 34,
-                y: validPositions[CHARACTERS.length - 1]?.y || 35,
-              };
-            setDotPos({
-              x: afterSTarget.x,
-              y: afterSTarget.y,
-              width: 26,
-              height: 26,
-              opacity: 1,
-              isBouncing: false,
-              isJumping: false,
-              isMorphingPill: false,
-            });
-
-            // Phase 4: Crisp readable hold (680ms), then jump directly to Actual Date Pill (Mobile & Desktop)
-            const tReadableHold = setTimeout(() => {
-              if (!isMounted) return;
-
-              const pillTarget = measureActualDatePill(true);
-              setSplashStage('jumping');
-              setDotPos({
-                x: pillTarget.relX,
-                y: pillTarget.relY,
-                width: pillTarget.width,
-                height: pillTarget.height,
-                opacity: 1,
-                isBouncing: false,
-                isJumping: true,
-                isMorphingPill: false,
-              });
-
-              // Phase 5: Land & reveal coral Actual Date Pill via pure GPU spring transform (380ms)
-              const tLandAndMorph = setTimeout(() => {
-                if (!isMounted) return;
-
-                const exactPill = measureActualDatePill(true);
-                setSplashStage('morphing');
-                setDotPos({
-                  x: exactPill.relX,
-                  y: exactPill.relY,
-                  width: exactPill.width,
-                  height: exactPill.height,
-                  opacity: 1,
-                  isBouncing: false,
-                  isJumping: false,
-                  isMorphingPill: true,
-                });
-
-                // Phase 6: Silky 60/120fps aperture dissolve centered on Actual Date Pill (380ms)
-                const tDissolve = setTimeout(() => {
-                  if (!isMounted) return;
-                  const finalPill = measureActualDatePill(false);
-                  triggerDissolve(
-                    finalPill.screenX,
-                    finalPill.screenY,
-                    Math.max(finalPill.width, finalPill.height) * 0.45
-                  );
-                }, 380);
-                timerIds.push(tDissolve);
-              }, 300);
-              timerIds.push(tLandAndMorph);
-            }, 680);
-            timerIds.push(tReadableHold);
-          }
-        };
-
-        rafHandle = requestAnimationFrame(tickHops);
-      }, 760);
-      timerIds.push(tBounce);
-    };
-
-    rafHandle = requestAnimationFrame(initAndRun);
-
-    return () => {
-      isMounted = false;
-      if (rafHandle !== null) cancelAnimationFrame(rafHandle);
-      timerIds.forEach((id) => clearTimeout(id));
-    };
-  }, [randomChoreography]);
 
   if (splashStage === 'completed') return null;
 
@@ -1054,8 +951,6 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         left: 0,
         right: 0,
         bottom: 0,
-        width: '100vw',
-        height: '100vh',
         backgroundColor: isDissolving ? 'transparent' : '#000000',
         pointerEvents: isDissolving ? 'none' : 'auto',
       }}
@@ -1101,142 +996,108 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
         </div>
       </div>
 
-      {/* GPU-Upscaled Low-Res Feathered Portal Canvas (Locked 60/120fps on Mobile & Desktop) */}
+      {/* GPU-Upscaled Low-Res Feathered Portal Canvas (Matches exact visual viewport on Mobile & Desktop) */}
       <canvas
         ref={canvasRef}
-        className="fixed inset-0 pointer-events-none z-10"
+        className="fixed inset-0 w-full h-full pointer-events-none z-10"
         style={{
           position: 'fixed',
-          top: 0,
-          left: 0,
-          width: '100vw',
-          height: '100vh',
+          inset: 0,
+          width: '100%',
+          height: '100%',
           display: isDissolving ? 'block' : 'none',
           willChange: 'contents',
         }}
       />
 
       {/* Typography & Dot Stage */}
-      <div className="relative z-20 w-full flex flex-col items-center justify-center px-3 sm:px-6 py-8 overflow-visible select-none">
-        {/* Unified Seamless Orb + Tapered Laser Ribbon Canvas (z-20: above typography z-10, cleanly under morphed pill z-30) */}
+      <div className="relative z-20 w-full flex flex-col items-center justify-center px-4 sm:px-6 py-8 overflow-visible select-none">
+        {/* Unified Seamless Orb + Optical Gaussian Laser Trail Canvas (z-20: strictly IN FRONT of z-10 letters, cleanly under z-30 morphed pill) */}
         <canvas
           ref={laserCanvasRef}
-          className="fixed inset-0 pointer-events-none z-20"
+          className="fixed inset-0 w-full h-full pointer-events-none z-20"
           style={{
             position: 'fixed',
-            top: 0,
-            left: 0,
-            width: '100vw',
-            height: '100vh',
+            inset: 0,
+            width: '100%',
+            height: '100%',
             display: isDissolving ? 'none' : 'block',
             willChange: 'contents',
           }}
         />
 
+        {/* Layer B: Exact-Sized Actual Date Pill / Login Button (Fixed viewport coordinates -> 0px drift on Mobile & Desktop) */}
+        {isPillMorphed && (
+          <div
+            className="fixed top-0 left-0 pointer-events-none z-30"
+            style={{
+              transform: `translate3d(${pillBox.screenX}px, ${pillBox.screenY}px, 0)`,
+              opacity: isDissolving ? 0 : 1,
+              transition: 'opacity 180ms ease-out',
+              willChange: 'transform, opacity',
+            }}
+          >
+            <div
+              className="absolute top-0 left-0 rounded-full flex items-center justify-center overflow-hidden animate-pill-bounce-morph"
+              style={{
+                width: `${pillBox.width}px`,
+                height: `${pillBox.height}px`,
+                background: isLoggedOut
+                  ? 'linear-gradient(90deg, #32C2AD 0%, #20A894 100%)'
+                  : 'linear-gradient(180deg, #FF7E98 0%, #FF5376 100%)',
+                boxShadow: isLoggedOut
+                  ? '0 10px 24px -4px rgba(43, 179, 160, 0.50)'
+                  : 'inset 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 10px 25px -4px rgba(255, 107, 139, 0.50)',
+                willChange: 'transform, opacity',
+                backfaceVisibility: 'hidden',
+              }}
+            >
+              {isLoggedOut ? (
+                <div className="flex items-center justify-center gap-2 whitespace-nowrap text-white font-bold text-sm">
+                  <span>Masuk ke Jadwal Saya</span>
+                  <span>→</span>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center">
+                  <span className="text-base font-bold leading-tight text-white">
+                    {todayItem.num}
+                  </span>
+                  <span className="text-[9px] sm:text-[10px] font-semibold mt-0.5 text-white/95">
+                    {todayItem.label}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         <div
           ref={lettersContainerRef}
           className="relative inline-flex items-center justify-center overflow-visible max-w-full"
         >
-          {/* PURE GPU CARRIER (Only translates via translate3d + opacity, ZERO width/height reflow!) */}
+          {/* Typography "FMCU TEAMS" — Live pixel-exact clip-path unveiled directly FROM BEHIND the sweeping ball (z-10) */}
           <div
-            ref={dotCarrierRef}
-            className="absolute top-0 left-0 pointer-events-none z-30"
+            ref={textMaskRef}
+            className="relative z-10 flex items-center justify-center text-[clamp(2rem,8.4vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-[0.04em] sm:tracking-[0.16em] font-sans overflow-visible whitespace-nowrap"
             style={{
-              transform: `translate3d(${dotPos.x}px, ${dotPos.y}px, 0)`,
-              transition: dotPos.isBouncing
-                ? 'none'
-                : dotPos.isJumping
-                ? 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)'
-                : isDissolving
-                ? 'opacity 180ms ease-out'
-                : 'transform 150ms cubic-bezier(0.22, 1, 0.36, 1)',
-              willChange: 'transform, opacity',
-              opacity: isDissolving ? 0 : dotPos.opacity,
-            }}
-          >
-            {/* Layer A: Invisible Kinematic Orb Tracker (exact 26x26 CSS motion/bounce/jump geometry sampled by the unified laser+orb canvas for 0px gap!) */}
-            <div
-              ref={orbRef}
-              aria-hidden="true"
-              className={`absolute top-0 left-0 rounded-full ${
-                dotPos.isBouncing
-                  ? 'animate-ball-drop-bounce'
-                  : dotPos.isJumping
-                  ? 'animate-ball-jump-arc'
-                  : ''
-              }`}
-              style={{
-                width: '26px',
-                height: '26px',
-                transform:
-                  dotPos.isBouncing || dotPos.isJumping
-                    ? undefined
-                    : 'translate3d(-50%, -50%, 0)',
-                opacity: 0,
-                pointerEvents: 'none',
-                willChange: 'transform',
-              }}
-            />
-
-            {/* Layer B: Exact-Sized Actual Date Pill / Login Button (Pure GPU elastic scale reveal) */}
-            {isPillMorphed && (
-              <div
-                className="absolute top-0 left-0 rounded-full flex items-center justify-center overflow-hidden animate-pill-bounce-morph"
-                style={{
-                  width: `${dotPos.width}px`,
-                  height: `${dotPos.height}px`,
-                  background: isLoggedOut
-                    ? 'linear-gradient(90deg, #32C2AD 0%, #20A894 100%)'
-                    : 'linear-gradient(180deg, #FF7E98 0%, #FF5376 100%)',
-                  boxShadow: isLoggedOut
-                    ? '0 10px 24px -4px rgba(43, 179, 160, 0.50)'
-                    : 'inset 0 0 0 1.5px rgba(255, 255, 255, 0.92), 0 10px 25px -4px rgba(255, 107, 139, 0.50)',
-                  willChange: 'transform, opacity',
-                  backfaceVisibility: 'hidden',
-                }}
-              >
-                {isLoggedOut ? (
-                  <div className="flex items-center justify-center gap-2 whitespace-nowrap text-white font-bold text-sm">
-                    <span>Masuk ke Jadwal Saya</span>
-                    <span>→</span>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center justify-center">
-                    <span className="text-base font-bold leading-tight text-white">
-                      {todayItem.num}
-                    </span>
-                    <span className="text-[9px] sm:text-[10px] font-semibold mt-0.5 text-white/95">
-                      {todayItem.label}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Typography "FMCU TEAMS" (Explicitly z-10 BEHIND the z-20 glowing orb & laser so each letter emerges from behind the ball!) */}
-          <div
-            className="relative z-10 flex items-center justify-center text-[clamp(2.25rem,9.3vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-[0.05em] sm:tracking-[0.18em] font-sans overflow-visible whitespace-nowrap"
-            style={{
+              clipPath: 'inset(-40px 100% -40px -40px)',
+              WebkitClipPath: 'inset(-40px 100% -40px -40px)',
               opacity: isJumpingOrLater ? 0 : 1,
               transform: isJumpingOrLater
                 ? 'translate3d(0, 0, 0) scale3d(0.95, 0.95, 1)'
                 : 'translate3d(0, 0, 0) scale3d(1, 1, 1)',
               transition: 'opacity 220ms ease-out, transform 220ms ease-out',
-              willChange: 'opacity, transform',
+              willChange: 'clip-path, opacity, transform',
               backfaceVisibility: 'hidden',
             }}
           >
             {CHARACTERS.map((char, idx) => {
-              const isRevealed = revealedSet.has(idx);
-              const isCurrent = currentActiveChar === idx;
-
               if (char === ' ') {
                 return (
                   <span
                     key={idx}
                     ref={(el) => (charRefs.current[idx] = el)}
-                    className="w-3 sm:w-6 inline-block select-none"
+                    className="w-2.5 sm:w-6 inline-block select-none"
                   >
                     &nbsp;
                   </span>
@@ -1249,20 +1110,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                   ref={(el) => (charRefs.current[idx] = el)}
                   className="inline-block select-none overflow-visible"
                   style={{
-                    opacity: isRevealed ? 1 : 0,
-                    transformOrigin: '50% 50%',
-                    transform: isRevealed
-                      ? 'translate3d(0, 0, 0) scale3d(1, 1, 1)'
-                      : 'translate3d(0, 0, 0) scale3d(0.48, 0.48, 1)',
-                    transition:
-                      'transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 190ms ease-out',
                     color: '#FFFFFF',
-                    textShadow: isCurrent
-                      ? '0 0 22px rgba(45, 212, 191, 0.98)'
-                      : isRevealed
-                      ? '0 0 10px rgba(45, 212, 191, 0.45)'
-                      : 'none',
-                    willChange: isRevealed ? 'auto' : 'transform, opacity',
+                    textShadow: '0 0 10px rgba(45, 212, 191, 0.45)',
+                    transformOrigin: '50% 50%',
+                    transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1), text-shadow 200ms ease-out',
                   }}
                 >
                   {char}
@@ -1272,7 +1123,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
             <span
               ref={afterSRef}
-              className="w-7 sm:w-9 h-8 ml-1 inline-flex items-center justify-center select-none shrink-0 pointer-events-none"
+              className="w-0 h-8 inline-block select-none shrink-0 pointer-events-none"
             />
           </div>
         </div>
