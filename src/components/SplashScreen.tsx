@@ -561,12 +561,16 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       const tRight = lRect.right - canvasOffsetLeft;
       const spanW = Math.max(100, tRight - tLeft);
       baselineY = fRect.top - canvasOffsetTop + fRect.height * 0.5;
-      // Scale orb proportionally on compact mobile screens vs desktop so it fits cleanly in front of letters
-      orbBaseR = Math.max(9.5, Math.min(13.5, fRect.height * 0.24));
+      // Size orb diameter to ~half of the letter height (radius ~26% of glyph box height) across mobile & desktop
+      orbBaseR = Math.max(11.5, Math.min(20, fRect.height * 0.26));
 
-      dropX = Math.max(orbBaseR + 12, Math.min(canvasCssWidth - orbBaseR - 12, tLeft + spanW * randomChoreography.dropRatioX));
+      dropX = Math.max(
+        orbBaseR + 14,
+        Math.min(canvasCssWidth - orbBaseR - 14, tLeft + spanW * randomChoreography.dropRatioX)
+      );
       dropY = baselineY + randomChoreography.dropOffsetY;
-      parkX = Math.min(canvasCssWidth - orbBaseR - 8, tRight + orbBaseR * 1.45);
+      // Leave crisp breathing space between the last letter 'S' and the parked orb so it never overlaps 'S'
+      parkX = Math.min(canvasCssWidth - orbBaseR - 10, tRight + orbBaseR * 2.15);
 
       charCenters = CHARACTERS.map((ch, idx) => {
         if (ch === ' ') return null;
@@ -1130,7 +1134,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           {/* Typography "FMCU TEAMS" (Strictly z-10 BEHIND the z-20 glowing ball & laser; each letter blooms from behind the ball on arrival!) */}
           <div
             ref={textMaskRef}
-            className="relative z-10 flex items-center justify-center gap-[0.14em] sm:gap-[0.2em] text-[clamp(1.75rem,7.4vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-normal font-sans overflow-visible whitespace-nowrap"
+            className="relative z-10 flex items-center justify-center gap-[0.14em] sm:gap-[0.2em] text-[clamp(1.55rem,6.6vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-normal font-sans overflow-visible whitespace-nowrap"
             style={{
               opacity: isJumpingOrLater ? 0 : 1,
               transform: isJumpingOrLater
