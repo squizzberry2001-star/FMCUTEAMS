@@ -1,4 +1,4 @@
-import { applyStrictCors, isTrustedBrowserRequest } from '../_lib/auth';
+import { applyStrictCors, isTrustedBrowserRequest } from '../_lib/auth.js';
 
 const FIRESTORE_CONFIG_DOC_URL =
   'https://firestore.googleapis.com/v1/projects/nso-system/databases/(default)/documents/app_config/monitoring_sheet_v1';

@@ -45,6 +45,14 @@ async function blobToJpegOrPngDataUrl(blob: Blob): Promise<string> {
   }
 
   return await new Promise<string>((resolve) => {
+    let settled = false;
+    const finish = (val: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(rawDataUrl), 4_000);
     const img = new Image();
     img.onload = () => {
       try {
@@ -59,15 +67,15 @@ async function blobToJpegOrPngDataUrl(blob: Blob): Promise<string> {
           const converted = canvas.toDataURL('image/jpeg', 0.9);
           canvas.width = 0;
           canvas.height = 0;
-          resolve(converted);
+          finish(converted);
           return;
         }
       } catch {
         // fallback below
       }
-      resolve(rawDataUrl);
+      finish(rawDataUrl);
     };
-    img.onerror = () => resolve('');
+    img.onerror = () => finish('');
     img.src = rawDataUrl;
   });
 }
@@ -196,33 +204,48 @@ export async function loadImageAsBase64(url: string): Promise<string> {
     return '';
   }
 
-  // Remote HTTP/HTTPS URLs (e.g. Google Drive lh3.googleusercontent.com/d/...):
-  // 1. Direct anonymous CORS fetch (bypasses browser <img> no-cors cache poisoning & zero re-encode loss)
+  // Remote HTTP/HTTPS URLs:
+  // For Google Drive / googleusercontent URLs, hit our 24h edge-cached /api/proxy FIRST
+  // (avoids wasting 1-4.5s per photo on doomed browser CORS redirects!)
+  const isGoogleDriveHosted =
+    /googleusercontent\.com|drive\.google\.com|drive\.usercontent\.google\.com/i.test(url);
+
+  if (isGoogleDriveHosted) {
+    const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 8_000);
+    if (proxiedB64 && proxiedB64.startsWith('data:image')) {
+      assetCache[url] = proxiedB64;
+      return proxiedB64;
+    }
+
+    const directB64 = await fetchImageDirectAsBase64(url, 3_500);
+    if (directB64 && directB64.startsWith('data:image')) {
+      assetCache[url] = directB64;
+      return directB64;
+    }
+
+    const imgB64 = await loadImageViaElementAsBase64(url, 3_500);
+    if (imgB64 && imgB64.startsWith('data:image')) {
+      assetCache[url] = imgB64;
+      return imgB64;
+    }
+
+    failedAssetCache.set(url, Date.now());
+    return '';
+  }
+
+  // Non-Drive remote URLs: direct CORS fetch -> /api/proxy -> <img> fallback
   const directB64 = await fetchImageDirectAsBase64(url, 4_500);
   if (directB64 && directB64.startsWith('data:image')) {
     assetCache[url] = directB64;
     return directB64;
   }
 
-  // 2. Server-side Vercel /api/proxy (handles redirects & Drive alternate endpoints cleanly)
-  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 8_500);
+  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 8_000);
   if (proxiedB64 && proxiedB64.startsWith('data:image')) {
     assetCache[url] = proxiedB64;
     return proxiedB64;
   }
 
-  // 3. Google Drive alternate thumbnail CDN endpoint (direct CORS fetch)
-  const driveId = extractDriveFileIdFromUrl(url);
-  if (driveId) {
-    const thumbUrl = `https://drive.google.com/thumbnail?id=${driveId}&sz=w1600`;
-    const thumbB64 = await fetchImageDirectAsBase64(thumbUrl, 5_000);
-    if (thumbB64 && thumbB64.startsWith('data:image')) {
-      assetCache[url] = thumbB64;
-      return thumbB64;
-    }
-  }
-
-  // 4. Last-resort cache-busted CORS Image element
   const imgB64 = await loadImageViaElementAsBase64(url, 4_000);
   if (imgB64 && imgB64.startsWith('data:image')) {
     assetCache[url] = imgB64;
@@ -459,31 +482,45 @@ async function convertImageToWhiteTransparent(dataUrl: string, opacity: number =
   if (cachedWhiteWatermark) return cachedWhiteWatermark;
   if (!dataUrl || !dataUrl.startsWith('data:image')) return dataUrl;
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(dataUrl), 3_000);
     try {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth || img.width || 200;
-        canvas.height = img.naturalHeight || img.height || 100;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(dataUrl);
-          return;
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth || img.width || 200;
+          canvas.height = img.naturalHeight || img.height || 100;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            finish(dataUrl);
+            return;
+          }
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0);
+          ctx.globalCompositeOperation = 'source-in';
+          ctx.fillStyle = `rgba(255, 255, 255, ${opacity})`;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          const res = canvas.toDataURL('image/png');
+          canvas.width = 0;
+          canvas.height = 0;
+          cachedWhiteWatermark = res;
+          finish(res);
+        } catch {
+          finish(dataUrl);
         }
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0);
-        ctx.globalCompositeOperation = 'source-in';
-        ctx.fillStyle = `rgba(255, 255, 255, ${opacity})`;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const res = canvas.toDataURL('image/png');
-        cachedWhiteWatermark = res;
-        resolve(res);
       };
-      img.onerror = () => resolve(dataUrl);
+      img.onerror = () => finish(dataUrl);
       img.src = dataUrl;
     } catch {
-      resolve(dataUrl);
+      finish(dataUrl);
     }
   });
 }
@@ -556,6 +593,14 @@ export async function splitImageIntoTopAndBottom(
       resolve({ top: '', bottom: '' });
       return;
     }
+    let settled = false;
+    const finish = (val: { top: string; bottom: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish({ top: base64Url, bottom: base64Url }), 5_000);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -576,6 +621,8 @@ export async function splitImageIntoTopAndBottom(
           topCtx.drawImage(img, 0, 0, w, halfH + overlap, 0, 0, w, halfH + overlap);
         }
         const topBase64 = topCanvas.toDataURL('image/jpeg', 0.90);
+        topCanvas.width = 0;
+        topCanvas.height = 0;
 
         // Bottom half canvas: dari y=halfH - overlap hingga bawah
         const bottomCanvas = document.createElement('canvas');
@@ -596,15 +643,17 @@ export async function splitImageIntoTopAndBottom(
           );
         }
         const bottomBase64 = bottomCanvas.toDataURL('image/jpeg', 0.90);
+        bottomCanvas.width = 0;
+        bottomCanvas.height = 0;
 
-        resolve({ top: topBase64, bottom: bottomBase64 });
+        finish({ top: topBase64, bottom: bottomBase64 });
       } catch (err) {
         console.warn('splitImageIntoTopAndBottom error:', err);
-        resolve({ top: base64Url, bottom: base64Url });
+        finish({ top: base64Url, bottom: base64Url });
       }
     };
     img.onerror = () => {
-      resolve({ top: base64Url, bottom: base64Url });
+      finish({ top: base64Url, bottom: base64Url });
     };
     img.src = base64Url;
   });
@@ -1482,7 +1531,7 @@ export async function generatePdfDoc(
           const item = photos[idx];
           if (!item) continue;
           let b64 = await loadPdfImage(item.photoUrl, Math.min(maxImgDim, 960));
-          if ((!b64 || !b64.startsWith('data:image')) && item.rawPhotoUrl) {
+          if ((!b64 || !b64.startsWith('data:image')) && item.rawPhotoUrl && item.rawPhotoUrl !== item.photoUrl) {
             b64 = await loadPdfImage(item.rawPhotoUrl, Math.min(maxImgDim, 960));
           }
           resolvedBase64[idx] = b64;

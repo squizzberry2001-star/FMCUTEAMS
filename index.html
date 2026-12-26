@@ -51,6 +51,13 @@
           navigator.serviceWorker
             .register('/sw.js')
             .then(function (reg) {
+              // Immediately promote any already-waiting Service Worker on fresh load so PWA never stays stuck on old broken cache
+              if (reg.waiting && !window.__fmcuActiveFormLock) {
+                try {
+                  reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                } catch (e) {}
+              }
+
               // Auto check for updates on load & every 5 minutes (only while visible to save mobile battery)
               reg.update();
               setInterval(function () {

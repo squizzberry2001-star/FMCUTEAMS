@@ -1,4 +1,4 @@
-import { applyStrictCors } from './_lib/auth';
+import { applyStrictCors } from './_lib/auth.js';
 
 const MAX_PROXY_BYTES = 10 * 1024 * 1024; // 10 MB hard cap against OOM/DoS
 const MAX_REDIRECT_HOPS = 4;

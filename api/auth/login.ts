@@ -3,7 +3,7 @@ import {
   issueSessionCookie,
   readSessionFromRequest,
   timingSafeEqualStr,
-} from '../_lib/auth';
+} from '../_lib/auth.js';
 
 const CLOUDFLARE_D1_API_URL =
   process.env.CLOUDFLARE_D1_API_URL || 'https://fmcuonegatesystem-edge-api.pages.dev/api';

@@ -1,5 +1,5 @@
-import { applyStrictCors, isTrustedBrowserRequest, readSessionFromRequest } from '../_lib/auth';
-import { resolveServerEmailGasUrls } from './config';
+import { applyStrictCors, isTrustedBrowserRequest, readSessionFromRequest } from '../_lib/auth.js';
+import { resolveServerEmailGasUrls } from '../_lib/emailConfig.js';
 
 function matchProfileKeyFromName(name?: string | null): string {
   const norm = String(name || '').toLowerCase().trim();
