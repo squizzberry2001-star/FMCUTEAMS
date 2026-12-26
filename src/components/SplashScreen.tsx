@@ -47,13 +47,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       [indices[0], indices[swapIdx]] = [indices[swapIdx], indices[0]];
     }
 
-    const ballOffsets = CHARACTERS.map((ch) => {
-      if (ch === ' ') return { dx: 0, dy: 0 };
-      return {
-        dx: Math.round((Math.random() - 0.5) * 8),
-        dy: Math.round((Math.random() - 0.5) * 18),
-      };
-    });
+    // Target exact center of each letter so the ball passes directly over the letter as it emerges from behind it
+    const ballOffsets = CHARACTERS.map(() => ({ dx: 0, dy: 0 }));
 
     const dropRatioX = 0.25 + Math.random() * 0.5;
     const dropOffsetY = Math.round((Math.random() > 0.5 ? -1 : 1) * (24 + Math.random() * 14));
@@ -870,21 +865,73 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       const order = randomChoreography.visitOrder;
       const HOP_MS = 155;
 
-      // Phase 2 & 3: Smooth rAF-clocked sequential letter hops (zero setInterval drift/stutter)
+      // Phase 2 & 3: Smooth rAF-clocked sequential letter hops where each letter emerges
+      // right from BEHIND the glowing ball at the exact moment the ball passes over its center!
       const tBounce = setTimeout(() => {
         if (!isMounted) return;
 
         let currentStep = -1;
+        let pendingRevealCharIdx: number | null = null;
+        let stepLaunchedAtMs = 0;
+        const revealedLocal = new Set<number>();
         const hopStartMs = performance.now();
+
+        const revealCharNow = (idx: number) => {
+          if (revealedLocal.has(idx)) return;
+          revealedLocal.add(idx);
+          setCurrentActiveChar(idx);
+          setRevealedSet((prev) => {
+            if (prev.has(idx)) return prev;
+            const next = new Set(prev);
+            next.add(idx);
+            return next;
+          });
+        };
 
         const tickHops = (now: number) => {
           if (!isMounted) return;
           const nextStep = Math.floor((now - hopStartMs) / HOP_MS);
 
+          // Check whether the live ball has arrived right over the pending target letter
+          if (pendingRevealCharIdx !== null) {
+            const elapsedInStep = now - stepLaunchedAtMs;
+            let hasReachedCenter = elapsedInStep >= 98; // Guaranteed arrival fallback
+
+            if (!hasReachedCenter && elapsedInStep >= 28 && orbRef.current) {
+              const charEl = charRefs.current[pendingRevealCharIdx];
+              if (charEl) {
+                const orbRect = orbRef.current.getBoundingClientRect();
+                const charRect = charEl.getBoundingClientRect();
+                const orbCx = orbRect.left + orbRect.width / 2;
+                const orbCy = orbRect.top + orbRect.height / 2;
+                const charCx = charRect.left + charRect.width / 2;
+                const charCy = charRect.top + charRect.height / 2;
+                // Trigger exact moment the 26px white ball covers the letter center
+                if (Math.hypot(orbCx - charCx, orbCy - charCy) <= 20) {
+                  hasReachedCenter = true;
+                }
+              }
+            }
+
+            if (hasReachedCenter) {
+              revealCharNow(pendingRevealCharIdx);
+              pendingRevealCharIdx = null;
+            }
+          }
+
           if (nextStep !== currentStep && nextStep < order.length) {
+            // Ensure previous step's letter is always revealed before advancing
+            if (pendingRevealCharIdx !== null) {
+              revealCharNow(pendingRevealCharIdx);
+              pendingRevealCharIdx = null;
+            }
+
             currentStep = nextStep;
             const charIdx = order[currentStep];
             const target = validPositions[charIdx];
+            stepLaunchedAtMs = now;
+            pendingRevealCharIdx = charIdx;
+
             setDotPos({
               x: target.x,
               y: target.y,
@@ -895,18 +942,17 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
               isJumping: false,
               isMorphingPill: false,
             });
-            setCurrentActiveChar(charIdx);
-            setRevealedSet((prev) => {
-              if (prev.has(charIdx)) return prev;
-              const next = new Set(prev);
-              next.add(charIdx);
-              return next;
-            });
           }
 
           if (nextStep < order.length) {
             rafHandle = requestAnimationFrame(tickHops);
           } else {
+            // Ensure the final letter is cleanly revealed from behind the ball before gliding to park right of 'S'
+            if (pendingRevealCharIdx !== null) {
+              revealCharNow(pendingRevealCharIdx);
+              pendingRevealCharIdx = null;
+            }
+
             // All letters revealed -> park cleanly to the right of 'S'
             setCurrentActiveChar(-1);
             const afterSTarget =
@@ -1168,9 +1214,9 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
             )}
           </div>
 
-          {/* Typography "FMCU TEAMS" (Pure GPU opacity + scale3d fade-out, ZERO laggy filter:blur!) */}
+          {/* Typography "FMCU TEAMS" (Explicitly z-10 BEHIND the z-20 glowing orb & laser so each letter emerges from behind the ball!) */}
           <div
-            className="flex items-center justify-center text-[clamp(2.25rem,9.3vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-[0.05em] sm:tracking-[0.18em] font-sans overflow-visible whitespace-nowrap"
+            className="relative z-10 flex items-center justify-center text-[clamp(2.25rem,9.3vw,4.5rem)] sm:text-6xl md:text-7xl font-black tracking-[0.05em] sm:tracking-[0.18em] font-sans overflow-visible whitespace-nowrap"
             style={{
               opacity: isJumpingOrLater ? 0 : 1,
               transform: isJumpingOrLater
@@ -1204,13 +1250,15 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
                   className="inline-block select-none overflow-visible"
                   style={{
                     opacity: isRevealed ? 1 : 0,
+                    transformOrigin: '50% 50%',
                     transform: isRevealed
                       ? 'translate3d(0, 0, 0) scale3d(1, 1, 1)'
-                      : 'translate3d(0, 6px, 0) scale3d(0.86, 0.86, 1)',
-                    transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out',
+                      : 'translate3d(0, 0, 0) scale3d(0.48, 0.48, 1)',
+                    transition:
+                      'transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 190ms ease-out',
                     color: '#FFFFFF',
                     textShadow: isCurrent
-                      ? '0 0 18px rgba(45, 212, 191, 0.95)'
+                      ? '0 0 22px rgba(45, 212, 191, 0.98)'
                       : isRevealed
                       ? '0 0 10px rgba(45, 212, 191, 0.45)'
                       : 'none',
