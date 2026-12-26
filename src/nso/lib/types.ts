@@ -255,6 +255,7 @@ export interface ReportData {
   timers: TimerRecord[];
   deletedCrewIds?: string[];
   deletedLeftoverIds?: string[];
+  deletedReadinessIds?: string[];
   deletedSpeedGroupIds?: string[];
   deletedTransactionIds?: string[];
 }

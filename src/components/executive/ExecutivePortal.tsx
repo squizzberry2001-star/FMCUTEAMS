@@ -105,7 +105,7 @@ export const ExecutivePortal: React.FC<ExecutivePortalProps> = ({
           if (Array.isArray(res)) setLivePresences(res);
         });
       }
-    }, 25000);
+    }, 45000);
 
     return () => {
       unsubscribe();
@@ -126,22 +126,31 @@ export const ExecutivePortal: React.FC<ExecutivePortalProps> = ({
 
   useEffect(() => {
     let active = true;
-    const fetchReports = () => {
-      fetchAllVisitReportsFromCloud(true).then((res) => {
+    let lastFocusFetchAt = 0;
+    const fetchReports = (force = false) => {
+      fetchAllVisitReportsFromCloud(force).then((res) => {
         if (active && Array.isArray(res)) setCloudReports(res);
       });
     };
 
-    fetchReports();
+    // Initial load uses cache-aware fetch; background refresh every 90s when tab is visible (protects D1 quota & battery!)
+    fetchReports(false);
     const interval = setInterval(() => {
-      if (!document.hidden) fetchReports();
-    }, 15000);
+      if (!document.hidden) fetchReports(false);
+    }, 90_000);
 
-    window.addEventListener('focus', fetchReports);
+    const handleFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusFetchAt < 45_000) return;
+      lastFocusFetchAt = now;
+      fetchReports(false);
+    };
+
+    window.addEventListener('focus', handleFocus);
     return () => {
       active = false;
       clearInterval(interval);
-      window.removeEventListener('focus', fetchReports);
+      window.removeEventListener('focus', handleFocus);
     };
   }, []);
 

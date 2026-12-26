@@ -36,6 +36,7 @@ import {
   getLastSentEmailForReport,
   getPersonalVisitEmailGasUrl,
   getVisitEmailGasScriptSnippet,
+  isServerProxyEmailUrl,
   isValidEmailAddress,
   isValidGasWebAppUrl,
   normalizeEmailList,
@@ -48,6 +49,7 @@ import {
   sendVisitReportEmail,
   setConfiguredVisitEmailGasUrl,
   setPersonalVisitEmailGasUrl,
+  setPersonalVisitEmailOptOut,
 } from '../../services/visitEmailService';
 
 interface VisitEmailComposerModalProps {
@@ -69,14 +71,19 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   cachedPdfBlob,
   onEmailSent,
 }) => {
-  // Detect dedicated personal Gmail GAS profile (Widia Astuti / Marisa Giselina)
+  // Detect dedicated personal Gmail GAS profile strictly from logged-in user (never hijack Widia/Marisa personal Gmail when Admin opens their report!)
   const personalProfile = useMemo(
     () =>
-      resolvePersonalSenderProfile(currentUserName) ||
-      resolvePersonalSenderProfile(data.visitorName),
+      currentUserName && currentUserName.trim()
+        ? resolvePersonalSenderProfile(currentUserName)
+        : resolvePersonalSenderProfile(data.visitorName),
     [currentUserName, data.visitorName]
   );
-  const senderIdentityKey = personalProfile?.displayName || currentUserName || data.visitorName || '';
+  const senderIdentityKey =
+    personalProfile?.displayName ||
+    (currentUserName && currentUserName.trim()) ||
+    data.visitorName ||
+    '';
   // Email Compose Fields (Auto-filled on open: To = Store Email, CC = 4 Default CC + AM + RM)
   const [toList, setToList] = useState<string[]>([]);
   const [toInput, setToInput] = useState<string>('');
@@ -210,11 +217,13 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         if (cancelled) return;
         setDefaultRegionalGasUrl(cfg.defaultGasUrl || '');
         setIsUsingPersonalGas(cfg.isUsingPersonalGas);
-        setGasUrlDraft(cfg.personalProfile ? cfg.personalGasUrl || '' : cfg.url || '');
+        const rawDraft = cfg.personalProfile ? cfg.personalGasUrl || '' : cfg.url || '';
+        setGasUrlDraft(isServerProxyEmailUrl(rawDraft) ? '' : rawDraft);
 
         if (cfg.url) {
           setGasUrl(cfg.url);
-          const status = await checkVisitEmailBackendStatus(cfg.url);
+          const pingProfileKey = cfg.isUsingPersonalGas ? cfg.personalProfile?.key : 'regional';
+          const status = await checkVisitEmailBackendStatus(cfg.url, pingProfileKey);
           if (cancelled) return;
           setBackendStatus(status);
           const activePersonal = Boolean(cfg.isUsingPersonalGas || status.isPersonalSender);
@@ -440,6 +449,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
   const handleResetPersonalGasToRegional = async () => {
     if (!personalProfile) return;
     setPersonalVisitEmailGasUrl(personalProfile, '');
+    setPersonalVisitEmailOptOut(personalProfile, true);
     setGasUrlDraft('');
     setIsUsingPersonalGas(false);
     setSendError('');
@@ -447,7 +457,7 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
       setIsCheckingBackend(true);
       try {
         setGasUrl(defaultRegionalGasUrl);
-        const status = await checkVisitEmailBackendStatus(defaultRegionalGasUrl);
+        const status = await checkVisitEmailBackendStatus(defaultRegionalGasUrl, 'regional');
         setBackendStatus(status);
         setCcList((prev) =>
           prev.filter((addr) => addr.toLowerCase() !== VISIT_EMAIL_FROM_ADDRESS.toLowerCase())
@@ -503,23 +513,47 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
     let effectiveTo = [...toList];
     let effectiveCc = [...ccList];
 
+    const invalidTypedEmails: string[] = [];
     if (toInput.trim()) {
-      const extra = toInput
+      const tokens = toInput
         .split(/[,;\s\n]+/)
         .map((s) => s.trim())
-        .filter((s) => isValidEmailAddress(s));
-      effectiveTo = normalizeEmailList([...effectiveTo, ...extra]);
-      setToList(effectiveTo);
-      setToInput('');
+        .filter(Boolean);
+      const valid = tokens.filter((s) => isValidEmailAddress(s));
+      const invalid = tokens.filter((s) => !isValidEmailAddress(s));
+      if (valid.length > 0) {
+        effectiveTo = normalizeEmailList([...effectiveTo, ...valid]);
+        setToList(effectiveTo);
+      }
+      if (invalid.length > 0) {
+        invalidTypedEmails.push(...invalid);
+      } else {
+        setToInput('');
+      }
     }
     if (ccInput.trim()) {
-      const extra = ccInput
+      const tokens = ccInput
         .split(/[,;\s\n]+/)
         .map((s) => s.trim())
-        .filter((s) => isValidEmailAddress(s));
-      effectiveCc = normalizeEmailList([...effectiveCc, ...extra]);
-      setCcList(effectiveCc);
-      setCcInput('');
+        .filter(Boolean);
+      const valid = tokens.filter((s) => isValidEmailAddress(s));
+      const invalid = tokens.filter((s) => !isValidEmailAddress(s));
+      if (valid.length > 0) {
+        effectiveCc = normalizeEmailList([...effectiveCc, ...valid]);
+        setCcList(effectiveCc);
+      }
+      if (invalid.length > 0) {
+        invalidTypedEmails.push(...invalid);
+      } else {
+        setCcInput('');
+      }
+    }
+
+    if (invalidTypedEmails.length > 0) {
+      setSendError(
+        `Alamat email berikut tidak valid dan belum dikirim: ${invalidTypedEmails.join(', ')}. Mohon perbaiki atau hapus dulu.`
+      );
+      return;
     }
 
     if (effectiveTo.length === 0) {
@@ -606,6 +640,8 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
         senderName: activeSenderName,
         replyTo: activeReplyTo,
         senderEmailDisplay: activeSenderAddress,
+        senderProfileKey: activePersonalMode ? personalProfile?.key : undefined,
+        forceRegional: !activePersonalMode,
         syncResult,
         onStageChange: (stage) => setSendStageText(stage),
       });

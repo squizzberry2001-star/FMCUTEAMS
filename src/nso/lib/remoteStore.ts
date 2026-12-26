@@ -15,10 +15,9 @@ import {
   type QuerySnapshot,
   type Unsubscribe
 } from 'firebase/firestore';
-import { deleteObject, getDownloadURL, listAll, ref, uploadBytes } from 'firebase/storage';
-import { firebaseDb, firebaseStorage, firebaseDiagnostics } from './firebaseClient';
+import { firebaseDb, firebaseDiagnostics } from './firebaseClient';
 import { findReportByToken, saveReport, upsertHistory } from './localStore';
-import { CrewMember, DEFAULT_STORE_PIN, LeftoverProductLine, ReadinessItem, ReportData, TimerRecord } from './types';
+import { CrewMember, DEFAULT_STORE_PIN, LeftoverProductLine, ReadinessItem, ReportData, StoreHistoryItem, TimerRecord } from './types';
 import { DEFAULT_PRODUCT_MASTER } from './productMaster';
 import { normalizeStoreName, uid } from './normalize';
 import { makeCrew, syncCrewDependentRows } from './reportDefaults';
@@ -168,13 +167,16 @@ export function applyReadinessToSummary(report: ReportData): ReportData {
 
 function mergeReadinessChecklist(
   localItems: ReadinessItem[] = [],
-  remoteItems: ReadinessItem[] = []
+  remoteItems: ReadinessItem[] = [],
+  deletedSet: Set<string> = new Set()
 ): { items: ReadinessItem[]; remoteChanged: boolean } {
-  const localMap = new Map(localItems.map((item) => [item.id, item]));
-  const remoteMap = new Map(remoteItems.map((item) => [item.id, item]));
-  let remoteChanged = false;
+  const filteredLocal = localItems.filter((item) => item?.id && !deletedSet.has(item.id));
+  const filteredRemote = remoteItems.filter((item) => item?.id && !deletedSet.has(item.id));
+  const localMap = new Map(filteredLocal.map((item) => [item.id, item]));
+  const remoteMap = new Map(filteredRemote.map((item) => [item.id, item]));
+  let remoteChanged = filteredLocal.length !== localItems.length;
 
-  const merged = localItems.map((localItem) => {
+  const merged = filteredLocal.map((localItem) => {
     const remoteItem = remoteMap.get(localItem.id);
     if (!remoteItem) return localItem;
     if (remoteItem.updatedAt && (!localItem.updatedAt || remoteItem.updatedAt > localItem.updatedAt)) {
@@ -184,7 +186,7 @@ function mergeReadinessChecklist(
     return localItem;
   });
 
-  for (const remoteItem of remoteItems) {
+  for (const remoteItem of filteredRemote) {
     if (!localMap.has(remoteItem.id)) {
       remoteChanged = true;
       merged.push(remoteItem);
@@ -360,7 +362,15 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     ...(local.deletedLeftoverIds ?? []),
     ...(remote.deletedLeftoverIds ?? []),
   ]);
-  const readinessMerged = mergeReadinessChecklist(local.readinessChecklist ?? [], remote.readinessChecklist ?? []);
+  const deletedReadinessSet = new Set([
+    ...(local.deletedReadinessIds ?? []),
+    ...(remote.deletedReadinessIds ?? []),
+  ]);
+  const readinessMerged = mergeReadinessChecklist(
+    local.readinessChecklist ?? [],
+    remote.readinessChecklist ?? [],
+    deletedReadinessSet
+  );
   const leftoverMerged = mergeLeftoverProducts(
     local.leftoverProducts ?? [],
     remote.leftoverProducts ?? [],
@@ -377,6 +387,7 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     leftoverProducts: leftoverMerged,
     leftoverInputEnabled: local.leftoverInputEnabled ?? remote.leftoverInputEnabled,
     deletedLeftoverIds: Array.from(deletedLeftoverSet),
+    deletedReadinessIds: Array.from(deletedReadinessSet),
     deletedSpeedGroupIds: Array.from(deletedGroupSet),
     deletedTransactionIds: Array.from(deletedTrxSet),
     timerSessionActive: local.timerSessionActive ?? remote.timerSessionActive,
@@ -990,11 +1001,18 @@ function snapshotHasDocs(snapshot: QuerySnapshot<DocumentData>) {
   return snapshot.docs.length > 0;
 }
 
-export function subscribeReports(callback: () => void): Unsubscribe {
+export function subscribeReports(callback: (remoteItems: StoreHistoryItem[]) => void): Unsubscribe {
   if (!firebaseDb) return () => undefined;
   return onSnapshot(
     storesCollectionRef(),
-    () => callback(),
+    (snap) => {
+      const items = snap.docs
+        .map((item) => docToRow(item.id, item.data()))
+        .filter((row): row is StoreRow => Boolean(row))
+        .map(rowToHistory)
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      callback(items);
+    },
     () => { /* keep UI on local fallback when cloud listener fails */ }
   );
 }

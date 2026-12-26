@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, ExternalLink, Download, Cloud, FileText, ChevronLeft, Folder, Calendar } from 'lucide-react';
 import { VisitReportData } from '../../types';
 import { generatePdfDoc, formatDateDdMmYyyy, formatIndonesianDate } from '../../services/pdfGeneratorService';
 import { FMCU_REPORT_GDRIVE_FOLDER_URL } from '../../services/pdfGeneratorService';
+import { getTodayWibYmd } from '../../services/actualAttendanceService';
 
 interface ExecutiveReportPreviewModalProps {
   isOpen: boolean;
@@ -26,15 +27,23 @@ export const ExecutiveReportPreviewModal: React.FC<ExecutiveReportPreviewModalPr
   gdriveSavedDate,
 }) => {
   const [blobPdfUrl, setBlobPdfUrl] = useState<string | null>(null);
+  const blobPdfUrlRef = useRef<string | null>(null);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
 
   useEffect(() => {
     let active = true;
-    if (!isOpen || !reportData) {
-      if (blobPdfUrl) {
-        URL.revokeObjectURL(blobPdfUrl);
-        setBlobPdfUrl(null);
+    const revokeCurrent = () => {
+      if (blobPdfUrlRef.current) {
+        try {
+          URL.revokeObjectURL(blobPdfUrlRef.current);
+        } catch {}
+        blobPdfUrlRef.current = null;
       }
+    };
+
+    if (!isOpen || !reportData) {
+      revokeCurrent();
+      setBlobPdfUrl(null);
       return;
     }
 
@@ -46,6 +55,8 @@ export const ExecutiveReportPreviewModal: React.FC<ExecutiveReportPreviewModalPr
         if (!active) return;
         const blob = doc.output('blob');
         const url = URL.createObjectURL(blob);
+        revokeCurrent();
+        blobPdfUrlRef.current = url;
         setBlobPdfUrl(url);
         setIsGeneratingPdf(false);
       })
@@ -56,9 +67,7 @@ export const ExecutiveReportPreviewModal: React.FC<ExecutiveReportPreviewModalPr
 
     return () => {
       active = false;
-      if (blobPdfUrl) {
-        URL.revokeObjectURL(blobPdfUrl);
-      }
+      revokeCurrent();
     };
   }, [isOpen, reportData, gdriveEmbedUrl]);
 
@@ -77,7 +86,7 @@ export const ExecutiveReportPreviewModal: React.FC<ExecutiveReportPreviewModalPr
     gdriveSavedDate ||
     (reportData.updatedAtMs
       ? `${formatIndonesianDate(
-          new Date(reportData.updatedAtMs).toISOString().split('T')[0],
+          getTodayWibYmd(new Date(reportData.updatedAtMs)),
           false
         )}, ${String(new Date(reportData.updatedAtMs).getHours()).padStart(2, '0')}:${String(
           new Date(reportData.updatedAtMs).getMinutes()
@@ -86,8 +95,25 @@ export const ExecutiveReportPreviewModal: React.FC<ExecutiveReportPreviewModalPr
 
   const pdfSrc = gdriveEmbedUrl || blobPdfUrl || gdrivePdfUrl;
 
+  const isDriveStubWithoutLocalContent =
+    Boolean(gdrivePdfUrl) &&
+    (reportData.observations?.length || 0) === 0 &&
+    (reportData.evidencePhotos?.length || 0) === 0 &&
+    !reportData.qscSheetPhoto;
+
   const handleDownload = async () => {
     try {
+      // For GDrive archive stubs without full form JSON, download the real Drive PDF directly instead of generating an empty PDF!
+      if (isDriveStubWithoutLocalContent && gdrivePdfUrl) {
+        const driveIdMatch =
+          gdrivePdfUrl.match(/\/file\/d\/([a-zA-Z0-9_-]+)/) ||
+          gdrivePdfUrl.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+        const downloadUrl = driveIdMatch
+          ? `https://drive.google.com/uc?export=download&id=${driveIdMatch[1]}`
+          : gdrivePdfUrl;
+        window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
       const doc = await generatePdfDoc(reportData);
       doc.save(resolvedFileName);
     } catch (e) {

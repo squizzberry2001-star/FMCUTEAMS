@@ -204,6 +204,9 @@ export const AdminAgendaSheetView: React.FC<AdminAgendaSheetViewProps> = ({
   }, [search, dateScope, customDate, selectedPic, selectedKind, selectedStatus]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
   const pagedRows = useMemo(() => {
     const start = (page - 1) * PAGE_SIZE;
     return filtered.slice(start, start + PAGE_SIZE);

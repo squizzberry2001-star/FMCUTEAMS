@@ -555,10 +555,14 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
   // - Never hammer D1 while D1 quota cooldown is active!
   // - Never waste bandwidth re-writing GAS redundantly!
   if (pending.d1Pending && !pending.gasPending) {
-    if (isD1QuotaExhausted()) {
+    if (isD1QuotaExhausted() || isD1SchedulesBulkBypassed()) {
       return null;
     }
     if (Date.now() - (pending.savedAtMs || 0) < 30_000) {
+      return null;
+    }
+    // Safety guard: never fire 1,000+ individual D1 POSTs from a huge bulk queue if D1 bulk endpoint is throttled!
+    if (pending.agendas.length > 150) {
       return null;
     }
     isFlushingPendingQueue = true;
@@ -640,12 +644,30 @@ export function getDeletedAgendaIds(): Set<string> {
   }
 }
 
+const DELETED_AGENDA_TS_KEY = 'fmcu_deleted_agenda_ts_v1';
+
+function getLocalDeletedAgendaTimestamps(): Record<string, number> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(DELETED_AGENDA_TS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export function markAgendaDeletedLocally(id: string): void {
   if (!id || typeof localStorage === 'undefined') return;
   try {
+    const clean = String(id);
     const set = getDeletedAgendaIds();
-    set.add(String(id));
+    set.add(clean);
     localStorage.setItem(DELETED_AGENDA_IDS_KEY, JSON.stringify(Array.from(set).slice(-1000)));
+    const tsMap = getLocalDeletedAgendaTimestamps();
+    tsMap[clean] = Date.now();
+    localStorage.setItem(DELETED_AGENDA_TS_KEY, JSON.stringify(tsMap));
   } catch {
     // ignore storage errors
   }
@@ -1216,10 +1238,12 @@ export function fetchSchedulesFromCloud(): Promise<ScheduleAgenda[] | null> {
         ),
       ]);
       const localDeletedIds = getDeletedAgendaIds();
+      const localDeletedTsMap = getLocalDeletedAgendaTimestamps();
 
       // Network/API error on both endpoints
       if (rawList === null) return null;
 
+      const resurrectedIds: string[] = [];
       const agendas: ScheduleAgenda[] = [];
       for (const item of rawList) {
         if (!item || !item.id) continue;
@@ -1232,20 +1256,27 @@ export function fetchSchedulesFromCloud(): Promise<ScheduleAgenda[] | null> {
           if (itemUpdatedAtMs <= cloudDeletedAtMs + 2000) {
             markAgendaDeletedLocally(itemId);
             continue;
+          } else if (localDeletedIds.has(itemId)) {
+            resurrectedIds.push(itemId);
           }
-        }
-
-        if (
-          localDeletedIds.has(itemId) &&
-          (cloudDeletedAtMs === undefined || itemUpdatedAtMs <= cloudDeletedAtMs + 2000)
-        ) {
-          continue;
+        } else if (localDeletedIds.has(itemId)) {
+          const localDelTs = Number(localDeletedTsMap[itemId] || 0);
+          // If cloud item was genuinely re-imported AFTER local delete (updatedAtMs > localDelTs + 2s), unhide it!
+          if (localDelTs > 0 && itemUpdatedAtMs > localDelTs + 2000) {
+            resurrectedIds.push(itemId);
+          } else {
+            continue;
+          }
         }
 
         const normalized = normalizeCloudScheduleToAgenda(item);
         if (normalized) {
           agendas.push(normalized);
         }
+      }
+
+      if (resurrectedIds.length > 0) {
+        unmarkAgendasDeletedLocally(resurrectedIds);
       }
 
       return agendas;

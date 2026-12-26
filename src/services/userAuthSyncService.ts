@@ -106,7 +106,8 @@ function normalizeKey(str?: string): string {
  */
 export async function syncUserPasswordOnline(
   user: User,
-  newPassword: string
+  newPassword: string,
+  options: { updateCurrentSession?: boolean } = {}
 ): Promise<{ success: boolean; cloudSynced: boolean; message: string }> {
   if (!user || !user.name || !newPassword) {
     return { success: false, cloudSynced: false, message: 'Data pengguna atau sandi baru tidak valid.' };
@@ -126,23 +127,52 @@ export async function syncUserPasswordOnline(
 
   // 1. Simpan segera ke localStorage (Instant offline & fast-reload guarantee)
   try {
-    // Update user session
-    localStorage.setItem(FMCU_USER_SESSION_KEY, JSON.stringify(updatedUser));
+    // Update user session ONLY if explicitly allowed AND the active session belongs to this same user!
+    // Prevents Admin password resets or adding new staff from hijacking Admin's own session!
+    if (options.updateCurrentSession !== false) {
+      let shouldUpdateSession = false;
+      const rawSession = localStorage.getItem(FMCU_USER_SESSION_KEY);
+      if (!rawSession) {
+        shouldUpdateSession = true;
+      } else {
+        try {
+          const activeSession = JSON.parse(rawSession);
+          if (
+            activeSession &&
+            (normalizeKey(activeSession.name) === normalizeKey(user.name) ||
+              (activeSession.id && user.id && String(activeSession.id) === String(user.id)))
+          ) {
+            shouldUpdateSession = true;
+          }
+        } catch {
+          shouldUpdateSession = false;
+        }
+      }
+      if (shouldUpdateSession) {
+        localStorage.setItem(FMCU_USER_SESSION_KEY, JSON.stringify(updatedUser));
+      }
+    }
 
-    // Update master users list in storage
+    // Update master users list in storage (upsert if newly added staff)
     const rawUsers = localStorage.getItem(FMCU_USERS_STORAGE_KEY) || localStorage.getItem('fmcu_users_v5');
     if (rawUsers) {
       const parsed = JSON.parse(rawUsers);
       if (Array.isArray(parsed)) {
-        const nextList = parsed.map((u: any) =>
-          normalizeKey(u.name) === normalizeKey(user.name) || String(u.id) === String(user.id)
-            ? {
-                ...u,
-                password: cleanPassword,
-                nik: preservedNik || (isRealEmployeeNik(u.nik) ? String(u.nik).trim() : undefined),
-              }
-            : u
-        );
+        let found = false;
+        const nextList = parsed.map((u: any) => {
+          if (normalizeKey(u.name) === normalizeKey(user.name) || String(u.id) === String(user.id)) {
+            found = true;
+            return {
+              ...u,
+              password: cleanPassword,
+              nik: preservedNik || (isRealEmployeeNik(u.nik) ? String(u.nik).trim() : undefined),
+            };
+          }
+          return u;
+        });
+        if (!found) {
+          nextList.unshift(updatedUser);
+        }
         localStorage.setItem(FMCU_USERS_STORAGE_KEY, JSON.stringify(nextList));
       }
     }

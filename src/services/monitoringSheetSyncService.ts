@@ -102,11 +102,10 @@ export function setMonitoringSheetWebhookUrl(url: string): void {
  * so every user on every device automatically syncs realtime without per-device setup.
  */
 export async function loadSharedMonitoringWebhookUrl(force = false): Promise<string> {
-  const local = getMonitoringSheetWebhookUrl();
-  if (local && !force) return local;
-
   const now = Date.now();
-  if (!force && cachedSharedWebhookUrl && now - lastSharedFetchAt < 120_000) {
+  // Always refresh from Firestore / server env at least once per session (and every 2 min)
+  // so an updated GAS webhook URL propagates automatically instead of being stuck on stale localStorage!
+  if (!force && lastSharedFetchAt > 0 && cachedSharedWebhookUrl && now - lastSharedFetchAt < 120_000) {
     return cachedSharedWebhookUrl;
   }
   if (!force && sharedConfigLoadPromise) {
@@ -220,7 +219,53 @@ export async function saveSharedMonitoringWebhookUrl(
 export async function checkMonitoringSheetStatus(
   overrideUrl?: string
 ): Promise<MonitoringSheetStatus> {
-  const targetUrl = String(overrideUrl || '').trim() || (await loadSharedMonitoringWebhookUrl(true));
+  const explicitOverride = String(overrideUrl || '').trim();
+  if (explicitOverride && !isValidMonitoringWebhookUrl(explicitOverride)) {
+    return {
+      ok: false,
+      configured: false,
+      online: false,
+      webhookUrl: explicitOverride,
+      message: 'URL harus berupa Google Apps Script Web App berakhiran /exec.',
+    };
+  }
+
+  // 1. Prefer server-side ping via /api/sheets/sync when checking server-configured connection (zero URL leak & zero CORS)
+  if (!explicitOverride && typeof window !== 'undefined') {
+    try {
+      const apiRes = await fetch(`/api/sheets/sync?ping=1&t=${Date.now()}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { 'X-FMCU-Client': '1' },
+        cache: 'no-store',
+      });
+      if (apiRes.ok) {
+        const json = await apiRes.json();
+        const events: string[] = Array.isArray(json?.supportedEvents) ? json.supportedEvents : [];
+        const supportsFullCrud =
+          events.includes('agenda_created') &&
+          events.includes('agenda_updated') &&
+          events.includes('agenda_deleted');
+        if (json?.configured) {
+          return {
+            ok: Boolean(json?.online),
+            configured: true,
+            online: Boolean(json?.online),
+            webhookUrl: getMonitoringSheetWebhookUrl(),
+            version: json?.version || '1.0.0',
+            supportsFullCrud,
+            spreadsheetName: json?.spreadsheetName || 'Visit Store Bestie',
+            source: json?.source || 'env',
+            message: json?.message,
+          };
+        }
+      }
+    } catch {
+      // fallback to direct browser GET below
+    }
+  }
+
+  const targetUrl = explicitOverride || (await loadSharedMonitoringWebhookUrl(true));
   if (!targetUrl) {
     return {
       ok: false,
@@ -238,37 +283,6 @@ export async function checkMonitoringSheetStatus(
       webhookUrl: targetUrl,
       message: 'URL harus berupa Google Apps Script Web App berakhiran /exec.',
     };
-  }
-
-  // 1. Prefer server-side ping via /api/sheets/sync (zero CORS issues)
-  if (typeof window !== 'undefined') {
-    try {
-      const apiRes = await fetch(
-        `/api/sheets/sync?ping=1&webhookUrl=${encodeURIComponent(targetUrl)}&t=${Date.now()}`,
-        { method: 'GET', cache: 'no-store' }
-      );
-      if (apiRes.ok) {
-        const json = await apiRes.json();
-        const events: string[] = Array.isArray(json?.supportedEvents) ? json.supportedEvents : [];
-        const supportsFullCrud =
-          events.includes('agenda_created') &&
-          events.includes('agenda_updated') &&
-          events.includes('agenda_deleted');
-        return {
-          ok: Boolean(json?.online),
-          configured: true,
-          online: Boolean(json?.online),
-          webhookUrl: targetUrl,
-          version: json?.version || '1.0.0',
-          supportsFullCrud,
-          spreadsheetName: json?.spreadsheetName || 'Visit Store Bestie',
-          source: json?.source || 'direct',
-          message: json?.message,
-        };
-      }
-    } catch {
-      // fallback to direct browser GET below
-    }
   }
 
   // 2. Fallback direct GET to GAS Web App
@@ -340,13 +354,17 @@ export async function triggerMonitoringSheetFullSync(
 
   const payload = { event: 'trigger_full_sync', sentAtIso: new Date().toISOString() };
 
-  // Prefer server proxy /api/sheets/sync (longer reliability, zero CORS)
+  // Prefer server proxy /api/sheets/sync (uses server-trusted URL + secret exclusively)
   if (typeof window !== 'undefined') {
     try {
       const res = await fetch(`/api/sheets/sync?t=${Date.now()}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, webhookUrl: targetUrl }),
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-FMCU-Client': '1',
+        },
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
         const json = await res.json();
@@ -393,14 +411,18 @@ async function sendWebhookOnce(
   const timer = controller ? setTimeout(() => controller.abort(), 15_000) : null;
 
   try {
-    // 1. Prefer server-side proxy /api/sheets/sync on Vercel (zero CORS, reads Vercel Env + Firestore!)
+    // 1. Prefer server-side proxy /api/sheets/sync on Vercel (zero CORS, authoritative Vercel Env + Firestore!)
+    //    NEVER send stale localStorage webhookUrl override to server proxy (prevents old client URL overriding server config)
     if (typeof window !== 'undefined') {
       try {
-        const proxyPayload = directUrl ? { ...payload, webhookUrl: directUrl } : payload;
-        const bodyStr = JSON.stringify(proxyPayload);
+        const bodyStr = JSON.stringify(payload);
         const res = await fetch(`/api/sheets/sync?t=${Date.now()}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-FMCU-Client': '1',
+          },
           body: bodyStr,
           keepalive: bodyStr.length < 48_000,
           signal: controller ? controller.signal : undefined,

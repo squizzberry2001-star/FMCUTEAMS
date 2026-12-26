@@ -343,15 +343,25 @@ export default function CustomerTimerPage() {
     }
   }, [activeTransaction?.id]);
 
+  const lastActiveGroupIdRef = useRef<string>('');
   useEffect(() => {
-    if (!activeGroup && running) {
+    if (activeGroup?.id) {
+      lastActiveGroupIdRef.current = activeGroup.id;
+    }
+  }, [activeGroup?.id]);
+
+  useEffect(() => {
+    if (!activeGroup && (running || confirmStop || elapsed > 0)) {
+      if (lastActiveGroupIdRef.current) {
+        savePersistedTimerState(token, lastActiveGroupIdRef.current, null);
+      }
       startRef.current = null;
       setRunning(false);
       setConfirmStop(false);
       setElapsed(0);
       setMessage('Timer dinonaktifkan fasilitator.');
     }
-  }, [activeGroup?.id, running]);
+  }, [activeGroup?.id, running, confirmStop, elapsed, token]);
 
   const currentDevId = ensureDeviceId();
   const groupEnabled = Boolean(activeGroup?.timerEnabled || (lockedTransactionId && (running || confirmStop)));
@@ -364,28 +374,31 @@ export default function CustomerTimerPage() {
     if (!confirmStop) return;
     const deadline = confirmStopDeadlineRef.current;
     if (deadline === null) return;
+    let interval: number | undefined;
     const tick = () => {
       const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       setCountdown(remaining);
       if (remaining <= 0) {
-        window.clearInterval(interval);
+        if (interval !== undefined) window.clearInterval(interval);
         confirmStopDeadlineRef.current = null;
         void saveCurrentTimerRef.current();
       }
     };
+    interval = window.setInterval(tick, 500);
     tick();
-    const interval = window.setInterval(tick, 500);
     document.addEventListener('visibilitychange', tick);
     return () => {
-      window.clearInterval(interval);
+      if (interval !== undefined) window.clearInterval(interval);
       document.removeEventListener('visibilitychange', tick);
     };
   }, [confirmStop]);
 
   useEffect(() => {
     const note = serializeRatings(serviceRatings, extraOption);
+    // Do NOT overwrite an existing loaded transaction note with empty string when ratings haven't been selected yet!
+    if (!note.trim()) return;
     setKeterangan(note);
-    if (!canSendNote || !note.trim() || busy || savingRef.current) return;
+    if (!canSendNote || busy || savingRef.current) return;
     if (noteDebounceRef.current !== null) {
       window.clearTimeout(noteDebounceRef.current);
     }

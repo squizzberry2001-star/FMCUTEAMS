@@ -505,10 +505,13 @@ async function offloadVisitReportPhotosToGDrive<
   return next;
 }
 
-// Open IndexedDB safely
+// Singleton IndexedDB connections (reused across calls instead of re-opening on every read/write)
+let cachedPhotoDbPromise: Promise<IDBDatabase> | null = null;
 const openPhotoDb = (): Promise<IDBDatabase> => {
-  return new Promise((resolve, reject) => {
+  if (cachedPhotoDbPromise) return cachedPhotoDbPromise;
+  cachedPhotoDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      cachedPhotoDbPromise = null;
       return reject(new Error('IndexedDB not supported'));
     }
     const req = indexedDB.open(IDB_NAME, 1);
@@ -518,9 +521,25 @@ const openPhotoDb = (): Promise<IDBDatabase> => {
         db.createObjectStore(IDB_STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        cachedPhotoDbPromise = null;
+      };
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {}
+        cachedPhotoDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedPhotoDbPromise = null;
+      reject(req.error);
+    };
   });
+  return cachedPhotoDbPromise;
 };
 
 export const saveVisitPhotosToIdb = async (
@@ -563,9 +582,12 @@ export const loadVisitPhotosFromIdb = async (key: string): Promise<any | null> =
 // with ZERO heavy Base64 photos -> <1ms write, 0 OOM, immune to 5 MB localStorage
 // QuotaExceededError so typed text NEVER disappears on refresh!
 // ============================================================================
+let cachedDraftsDbPromise: Promise<IDBDatabase> | null = null;
 const openDraftsDb = (): Promise<IDBDatabase> => {
-  return new Promise((resolve, reject) => {
+  if (cachedDraftsDbPromise) return cachedDraftsDbPromise;
+  cachedDraftsDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      cachedDraftsDbPromise = null;
       return reject(new Error('IndexedDB not supported'));
     }
     const req = indexedDB.open(DRAFTS_IDB_NAME, 1);
@@ -575,9 +597,25 @@ const openDraftsDb = (): Promise<IDBDatabase> => {
         db.createObjectStore(DRAFTS_IDB_STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        cachedDraftsDbPromise = null;
+      };
+      db.onversionchange = () => {
+        try {
+          db.close();
+        } catch {}
+        cachedDraftsDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDraftsDbPromise = null;
+      reject(req.error);
+    };
   });
+  return cachedDraftsDbPromise;
 };
 
 export const saveVisitDraftToIdb = async (
@@ -938,7 +976,8 @@ export function purgeBloatedVisitReportsFromLocalStorage(): void {
     const keysToCheck: string[] = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith(LOCAL_STORAGE_PREFIX)) {
+      // CRITICAL: Exclude OFFLINE_VISIT_QUEUE_KEY (shares prefix fmcu_visit_report_) so offline queue is NEVER corrupted!
+      if (k && k.startsWith(LOCAL_STORAGE_PREFIX) && k !== OFFLINE_VISIT_QUEUE_KEY) {
         keysToCheck.push(k);
       }
     }
@@ -1342,16 +1381,13 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
 
   broadcastVisitUpdateLocally(enrichedReport);
 
-  // Update memory cache immediately
+  // Update memory cache ONLY if already populated (never poison null cache into a 1-item list!)
   if (cachedReportsList) {
     const filtered = cachedReportsList.filter(
       (r) => String(r.agendaId) !== agendaKey && String(r.id) !== String(enrichedReport.id)
     );
     cachedReportsList = [enrichedReport, ...filtered];
-  } else {
-    cachedReportsList = [enrichedReport];
   }
-  lastCacheFetchTime = nowMs;
 
   // 2. If offline, enqueue for background upload when connection returns
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -1514,6 +1550,9 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
  */
 export function flushVisitReportImmediate(report: VisitReportData & { updatedAtMs?: number }): void {
   if (!report || !report.agendaId) return;
+  const agendaKey = String(report.agendaId);
+  // Advance sequence counter so any older in-flight async photo offload from pushVisitReportToCloud cannot overwrite this newer flush!
+  latestPushSeqByAgenda.set(agendaKey, (latestPushSeqByAgenda.get(agendaKey) || 0) + 1);
   const nowMs = report.updatedAtMs || Date.now();
 
   // Synchronously swap any Base64 photo whose public Drive URL is already cached in memory
@@ -1586,7 +1625,7 @@ export function flushVisitReportImmediate(report: VisitReportData & { updatedAtM
 }
 
 /**
- * Flush any queued offline visit reports to Cloud Vault
+ * Flush any queued offline visit reports to Cloud Vault (rehydrating '__IDB__' photo placeholders from IndexedDB first!)
  */
 export async function flushOfflineVisitReportQueue(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -1598,9 +1637,61 @@ export async function flushOfflineVisitReportQueue(): Promise<void> {
     if (ids.length === 0) return;
 
     for (const agendaId of ids) {
-      const item = queue[agendaId];
-      if (item) {
-        await pushVisitReportToCloud(item);
+      const stub = queue[agendaId];
+      if (!stub) {
+        delete queue[agendaId];
+        continue;
+      }
+      // Rehydrate any '__IDB__' placeholders from IndexedDB so we NEVER push literal '__IDB__' strings to Cloudflare D1!
+      const idbPhotos = await loadVisitPhotosFromIdb(`${LOCAL_STORAGE_PREFIX}${agendaId}`).catch(() => null);
+      const rehydrateList = (
+        list?: EvidencePhoto[],
+        idbList?: EvidencePhoto[]
+      ): EvidencePhoto[] | undefined => {
+        if (!Array.isArray(list)) return list;
+        const map = new Map<string, EvidencePhoto>();
+        if (Array.isArray(idbList)) {
+          for (const ip of idbList) if (ip?.id) map.set(ip.id, ip);
+        }
+        return list.map((p) => {
+          const hit = map.get(p.id);
+          return {
+            ...p,
+            photoUrl:
+              p.photoUrl === '__IDB__'
+                ? (hit?.photoUrl && hit.photoUrl !== '__IDB__' ? hit.photoUrl : '')
+                : p.photoUrl,
+            rawPhotoUrl:
+              p.rawPhotoUrl === '__IDB__'
+                ? (hit?.rawPhotoUrl && hit.rawPhotoUrl !== '__IDB__' ? hit.rawPhotoUrl : undefined)
+                : p.rawPhotoUrl,
+          };
+        });
+      };
+      const rehydrated: VisitReportData = {
+        ...stub,
+        storeFrontPhoto:
+          stub.storeFrontPhoto === '__IDB__'
+            ? (idbPhotos?.storeFrontPhoto && idbPhotos.storeFrontPhoto !== '__IDB__' ? idbPhotos.storeFrontPhoto : '')
+            : stub.storeFrontPhoto,
+        qscSheetPhoto:
+          stub.qscSheetPhoto === '__IDB__'
+            ? (idbPhotos?.qscSheetPhoto && idbPhotos.qscSheetPhoto !== '__IDB__' ? idbPhotos.qscSheetPhoto : '')
+            : stub.qscSheetPhoto,
+        qscSheetTop:
+          stub.qscSheetTop === '__IDB__'
+            ? (idbPhotos?.qscSheetTop && idbPhotos.qscSheetTop !== '__IDB__' ? idbPhotos.qscSheetTop : '')
+            : stub.qscSheetTop,
+        qscSheetBottom:
+          stub.qscSheetBottom === '__IDB__'
+            ? (idbPhotos?.qscSheetBottom && idbPhotos.qscSheetBottom !== '__IDB__' ? idbPhotos.qscSheetBottom : '')
+            : stub.qscSheetBottom,
+        evidencePhotos: rehydrateList(stub.evidencePhotos, idbPhotos?.evidencePhotos) || [],
+        caPhotos: rehydrateList(stub.caPhotos, idbPhotos?.caPhotos),
+      };
+
+      const pushedOk = await pushVisitReportToCloud(rehydrated);
+      if (pushedOk) {
         delete queue[agendaId];
       }
     }

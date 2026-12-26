@@ -33,15 +33,21 @@ export function stripFormatMarkers(value: any): string {
   if (typeof window !== 'undefined' && typeof (window as any).stripObservationFormatMarkers === 'function') {
     text = (window as any).stripObservationFormatMarkers(text);
   }
-  if (/<[^>]+>/.test(text) && typeof document !== 'undefined') {
-    const scratch = document.createElement('div');
-    scratch.innerHTML = text.replace(/<br\s*\/?\s*>/gi, '\n').replace(/<\/p>|<\/div>|<\/li>/gi, '\n');
-    text = scratch.textContent || scratch.innerText || '';
-  } else if (/<[^>]+>/.test(text)) {
-    text = text
+  if (/<[^>]+>/.test(text)) {
+    const withLineBreaks = text
       .replace(/<br\s*\/?\s*>/gi, '\n')
-      .replace(/<\/p>|<\/div>|<\/li>/gi, '\n')
-      .replace(/<[^>]+>/g, '');
+      .replace(/<\/p>|<\/div>|<\/li>/gi, '\n');
+    // Safe DOMParser (never executes inline scripts/event handlers like <img onerror=...>)
+    if (typeof DOMParser !== 'undefined') {
+      try {
+        const parsed = new DOMParser().parseFromString(withLineBreaks, 'text/html');
+        text = parsed.body?.textContent || '';
+      } catch {
+        text = withLineBreaks.replace(/<[^>]+>/g, '');
+      }
+    } else {
+      text = withLineBreaks.replace(/<[^>]+>/g, '');
+    }
   }
   return text
     .replace(/<u>([\s\S]*?)<\/u>/gi, '$1')

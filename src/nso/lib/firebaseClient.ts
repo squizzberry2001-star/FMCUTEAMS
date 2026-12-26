@@ -1,6 +1,5 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { initializeFirestore, type Firestore } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
 const firebaseConfig = {
   apiKey: "AIzaSyAg1ZJaP_qPazQqtfqqMr4krNBdZGXtrcM",
   authDomain: "nso-system.firebaseapp.com",
@@ -47,8 +46,6 @@ export const firebaseDb: Firestore | null = firebaseApp
       ignoreUndefinedProperties: true 
     }) 
   : null;
-
-export const firebaseStorage: FirebaseStorage | null = firebaseApp && firebaseConfig.storageBucket ? getStorage(firebaseApp) : null;
 
 export function isFirebaseConfigured() {
   return firebaseEnabled && Boolean(firebaseDb);

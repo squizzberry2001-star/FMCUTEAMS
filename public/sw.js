@@ -1,10 +1,8 @@
 const SW_BUILD_ID = '__FMCU_BUILD_ID__';
-const CACHE_NAME = 'fmcu-teams-pwa-v5-' + SW_BUILD_ID;
+const CACHE_NAME = 'fmcu-teams-pwa-v6-' + SW_BUILD_ID;
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
-  '/assets/pdf.min.js',
-  '/assets/pdf.worker.min.js',
   '/assets/COVER1.jpg',
   '/assets/WTRMRK.png',
   '/assets/divider-qsc-observation.jpg',
@@ -14,7 +12,7 @@ const PRECACHE_ASSETS = [
   '/assets/divider-store-assignment.jpg',
 ];
 
-// Install: precache essential offline assets and activate immediately
+// Install: precache essential offline assets; wait for SKIP_WAITING message so active forms don't break lazy chunks
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
@@ -22,7 +20,6 @@ self.addEventListener('install', (event) => {
       .then((cache) => cache.addAll(PRECACHE_ASSETS))
       .catch(() => {})
   );
-  self.skipWaiting();
 });
 
 // Message listener for skip waiting signal
@@ -51,8 +48,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-  // Never cache external APIs, Google Apps Script, Cloudflare Edge API, or tile layers
+  // Never cache external APIs, Firestore/Firebase polling, Google Apps Script, Cloudflare Edge API, or map tiles
   if (
+    url.hostname.includes('firestore.googleapis.com') ||
+    url.hostname.includes('firebase.googleapis.com') ||
+    url.hostname.includes('firebaseio.com') ||
     url.hostname.includes('script.google.com') ||
     url.hostname.includes('pages.dev') ||
     url.hostname.includes('googleusercontent.com') ||
@@ -89,14 +89,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Static Pre-cached Assets -> Cache-First with Background Revalidation
+  // 2. Static Pre-cached Assets -> Cache-First with Background Revalidation (never cache HTML error/fallback for JS/CSS!)
+  const isCodeOrAsset = /\.(js|mjs|css|woff2?|png|jpe?g|webp|svg|ico)(\?|$)/i.test(url.pathname);
+  const isSafeToCache = (resp) => {
+    if (!resp || resp.status !== 200) return false;
+    if (isCodeOrAsset) {
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) return false;
+    }
+    return true;
+  };
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
         // Revalidate in background
         fetch(event.request)
           .then((networkResponse) => {
-            if (networkResponse && networkResponse.status === 200) {
+            if (isSafeToCache(networkResponse)) {
               caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
             }
           })
@@ -106,7 +116,7 @@ self.addEventListener('fetch', (event) => {
 
       return fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (isSafeToCache(networkResponse)) {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }

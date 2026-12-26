@@ -169,13 +169,39 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setPasswordError(null);
     setPasswordSuccess(null);
 
-    // Validasi sandi saat ini (Mendukung password tersimpan, NIK valid, atau default '0000')
-    const resolvedExpected = resolveStaffPassword(user);
-    const isCurrentPasswordValid =
-      currentPassword === resolvedExpected ||
-      currentPassword === user.password ||
-      (isRealEmployeeNik(user.nik) && currentPassword === String(user.nik).trim()) ||
-      (user.isAdmin && currentPassword === '607090');
+    // Validasi sandi saat ini: server-first (/api/auth/login) agar tetap akurat meski password tidak disimpan di localStorage session
+    let isCurrentPasswordValid = false;
+    let verifiedByServer = false;
+    try {
+      const authPayload = user.isAdmin
+        ? { mode: 'admin', pin: currentPassword }
+        : { mode: 'member', name: user.name, password: currentPassword };
+      const authRes = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(authPayload),
+      });
+      if (authRes.ok) {
+        const authJson = await authRes.json().catch(() => null);
+        if (authJson?.ok) {
+          isCurrentPasswordValid = true;
+          verifiedByServer = true;
+        }
+      } else if (authRes.status === 401) {
+        isCurrentPasswordValid = false;
+        verifiedByServer = true;
+      }
+    } catch {
+      // Offline / dev fallback below
+    }
+
+    if (!verifiedByServer) {
+      // Fallback lokal: ketat hanya menerima password aktif (tanpa backdoor '607090' & tanpa NIK lama jika sudah ganti sandi)
+      const resolvedExpected = resolveStaffPassword(user);
+      isCurrentPasswordValid =
+        Boolean(resolvedExpected) && currentPassword === resolvedExpected;
+    }
 
     if (!isCurrentPasswordValid) {
       setPasswordError('Sandi saat ini salah. Pastikan sandi yang dimasukkan benar.');

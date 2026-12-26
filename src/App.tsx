@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import confetti from 'canvas-confetti';
 import { ScheduleAgenda, User } from './types';
 import { initialAgendas, initialUsers } from './data/mockData';
@@ -38,6 +38,7 @@ import {
   fetchAllVisitReportsFromCloud,
   cacheVisitReportSafelyToLocal,
   purgeBloatedVisitReportsFromLocalStorage,
+  flushOfflineVisitReportQueue,
 } from './services/crossDeviceVisitSyncService';
 import {
   initSilentBackgroundPositioning,
@@ -189,14 +190,16 @@ export const App: React.FC = () => {
     return !sessionStorage.getItem('fmcu_session_splash_shown');
   });
 
-  // Silent Background Positioning & Offline Attendance Auto-Sync (Deferred until Splash finishes so splash runs at locked 60/120fps)
+  // Silent Background Positioning & Offline Attendance/Visit Auto-Sync (Deferred until Splash finishes so splash runs at locked 60/120fps)
   useEffect(() => {
     if (showSplash) return;
     initSilentBackgroundPositioning();
     flushOfflineAttendanceQueue();
+    void flushOfflineVisitReportQueue();
 
     const handleOnlineFlush = () => {
       flushOfflineAttendanceQueue();
+      void flushOfflineVisitReportQueue();
     };
     window.addEventListener('online', handleOnlineFlush);
     return () => {
@@ -235,7 +238,11 @@ export const App: React.FC = () => {
     return `${year}-${month}-${day}`;
   });
 
-  const [selectedAgenda, setSelectedAgenda] = useState<ScheduleAgenda | null>(null);
+  const [selectedAgendaState, setSelectedAgenda] = useState<ScheduleAgenda | null>(null);
+  const selectedAgenda = useMemo<ScheduleAgenda | null>(() => {
+    if (!selectedAgendaState) return null;
+    return agendas.find((a) => a.id === selectedAgendaState.id) || selectedAgendaState;
+  }, [selectedAgendaState, agendas]);
 
   // Mobile navigation active tab
   const [mobileTab, setMobileTab] = useState<'home' | 'calendar' | 'history' | 'profile'>('home');
@@ -762,6 +769,7 @@ export const App: React.FC = () => {
 
     return () => {
       active = false;
+      hasStartedInitialSyncRef.current = false;
       clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleFocus);
@@ -773,11 +781,12 @@ export const App: React.FC = () => {
     };
   }, [showSplash]);
 
-  // Save logged-in session safely
+  // Save logged-in session safely (strip plaintext password before persisting to localStorage!)
   useEffect(() => {
     try {
       if (user) {
-        localStorage.setItem('fmcu_user_session_v3', JSON.stringify(user));
+        const { password: _strippedPassword, ...safeSessionUser } = user;
+        localStorage.setItem('fmcu_user_session_v3', JSON.stringify(safeSessionUser));
       } else {
         localStorage.removeItem('fmcu_user_session_v3');
       }
@@ -818,6 +827,11 @@ export const App: React.FC = () => {
 
   const handleLogout = () => {
     stopLivePresenceHeartbeat(true);
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-FMCU-Client': '1' },
+    }).catch(() => {});
     setUser(null);
     setSelectedAgenda(null);
     setAdminPreviewMode(false);
@@ -1044,8 +1058,8 @@ export const App: React.FC = () => {
         if (a && a.id) baseById.set(String(a.id), a);
       });
     }
-    if (Array.isArray(idbExisting)) {
-      idbExisting.forEach((a) => {
+    if (idbExisting && Array.isArray(idbExisting.agendas)) {
+      idbExisting.agendas.forEach((a) => {
         if (a && a.id && !baseById.has(String(a.id))) baseById.set(String(a.id), a);
       });
     }
@@ -1091,7 +1105,22 @@ export const App: React.FC = () => {
   };
 
   const handleAddUser = (newUser: User) => {
-    setUsers((prev) => [newUser, ...prev]);
+    const normalizedNew = normalizeStaffUserAuth(newUser);
+    setUsers((prev) => {
+      const nextList = [normalizedNew, ...prev.filter((u) => u.id !== normalizedNew.id)];
+      saveUsersToIdb(nextList);
+      try {
+        localStorage.setItem(FMCU_USERS_STORAGE_KEY, JSON.stringify(nextList));
+        localStorage.setItem('fmcu_users_v5', JSON.stringify(nextList));
+      } catch {
+        // ignore quota warnings
+      }
+      return nextList;
+    });
+    const initialPass =
+      normalizedNew.password ||
+      (isRealEmployeeNik(normalizedNew.nik) ? String(normalizedNew.nik).trim() : DEFAULT_STAFF_PASSWORD);
+    void syncUserPasswordOnline(normalizedNew, initialPass, { updateCurrentSession: false });
   };
 
   const handleResetUserPassword = (userName: string) => {
@@ -1101,7 +1130,8 @@ export const App: React.FC = () => {
         if (u.isAdmin || u.isExecutiveViewer) return u;
         const resetPass = isRealEmployeeNik(u.nik) ? String(u.nik).trim() : DEFAULT_STAFF_PASSWORD;
         const updated = { ...u, password: resetPass };
-        void syncUserPasswordOnline(updated, resetPass);
+        // CRITICAL: Never overwrite Admin's own login session when resetting a staff member's password!
+        void syncUserPasswordOnline(updated, resetPass, { updateCurrentSession: false });
         return updated;
       })
     );

@@ -26,9 +26,8 @@ function nsoLocalApiPlugin(): Plugin {
     name: 'nso-local-api-middleware',
     configureServer(server) {
       server.middlewares.use('/api/proxy', async (req, res) => {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', '*');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
         if (req.method === 'OPTIONS') {
           res.statusCode = 204;
           res.end();
@@ -42,6 +41,21 @@ function nsoLocalApiPlugin(): Plugin {
             res.end('Missing url');
             return;
           }
+          const targetParsed = new URL(targetUrl);
+          const host = targetParsed.hostname.toLowerCase();
+          const hostOk =
+            targetParsed.protocol === 'https:' &&
+            (host === 'drive.google.com' ||
+              host === 'drive.usercontent.google.com' ||
+              host === 'docs.google.com' ||
+              host === 'storage.googleapis.com' ||
+              host === 'firebasestorage.googleapis.com' ||
+              host.endsWith('.googleusercontent.com'));
+          if (!hostOk) {
+            res.statusCode = 403;
+            res.end('Host not permitted');
+            return;
+          }
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 12_000);
           try {
@@ -51,7 +65,7 @@ function nsoLocalApiPlugin(): Plugin {
               headers: {
                 'User-Agent':
                   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+                Accept: 'image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5',
               },
             });
             if (!upstream.ok) {
@@ -60,8 +74,23 @@ function nsoLocalApiPlugin(): Plugin {
               return;
             }
             const buf = Buffer.from(await upstream.arrayBuffer());
-            res.setHeader('Content-Type', upstream.headers.get('Content-Type') || 'image/jpeg');
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            if (buf.length > 10 * 1024 * 1024) {
+              res.statusCode = 413;
+              res.end('Image exceeds 10 MB');
+              return;
+            }
+            let mime = '';
+            if (buf.length >= 12 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) mime = 'image/jpeg';
+            else if (buf.length >= 12 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) mime = 'image/png';
+            else if (buf.length >= 12 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) mime = 'image/gif';
+            else if (buf.length >= 12 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) mime = 'image/webp';
+            if (!mime) {
+              res.statusCode = 422;
+              res.end('Unsupported image format');
+              return;
+            }
+            res.setHeader('Content-Type', mime);
+            res.setHeader('Cache-Control', 'public, max-age=86400');
             res.statusCode = 200;
             res.end(buf);
           } finally {

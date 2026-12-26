@@ -82,7 +82,7 @@ function doGet(e) {
       status: 'ONLINE',
       emailSenderReady: true,
       service: 'FMCU Visit Report - Email Sender',
-      version: '2.0.0-personal',
+      version: '2.1.0-personal-idempotent',
       isPersonalSender: true,
       ownerKey: PERSONAL_EMAIL_CONFIG.OWNER_KEY,
       ownerName: PERSONAL_EMAIL_CONFIG.OWNER_NAME,
@@ -121,6 +121,18 @@ function doPost(e) {
       });
     }
 
+    // Optional shared-secret guard (set Script Property EMAIL_WEBHOOK_SECRET in GAS to enforce)
+    var expectedSecret = String(
+      PropertiesService.getScriptProperties().getProperty('EMAIL_WEBHOOK_SECRET') || ''
+    ).trim();
+    if (expectedSecret && String(payload.secret || '').trim() !== expectedSecret) {
+      return jsonOutput_({
+        ok: false,
+        status: 'UNAUTHORIZED',
+        error: 'Unauthorized personal email sender request.',
+      });
+    }
+
     return handleSendPersonalVisitEmail_(payload);
   } catch (err) {
     return jsonOutput_({
@@ -132,7 +144,29 @@ function doPost(e) {
 }
 
 function handleSendPersonalVisitEmail_(payload) {
-  var executingEmail = getExecutingEmail_();
+  var requestId = String(
+    payload.requestId || (payload.metadata && payload.metadata.requestId) || ''
+  ).trim();
+  var cacheKey = requestId ? 'fmcu_pem_' + requestId.slice(0, 80) : '';
+  var lock = LockService.getScriptLock();
+  var lockAcquired = false;
+  try {
+    lockAcquired = lock.tryLock(15000);
+  } catch (ignore) {}
+
+  try {
+    if (cacheKey) {
+      var cachedRaw = CacheService.getScriptCache().get(cacheKey);
+      if (cachedRaw) {
+        try {
+          var cachedObj = JSON.parse(cachedRaw);
+          cachedObj.deduplicated = true;
+          return jsonOutput_(cachedObj);
+        } catch (ignore) {}
+      }
+    }
+
+    var executingEmail = getExecutingEmail_();
   var trialMode = payload.trialMode === true;
   var rawTo = normalizeEmailList_(payload.to);
   var rawCc = normalizeEmailList_(payload.cc);
@@ -235,7 +269,14 @@ function handleSendPersonalVisitEmail_(payload) {
     resolvedSenderName = PERSONAL_EMAIL_CONFIG.DEFAULT_SENDER_NAME;
   }
 
-  var resolvedReplyTo = executingEmail || String(payload.replyTo || '').trim();
+  var rawReplyTo = String(payload.replyTo || '').trim();
+  // Never fall back personal Reply-To to regional.bestie@ when executingEmail is unavailable; omit replyTo so Gmail uses the personal account naturally
+  var resolvedReplyTo =
+    executingEmail ||
+    (rawReplyTo &&
+    rawReplyTo.toLowerCase() !== PERSONAL_EMAIL_CONFIG.REGIONAL_ARCHIVE_CC.toLowerCase()
+      ? rawReplyTo
+      : '');
 
   var sendOptions = {
     name: resolvedSenderName,
@@ -281,7 +322,7 @@ function handleSendPersonalVisitEmail_(payload) {
     remainingQuota = MailApp.getRemainingDailyQuota();
   } catch (qErr) {}
 
-  return jsonOutput_({
+  var responseObj = {
     ok: true,
     status: 'SENT',
     trialMode: trialMode,
@@ -298,7 +339,22 @@ function handleSendPersonalVisitEmail_(payload) {
     totalAttachmentBytes: totalBytes,
     remainingDailyQuota: remainingQuota,
     sentAtIso: new Date().toISOString(),
-  });
+  };
+
+  if (cacheKey) {
+    try {
+      CacheService.getScriptCache().put(cacheKey, JSON.stringify(responseObj), 600);
+    } catch (ignore) {}
+  }
+
+  return jsonOutput_(responseObj);
+  } finally {
+    if (lockAcquired) {
+      try {
+        lock.releaseLock();
+      } catch (ignore) {}
+    }
+  }
 }
 
 function normalizeEmailList_(input) {

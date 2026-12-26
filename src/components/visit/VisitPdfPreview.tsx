@@ -20,7 +20,8 @@ import {
   Loader2,
   Mail,
   Send,
-  Paperclip
+  Paperclip,
+  AlertTriangle
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { VisitReportData } from '../../types/visitReport';
@@ -56,6 +57,7 @@ interface VisitPdfPreviewProps {
   currentUserName?: string;
   onBack: () => void;
   onSyncGdrive?: (syncRes?: GDriveSyncResult) => Promise<void> | void;
+  onEmailSent?: (result: VisitEmailSendResult) => void;
 }
 
 const PdfCanvasPage: React.FC<{
@@ -189,7 +191,8 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   data,
   currentUserName,
   onBack,
-  onSyncGdrive
+  onSyncGdrive,
+  onEmailSent
 }) => {
   // Synchronize mobile status bar theme: dark while in PDF preview, light when exiting
   useEffect(() => {
@@ -209,6 +212,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   const [isSyncingGdrive, setIsSyncingGdrive] = useState(false);
   const [syncProgress, setSyncProgress] = useState(0);
   const [syncStatusStep, setSyncStatusStep] = useState<1 | 2 | 3 | 4>(1);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [syncResult, setSyncResult] = useState<GDriveSyncResult | null>(null);
   const [isReportSaved, setIsReportSaved] = useState<boolean>(() => {
@@ -237,53 +241,79 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   const [useIframeFallback, setUseIframeFallback] = useState<boolean>(false);
   const [refreshKey, setRefreshKey] = useState<number>(0);
   const renderGenerationRef = useRef<number>(0);
+  const pdfBlobUrlRef = useRef<string | null>(null);
+  const pdfDocInstanceRef = useRef<any>(null);
 
-  // Stable Content Signature so background GPS/attendance ticks in parent form DO NOT reload the PDF preview
-  const dataSignature = useMemo(() => {
-    return [
-      data.id || '',
-      data.storeCode || '',
-      data.storeName || '',
-      data.visitDate || '',
-      data.visitorName || '',
-      data.storeHead || '',
-      data.areaManager || '',
-      data.regionalManager || '',
-      data.crews?.length || 0,
-      data.observations?.length || 0,
-      (data.observations || []).map((o) => `${o.type || 'QSC'}:${(o.auditFinding || '').length}`).join(','),
-      data.evidencePhotos?.length || 0,
-      (data.evidencePhotos || [])
-        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
-        .join(','),
-      data.caPhotos?.length || 0,
-      (data.caPhotos || [])
-        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
-        .join(','),
-      data.qscSheetPhoto ? 1 : 0,
-      data.qscSheetTop ? 1 : 0,
-      data.qscSheetBottom ? 1 : 0,
-      data.spreadsheetUrl || '',
-      data.assignmentNotes || '',
-    ].join('::');
-  }, [data]);
-
-  // Direct CA Assignment Spreadsheet URL pre-resolver
-  useEffect(() => {
-    const directUrl = resolveDirectCaSpreadsheetUrl(data);
+  // Derived immutable data with direct CA Spreadsheet URL + latest GDrive sync URLs (eliminates prop mutation & double render on mount!)
+  const effectiveData = useMemo<VisitReportData>(() => {
+    let nextSpreadsheetUrl = syncResult?.caSpreadsheetUrl || data.spreadsheetUrl || '';
+    const directUrl = resolveDirectCaSpreadsheetUrl({ ...data, spreadsheetUrl: nextSpreadsheetUrl });
     const isDirectSpreadsheet =
       directUrl.includes('docs.google.com/spreadsheets') ||
       directUrl.includes('drive.google.com/file');
     if (
       isDirectSpreadsheet &&
-      (!data.spreadsheetUrl ||
-        data.spreadsheetUrl.includes('15Nb6vesuhbx5yZCqHekV8Fo5e9kyB0i8') ||
-        data.spreadsheetUrl.includes('tinyurl.com'))
+      (!nextSpreadsheetUrl ||
+        nextSpreadsheetUrl.includes('15Nb6vesuhbx5yZCqHekV8Fo5e9kyB0i8') ||
+        nextSpreadsheetUrl.includes('tinyurl.com'))
     ) {
-      data.spreadsheetUrl = directUrl;
-      setRefreshKey((k) => k + 1);
+      nextSpreadsheetUrl = directUrl;
     }
-  }, [data]);
+    return {
+      ...data,
+      spreadsheetUrl: nextSpreadsheetUrl,
+      pdfUrl: syncResult?.pdfUrl || data.pdfUrl,
+      qscPdfUrl: syncResult?.qscPdfUrl || data.qscPdfUrl,
+    };
+  }, [data, syncResult]);
+
+  // Revoke PDF Blob URL & destroy PDF.js document on unmount to prevent mobile memory leaks
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrlRef.current) {
+        try {
+          URL.revokeObjectURL(pdfBlobUrlRef.current);
+        } catch {}
+        pdfBlobUrlRef.current = null;
+      }
+      if (pdfDocInstanceRef.current) {
+        try {
+          pdfDocInstanceRef.current.destroy?.();
+        } catch {}
+        pdfDocInstanceRef.current = null;
+      }
+    };
+  }, []);
+
+  // Stable Content Signature so background GPS/attendance ticks in parent form DO NOT reload the PDF preview
+  const dataSignature = useMemo(() => {
+    return [
+      effectiveData.id || '',
+      effectiveData.storeCode || '',
+      effectiveData.storeName || '',
+      effectiveData.visitDate || '',
+      effectiveData.visitorName || '',
+      effectiveData.storeHead || '',
+      effectiveData.areaManager || '',
+      effectiveData.regionalManager || '',
+      effectiveData.crews?.length || 0,
+      effectiveData.observations?.length || 0,
+      (effectiveData.observations || []).map((o) => `${o.type || 'QSC'}:${(o.auditFinding || '').length}`).join(','),
+      effectiveData.evidencePhotos?.length || 0,
+      (effectiveData.evidencePhotos || [])
+        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
+        .join(','),
+      effectiveData.caPhotos?.length || 0,
+      (effectiveData.caPhotos || [])
+        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
+        .join(','),
+      effectiveData.qscSheetPhoto ? 1 : 0,
+      effectiveData.qscSheetTop ? 1 : 0,
+      effectiveData.qscSheetBottom ? 1 : 0,
+      effectiveData.spreadsheetUrl || '',
+      effectiveData.assignmentNotes || '',
+    ].join('::');
+  }, [effectiveData]);
 
   // Zoom & Flexible Pan Geser Kanan-Kiri
   const [zoomScale, setZoomScale] = useState<number>(1);
@@ -482,12 +512,14 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     let isCancelled = false;
 
     const renderRealPdf = async () => {
+      // Immediately clear stale PDF blob so Email Composer NEVER attaches an outdated pre-Drive PDF
+      setCachedPdfBlob(null);
       setIsLoadingPdf(true);
       setLoadingProgressText('Menyusun lembar dokumen PDF asli...');
 
       try {
-        // 1. Generate jsPDF document from data
-        const doc = await generatePdfDoc(data);
+        // 1. Generate jsPDF document from latest effectiveData (includes resolved CA Spreadsheet URL)
+        const doc = await generatePdfDoc(effectiveData);
         if (isCancelled || renderGenerationRef.current !== currentGen) return;
 
         // 2. Output ArrayBuffer once (instant blob creation, avoiding double serialization)
@@ -495,6 +527,12 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
         const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
         setCachedPdfBlob(blob);
         const bUrl = URL.createObjectURL(blob);
+        if (pdfBlobUrlRef.current && pdfBlobUrlRef.current !== bUrl) {
+          try {
+            URL.revokeObjectURL(pdfBlobUrlRef.current);
+          } catch {}
+        }
+        pdfBlobUrlRef.current = bUrl;
         setPdfBlobUrl(bUrl);
 
         // 3. Load PDF.js engine for instant hardware-accelerated canvas rendering
@@ -505,7 +543,19 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
 
           const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
           const loadedPdf = await loadingTask.promise;
-          if (isCancelled || renderGenerationRef.current !== currentGen) return;
+          if (isCancelled || renderGenerationRef.current !== currentGen) {
+            try {
+              loadedPdf.destroy?.();
+            } catch {}
+            return;
+          }
+
+          if (pdfDocInstanceRef.current && pdfDocInstanceRef.current !== loadedPdf) {
+            try {
+              pdfDocInstanceRef.current.destroy?.();
+            } catch {}
+          }
+          pdfDocInstanceRef.current = loadedPdf;
 
           const count = loadedPdf.numPages;
           setPdfDocInstance(loadedPdf);
@@ -551,7 +601,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     try {
       setIsGeneratingPdf(true);
       showToast(`Menyusun dan mengunduh ${pdfFileName}...`, 'info');
-      await downloadReportPdf(data);
+      await downloadReportPdf(effectiveData);
       showToast(`PDF ${pdfFileName} berhasil diunduh!`, 'success');
     } catch (err) {
       console.error('Download PDF error:', err);
@@ -564,9 +614,9 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   const handleDownloadCaExcel = async () => {
     try {
       setIsGeneratingExcel(true);
-      const fileName = getCaAssignmentFileName(data);
+      const fileName = getCaAssignmentFileName(effectiveData);
       showToast(`Menyiapkan dan mengunduh berkas ${fileName}...`, 'info');
-      await downloadCAAssignmentExcel(data);
+      await downloadCAAssignmentExcel(effectiveData);
       showToast(`Berkas CA Assignment Excel (${fileName}) berhasil diunduh!`, 'success');
     } catch (err: any) {
       console.error('Download CA Assignment error:', err);
@@ -610,16 +660,10 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     }
   };
 
-  useEffect(() => {
-    if (syncProgress === 100) {
-      triggerCelebrationConfetti();
-    }
-  }, [syncProgress]);
-
   const handleCloseSyncModal = () => {
     setShowSyncModal(false);
-    // User menutup modal loading save -> aktifkan tombol download PDF & CA Assignment di top banner!
-    if (isReportSaved || syncProgress === 100) {
+    // User menutup modal loading save -> aktifkan tombol download PDF & CA Assignment di top banner hanya jika sukses tersimpan!
+    if (isReportSaved && !syncError) {
       setHasClosedSaveModalAfterSync(true);
     }
   };
@@ -627,6 +671,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   const handleOpenGdriveSync = async () => {
     setShowSyncModal(true);
     setIsSyncingGdrive(true);
+    setSyncError(null);
     setSyncProgress(15);
     setSyncStatusStep(1);
 
@@ -655,15 +700,14 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     }, 250);
 
     try {
-      const result = await syncReportToGoogleDrive(data);
+      const result = await syncReportToGoogleDrive({ ...effectiveData });
 
       clearInterval(ticker);
+      setCachedPdfBlob(null); // Invalidate pre-sync PDF so Email Composer generates fresh PDF containing the new CA Spreadsheet link
+      setSyncError(null);
       setSyncProgress(100);
       setSyncStatusStep(4);
       setSyncResult(result);
-      if (result.caSpreadsheetUrl) {
-        data.spreadsheetUrl = result.caSpreadsheetUrl;
-      }
       setRefreshKey((prev) => prev + 1);
       setIsSyncingGdrive(false);
       setIsReportSaved(true);
@@ -676,15 +720,17 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
           console.warn('onSyncGdrive callback error:', e);
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       clearInterval(ticker);
-      console.warn('Live sync error (fallback to local success):', err);
-      setSyncProgress(100);
-      setSyncStatusStep(4);
+      const errMsg =
+        err?.message ||
+        'Gagal mengunggah laporan ke Google Drive. Periksa koneksi internet Anda lalu klik Coba Lagi.';
+      console.error('Google Drive sync failed:', err);
+      setSyncProgress(0);
+      setSyncStatusStep(1);
+      setSyncError(errMsg);
       setIsSyncingGdrive(false);
-      setIsReportSaved(true);
-      showToast('Laporan berhasil disinkronkan (Offline Mode / Antre GDrive)', 'success');
-      triggerCelebrationConfetti();
+      showToast(`Gagal simpan ke Drive: ${errMsg}`, 'error');
     }
   };
 
@@ -692,8 +738,19 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     if (pdfBlobUrl) {
       const printWin = window.open(pdfBlobUrl, '_blank');
       if (printWin) {
-        printWin.focus();
-        printWin.print();
+        let printed = false;
+        const doPrint = () => {
+          if (printed) return;
+          printed = true;
+          try {
+            printWin.focus();
+            printWin.print();
+          } catch {}
+        };
+        try {
+          printWin.addEventListener('load', doPrint, { once: true });
+        } catch {}
+        setTimeout(doPrint, 1200);
         return;
       }
     }
@@ -1428,8 +1485,45 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
               </p>
             </div>
 
+            {/* Error Banner when Google Drive Sync Fails */}
+            {syncError && (
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 space-y-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-rose-900">
+                      Upload ke Google Drive Gagal
+                    </div>
+                    <p className="text-[11px] text-rose-700 leading-relaxed mt-0.5 break-words">
+                      {syncError}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleOpenGdriveSync}
+                    disabled={isSyncingGdrive}
+                    className="h-9 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Coba Simpan Ulang ke Drive</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadPdf}
+                    disabled={isGeneratingPdf}
+                    className="h-9 px-3 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-600" />
+                    <span>Unduh PDF Lokal</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Footer Buttons */}
-            {syncProgress === 100 ? (
+            {syncProgress === 100 && !syncError ? (
               <div className="pt-2 space-y-2.5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
@@ -1558,7 +1652,7 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
       <VisitEmailComposerModal
         isOpen={showEmailModal}
         onClose={() => setShowEmailModal(false)}
-        data={data}
+        data={effectiveData}
         currentUserName={currentUserName}
         syncResult={syncResult}
         cachedPdfBlob={cachedPdfBlob}
@@ -1568,6 +1662,13 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
             trialMode: res.trialMode,
             sentAtIso: res.sentAtIso,
           });
+          if (onEmailSent) {
+            try {
+              onEmailSent(res);
+            } catch (e) {
+              console.warn('onEmailSent callback error:', e);
+            }
+          }
           showToast(
             `Email laporan berhasil dikirim ke ${res.to.join(', ')} (${res.attachmentCount} lampiran)!`,
             'success'

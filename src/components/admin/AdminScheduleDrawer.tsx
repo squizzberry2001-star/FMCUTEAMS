@@ -78,6 +78,10 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
 
   const storeDropdownRef = useRef<HTMLDivElement>(null);
 
+  const [storeClearedOnEdit, setStoreClearedOnEdit] = useState(false);
+
+  // Initialize form ONLY when drawer opens or target agenda ID changes — NEVER wipe form on background sync!
+  const editingAgendaId = editingAgenda?.id || null;
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
@@ -85,6 +89,7 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
     setExtraDates([]);
     setDatePickerInput('');
     setShowStoreDropdown(false);
+    setStoreClearedOnEdit(false);
 
     if (editingAgenda) {
       setCategory(editingAgenda.category || 'VISIT');
@@ -115,7 +120,8 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
       setLocation('');
       setDescription('');
     }
-  }, [isOpen, editingAgenda, defaultDate, staffUsers, users, masterStores]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, editingAgendaId, defaultDate]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -156,6 +162,7 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
   const handleToggleSelectStore = (st: MasterStore) => {
     if (isEdit) {
       // Edit mode: single store replacement
+      setStoreClearedOnEdit(false);
       setSelectedStores([st]);
       setStoreQuery(`${st.code} — ${st.name}`);
       setLocation(`${st.name} (${st.city || st.address || st.code})`);
@@ -218,6 +225,7 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
   };
 
   const handleClearStores = () => {
+    setStoreClearedOnEdit(true);
     setSelectedStores([]);
     setStoreQuery('');
     setLocation('');
@@ -283,6 +291,14 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
               : '-'
             : 'Head Office / Area');
 
+      // Prevent inheriting old store's email/metadata when user switched to a different store or explicitly cleared store!
+      const isSwitchedStore = Boolean(
+        storeItem &&
+          editingAgenda?.storeCode &&
+          storeItem.code.toUpperCase() !== String(editingAgenda.storeCode).toUpperCase()
+      );
+      const keepOldStoreFallback = !isLeaveOrOff && !storeClearedOnEdit && !isSwitchedStore;
+
       return {
         ...(editingAgenda || {}),
         id:
@@ -297,21 +313,30 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
         location: resolvedLocation,
         pic: pic.trim(),
         description: description.trim() || undefined,
-        storeCode: isLeaveOrOff ? undefined : storeItem?.code || editingAgenda?.storeCode,
-        storeName: isLeaveOrOff ? undefined : storeItem?.name || editingAgenda?.storeName,
-        storeType: isLeaveOrOff ? undefined : storeItem?.type || editingAgenda?.storeType,
-        storeHead: isLeaveOrOff ? undefined : storeItem?.storeHead || editingAgenda?.storeHead,
-        areaManager: isLeaveOrOff ? undefined : storeItem?.areaManager || editingAgenda?.areaManager,
-        regionalManager: isLeaveOrOff
+        storeCode: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.code ?? (keepOldStoreFallback ? editingAgenda?.storeCode : undefined),
+        storeName: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.name ?? (keepOldStoreFallback ? editingAgenda?.storeName : undefined),
+        storeType: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.type ?? (keepOldStoreFallback ? editingAgenda?.storeType : undefined),
+        storeHead: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.storeHead ?? (keepOldStoreFallback ? editingAgenda?.storeHead : undefined),
+        areaManager: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.areaManager ?? (keepOldStoreFallback ? editingAgenda?.areaManager : undefined),
+        regionalManager: isLeaveOrOff || storeClearedOnEdit
           ? undefined
-          : storeItem?.regionalManager || editingAgenda?.regionalManager,
-        storeEmail: isLeaveOrOff ? undefined : storeItem?.email || editingAgenda?.storeEmail,
+          : storeItem?.regionalManager ?? (keepOldStoreFallback ? editingAgenda?.regionalManager : undefined),
+        storeEmail: isLeaveOrOff || storeClearedOnEdit
+          ? undefined
+          : storeItem
+          ? storeItem.email || undefined
+          : keepOldStoreFallback
+          ? editingAgenda?.storeEmail
+          : undefined,
         tags: [category],
         createdBy: editingAgenda?.createdBy || 'Admin FMCU',
       };
     };
 
-    const allDates = !isEdit && multiDateMode && extraDates.length > 0 ? [date, ...extraDates] : [date];
+    const allDates =
+      !isEdit && multiDateMode && extraDates.length > 0
+        ? Array.from(new Set([date, ...extraDates]))
+        : [date];
 
     if (isEdit || (allDates.length === 1 && storesForCreate.length === 1)) {
       onSaveSingle(buildAgenda(date, storesForCreate[0]), isEdit);

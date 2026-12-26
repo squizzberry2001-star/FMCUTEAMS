@@ -1,0 +1,62 @@
+rules_version = '2';
+
+// ============================================================================
+// FMCU TEAMS & NSO — FIRESTORE SECURITY RULES (Project: nso-system)
+// ============================================================================
+// Deploy via Firebase CLI: `firebase deploy --only firestore:rules`
+// Atau tempel langsung di Firebase Console -> Firestore Database -> Rules -> Publish
+//
+// CATATAN OPERASIONAL:
+// 1. Koleksi `app_config` (termasuk `monitoring_sheet_v1`) TIDAK BOLEH ditulis
+//    oleh klien anonim agar penyerang tidak bisa membajak webhook Spreadsheet!
+//    Atur URL webhook via Vercel Env `MONITORING_SHEET_WEBHOOK_URL` atau
+//    Firebase Console secara manual.
+// 2. Koleksi `settings/globalUsers` dikunci read/write dari publik agar daftar
+//    password tidak dapat diunduh secara anonim.
+// 3. Koleksi `live_presence/users_v1` hanya menerima update tervalidasi struktur
+//    field `users` (tidak boleh dihapus/ditimpa koleksi lain).
+// 4. Koleksi `stores` (NSO) mengizinkan akses dokumen by-ID/token untuk QR crew
+//    sambil melarang penghapusan massal tanpa field validasi.
+// ============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Konfigurasi Global (Webhook Spreadsheet, dll.) — READ-ONLY untuk klien,
+    //    WRITE hanya via Firebase Console / Admin SDK agar tidak bisa dibajak!
+    match /app_config/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // 2. Pengaturan & Password Global — DILARANG diakses publik tanpa auth
+    match /settings/{docId} {
+      allow read, write: if request.auth != null;
+    }
+
+    // 3. Live Presence GPS Heartbeat — hanya izinkan update dokumen tunggal `users_v1`
+    match /live_presence/users_v1 {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasOnly(['users', 'updatedAt'])
+        && request.resource.data.users is map;
+      allow delete: if false;
+    }
+
+    // 4. Dokumen NSO Store (`stores/{storeId}`)
+    //    Mempertahankan akses QR audience/checklist/timer/leftover sambil memvalidasi payload
+    match /stores/{storeId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.storeName is string
+        && request.resource.data.storeName.size() > 0
+        && request.resource.data.storeName.size() <= 160
+        && request.resource.data.reportData is map;
+      allow delete: if request.auth != null
+        || (resource.data.accessCode is string && resource.data.accessCode.size() == 4);
+    }
+
+    // Default deny untuk semua koleksi lain
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

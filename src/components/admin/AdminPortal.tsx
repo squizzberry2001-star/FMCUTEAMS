@@ -198,7 +198,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     gdriveSavedDate?: string;
   } | null>(null);
 
-  const todayYmd = useMemo(() => formatLocalYmd(), []);
+  const [todayYmd, setTodayYmd] = useState<string>(() => formatLocalYmd());
+  useEffect(() => {
+    const syncDay = () => {
+      const next = formatLocalYmd();
+      setTodayYmd((prev) => (prev === next ? prev : next));
+    };
+    const timer = setInterval(syncDay, 60_000);
+    document.addEventListener('visibilitychange', syncDay);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncDay);
+    };
+  }, []);
 
   // 1. Hydrate Master Stores (IndexedDB + Cloud D1 + Cross-tab Broadcast)
   useEffect(() => {
@@ -419,6 +431,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       actualOutIso: undefined,
       silentAudit: undefined,
       kendala: undefined,
+      kendalaCategory: undefined,
+      rescheduleRequest: undefined,
     };
     onAddAgenda(copy);
     setSyncFeedback({

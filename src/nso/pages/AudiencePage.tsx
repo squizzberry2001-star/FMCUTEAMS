@@ -30,9 +30,20 @@ export default function AudiencePage() {
   }
 
   useEffect(() => {
-    load();
-    const unsubscribe = subscribeReportByToken(token, () => load(true));
-    return unsubscribe;
+    let receivedSnapshot = false;
+    const unsubscribe = subscribeReportByToken(token, (liveReport) => {
+      if (!liveReport) return;
+      receivedSnapshot = true;
+      setReport(syncCrewDependentRows(liveReport));
+      setMessage('Silakan isi data peserta.');
+    });
+    const fallbackTimer = window.setTimeout(() => {
+      if (!receivedSnapshot) void load(false);
+    }, 3500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
+    };
   }, [token]);
 
   async function submitProfile() {

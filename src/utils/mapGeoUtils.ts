@@ -76,6 +76,8 @@ export interface StoreGeoPoint {
   agendaCategory?: string;
   routeOrder?: number;
   schedules?: StoreScheduleItem[];
+  /** True only when no Master Store or known Hub matched and coordinates fell back to Town Hall Bulungan */
+  isFallbackHub?: boolean;
 }
 
 /**
@@ -357,7 +359,7 @@ export function resolvePrimaryAgendaGeoPoint(
     }
   }
 
-  // Default fallback to Town Hall Bulungan
+  // Default fallback to Town Hall Bulungan (flagged so geofence never falsely verifies an unmapped store!)
   const def = FMCU_HUB_LOCATIONS['BULUNGAN'];
   return {
     code: 'FMCU',
@@ -377,6 +379,7 @@ export function resolvePrimaryAgendaGeoPoint(
     agendaTime: agenda.time,
     agendaPic: agenda.pic,
     agendaCategory: agenda.category,
+    isFallbackHub: true,
   };
 }
 

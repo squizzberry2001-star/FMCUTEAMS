@@ -1,19 +1,21 @@
-import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { User } from '../types';
 import { NsoRouterProvider } from './routerShim';
 import globalsCss from './styles/globals.css?inline';
 import reportCss from './styles/report.css?inline';
 import reportOverridesCss from './styles/report-overrides.css?inline';
 
-import FacilitatorHomePage from './pages/FacilitatorHomePage';
-import FacilitatorEditorPage from './pages/FacilitatorEditorPage';
-import FacilitatorChecklistPage from './pages/FacilitatorChecklistPage';
-import FacilitatorProductsPage from './pages/FacilitatorProductsPage';
-import ReportPage from './pages/ReportPage';
-import AudiencePage from './pages/AudiencePage';
-import ChecklistTokenPage from './pages/ChecklistTokenPage';
-import LeftoverTokenPage from './pages/LeftoverTokenPage';
-import TimerTokenPage from './pages/TimerTokenPage';
+// Route-level code splitting: QR customer pages (/timer, /audience, /checklist, /leftover)
+// no longer download the entire Facilitator Editor & PDF Report suite!
+const FacilitatorHomePage = lazy(() => import('./pages/FacilitatorHomePage'));
+const FacilitatorEditorPage = lazy(() => import('./pages/FacilitatorEditorPage'));
+const FacilitatorChecklistPage = lazy(() => import('./pages/FacilitatorChecklistPage'));
+const FacilitatorProductsPage = lazy(() => import('./pages/FacilitatorProductsPage'));
+const ReportPage = lazy(() => import('./pages/ReportPage'));
+const AudiencePage = lazy(() => import('./pages/AudiencePage'));
+const ChecklistTokenPage = lazy(() => import('./pages/ChecklistTokenPage'));
+const LeftoverTokenPage = lazy(() => import('./pages/LeftoverTokenPage'));
+const TimerTokenPage = lazy(() => import('./pages/TimerTokenPage'));
 
 const NSO_STYLE_ELEMENT_ID = 'fmcu-nso-isolated-styles';
 
@@ -45,32 +47,40 @@ interface ParsedNsoRoute {
   params: Record<string, string>;
 }
 
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function matchNsoRoute(pathname: string): ParsedNsoRoute {
   const clean = pathname.replace(/\/+$/, '') || '/facilitator';
 
   let m = clean.match(/^\/facilitator\/([^/]+)\/checklist$/);
-  if (m) return { kind: 'facilitator-checklist', params: { id: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'facilitator-checklist', params: { id: safeDecodeSegment(m[1]) } };
 
   m = clean.match(/^\/facilitator\/([^/]+)\/products$/);
-  if (m) return { kind: 'facilitator-products', params: { id: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'facilitator-products', params: { id: safeDecodeSegment(m[1]) } };
 
   m = clean.match(/^\/facilitator\/([^/]+)$/);
-  if (m) return { kind: 'facilitator-editor', params: { id: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'facilitator-editor', params: { id: safeDecodeSegment(m[1]) } };
 
   m = clean.match(/^\/report\/([^/]+)$/);
-  if (m) return { kind: 'report', params: { id: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'report', params: { id: safeDecodeSegment(m[1]) } };
 
   m = clean.match(/^\/audience\/([^/]+)$/);
-  if (m) return { kind: 'audience', params: { token: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'audience', params: { token: safeDecodeSegment(m[1]) } };
 
   m = clean.match(/^\/checklist\/([^/]+)$/);
-  if (m) return { kind: 'checklist-token', params: { token: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'checklist-token', params: { token: safeDecodeSegment(m[1]) } };
 
   m = clean.match(/^\/leftover\/([^/]+)$/);
-  if (m) return { kind: 'leftover-token', params: { token: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'leftover-token', params: { token: safeDecodeSegment(m[1]) } };
 
   m = clean.match(/^\/timer\/([^/]+)$/);
-  if (m) return { kind: 'timer-token', params: { token: decodeURIComponent(m[1]) } };
+  if (m) return { kind: 'timer-token', params: { token: safeDecodeSegment(m[1]) } };
 
   return { kind: 'facilitator-home', params: {} };
 }
@@ -207,10 +217,16 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
     return () => window.removeEventListener('popstate', onPopState);
   }, [onExit]);
 
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
   const navigate = (to: string) => {
     const parsed = new URL(to, window.location.origin);
     setLocationState({ pathname: parsed.pathname, search: parsed.search });
-    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (hostRef.current) {
+      hostRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
   };
 
   const handleExitToFmcu = onExit
@@ -240,17 +256,28 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
   );
 
   return (
-    <div className="nso-module-host h-screen h-[100dvh] max-h-[100dvh] w-full bg-[#f8fafc] select-text overflow-y-auto overflow-x-hidden">
+    <div
+      ref={hostRef}
+      className="nso-module-host h-screen h-[100dvh] max-h-[100dvh] w-full bg-[#f8fafc] select-text overflow-y-auto overflow-x-hidden"
+    >
       <NsoRouterProvider value={routerValue}>
-        {matched.kind === 'facilitator-home' && <FacilitatorHomePage />}
-        {matched.kind === 'facilitator-editor' && <FacilitatorEditorPage />}
-        {matched.kind === 'facilitator-checklist' && <FacilitatorChecklistPage />}
-        {matched.kind === 'facilitator-products' && <FacilitatorProductsPage />}
-        {matched.kind === 'report' && <ReportPage />}
-        {matched.kind === 'audience' && <AudiencePage />}
-        {matched.kind === 'checklist-token' && <ChecklistTokenPage />}
-        {matched.kind === 'leftover-token' && <LeftoverTokenPage />}
-        {matched.kind === 'timer-token' && <TimerTokenPage />}
+        <Suspense
+          fallback={
+            <div className="w-full h-full flex items-center justify-center p-8 text-slate-500 text-sm font-semibold">
+              Memuat modul NSO...
+            </div>
+          }
+        >
+          {matched.kind === 'facilitator-home' && <FacilitatorHomePage />}
+          {matched.kind === 'facilitator-editor' && <FacilitatorEditorPage />}
+          {matched.kind === 'facilitator-checklist' && <FacilitatorChecklistPage />}
+          {matched.kind === 'facilitator-products' && <FacilitatorProductsPage />}
+          {matched.kind === 'report' && <ReportPage />}
+          {matched.kind === 'audience' && <AudiencePage />}
+          {matched.kind === 'checklist-token' && <ChecklistTokenPage />}
+          {matched.kind === 'leftover-token' && <LeftoverTokenPage />}
+          {matched.kind === 'timer-token' && <TimerTokenPage />}
+        </Suspense>
       </NsoRouterProvider>
     </div>
   );

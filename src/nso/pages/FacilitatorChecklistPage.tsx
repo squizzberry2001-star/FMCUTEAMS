@@ -61,10 +61,25 @@ export default function FacilitatorChecklistSettingsPage() {
     setStatus(fromRealtime ? 'Data checklist realtime terupdate.' : 'Setting checklist siap.');
   }
 
-  useEffect(() => { load(); }, [id]);
   useEffect(() => {
-    const unsub = subscribeReport(id, () => load(true));
-    return unsub;
+    let receivedSnapshot = false;
+    const unsub = subscribeReport(id, (liveReport) => {
+      const isInitial = !receivedSnapshot;
+      receivedSnapshot = true;
+      if (!isInitial && Date.now() < dirtyUntilRef.current) return;
+      const synced = syncCrewDependentRows(liveReport);
+      skipAutosaveRef.current = true;
+      lastSnapshotRef.current = JSON.stringify(synced);
+      setReport(synced);
+      setStatus(isInitial ? 'Setting checklist siap.' : 'Data checklist realtime terupdate.');
+    });
+    const fallbackTimer = window.setTimeout(() => {
+      if (!receivedSnapshot) void load(false);
+    }, 3500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
   }, [id]);
 
   useEffect(() => {
@@ -98,9 +113,12 @@ export default function FacilitatorChecklistSettingsPage() {
   }
 
   function updateItem(itemId: string, patchItem: Partial<ReadinessItem>) {
+    const nowIso = new Date().toISOString();
     patch((current) => ({
       ...current,
-      readinessChecklist: (current.readinessChecklist ?? []).map((item) => item.id === itemId ? { ...item, ...patchItem } : item)
+      readinessChecklist: (current.readinessChecklist ?? []).map((item) =>
+        item.id === itemId ? { ...item, ...patchItem, updatedAt: nowIso } : item
+      )
     }));
   }
 
@@ -108,7 +126,8 @@ export default function FacilitatorChecklistSettingsPage() {
     if (!confirm('Hapus item checklist ini?')) return;
     patch((current) => ({
       ...current,
-      readinessChecklist: (current.readinessChecklist ?? []).filter((item) => item.id !== itemId)
+      readinessChecklist: (current.readinessChecklist ?? []).filter((item) => item.id !== itemId),
+      deletedReadinessIds: Array.from(new Set([...(current.deletedReadinessIds ?? []), itemId])),
     }));
   }
 

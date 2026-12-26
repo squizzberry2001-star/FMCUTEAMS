@@ -60,7 +60,7 @@ function doGet(e) {
       status: 'ONLINE',
       emailSenderReady: true,
       service: 'FMCU Visit Report - Email Sender',
-      version: '1.0.0',
+      version: '1.1.0-idempotent',
       accountExecuting: executingEmail || EMAIL_CONFIG.TRIAL_RECIPIENT,
       trialRecipient: EMAIL_CONFIG.TRIAL_RECIPIENT,
       remainingDailyQuota: remainingQuota,
@@ -94,6 +94,18 @@ function doPost(e) {
       });
     }
 
+    // Optional shared-secret protection (set Script Property EMAIL_WEBHOOK_SECRET in GAS to enforce)
+    var expectedSecret = String(
+      PropertiesService.getScriptProperties().getProperty('EMAIL_WEBHOOK_SECRET') || ''
+    ).trim();
+    if (expectedSecret && String(payload.secret || '').trim() !== expectedSecret) {
+      return jsonOutput_({
+        ok: false,
+        status: 'UNAUTHORIZED',
+        error: 'Unauthorized email sender request.',
+      });
+    }
+
     return handleSendVisitEmail_(payload);
   } catch (err) {
     return jsonOutput_({
@@ -105,7 +117,29 @@ function doPost(e) {
 }
 
 function handleSendVisitEmail_(payload) {
-  var trialMode = payload.trialMode !== false; // Default true for safety
+  var requestId = String(
+    payload.requestId || (payload.metadata && payload.metadata.requestId) || ''
+  ).trim();
+  var cacheKey = requestId ? 'fmcu_em_' + requestId.slice(0, 80) : '';
+  var lock = LockService.getScriptLock();
+  var lockAcquired = false;
+  try {
+    lockAcquired = lock.tryLock(15000);
+  } catch (ignore) {}
+
+  try {
+    if (cacheKey) {
+      var cachedRaw = CacheService.getScriptCache().get(cacheKey);
+      if (cachedRaw) {
+        try {
+          var cachedObj = JSON.parse(cachedRaw);
+          cachedObj.deduplicated = true;
+          return jsonOutput_(cachedObj);
+        } catch (ignore) {}
+      }
+    }
+
+    var trialMode = payload.trialMode !== false; // Default true for safety
   var rawTo = normalizeEmailList_(payload.to);
   var rawCc = normalizeEmailList_(payload.cc);
 
@@ -224,7 +258,7 @@ function handleSendVisitEmail_(payload) {
     remainingQuota = MailApp.getRemainingDailyQuota();
   } catch (qErr) {}
 
-  return jsonOutput_({
+  var responseObj = {
     ok: true,
     status: 'SENT',
     trialMode: trialMode,
@@ -238,7 +272,22 @@ function handleSendVisitEmail_(payload) {
     totalAttachmentBytes: totalBytes,
     remainingDailyQuota: remainingQuota,
     sentAtIso: new Date().toISOString(),
-  });
+  };
+
+  if (cacheKey) {
+    try {
+      CacheService.getScriptCache().put(cacheKey, JSON.stringify(responseObj), 600);
+    } catch (ignore) {}
+  }
+
+  return jsonOutput_(responseObj);
+  } finally {
+    if (lockAcquired) {
+      try {
+        lock.releaseLock();
+      } catch (ignore) {}
+    }
+  }
 }
 
 function normalizeEmailList_(input) {

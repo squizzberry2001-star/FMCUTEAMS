@@ -143,7 +143,7 @@ function doGet(e) {
     JSON.stringify({
       ok: true,
       status: 'ONLINE',
-      version: '2.1.0-timeline',
+      version: '2.2.0-hardened',
       service: 'FMCU Monitoring Auto-Sync Webhook',
       spreadsheetId: CONFIG.SPREADSHEET_ID,
       spreadsheetName: ssName,
@@ -178,8 +178,16 @@ function doPost(e) {
       return doGet(e);
     }
 
+    // Optional shared-secret verification (set Script Property MONITORING_WEBHOOK_SECRET in GAS to enforce)
+    const configuredSecret = String(
+      PropertiesService.getScriptProperties().getProperty('MONITORING_WEBHOOK_SECRET') || ''
+    ).trim();
+    if (configuredSecret && String(body.secret || '').trim() !== configuredSecret) {
+      return jsonResponse_({ ok: false, status: 'UNAUTHORIZED', message: 'Invalid webhook secret' });
+    }
+
     if (eventType === 'trigger_full_sync') {
-      const summary = syncAllMonitoringRealtime();
+      const summary = syncAllMonitoringRealtime_(true);
       return jsonResponse_({ ok: true, status: 'SUCCESS', event: 'trigger_full_sync', summary: summary });
     }
 
@@ -258,6 +266,13 @@ function formatAgendaKendalaNote_(obj) {
     const catMap = {
       TOKO_TUTUP: 'Toko Tutup/Renovasi',
       CUACA_AKSES: 'Cuaca/Akses',
+      AKSES_LOKASI: 'Akses Lokasi / Jalan',
+      CUACA_EKSTREM: 'Cuaca Ekstrem',
+      KENDARAAN: 'Kendaraan / Transportasi',
+      OPERASIONAL_TOKO: 'Operasional Toko',
+      SISTEM_JARINGAN: 'Sistem / Jaringan',
+      KESEHATAN_PRIBADI: 'Kesehatan / Izin Pribadi',
+      IZIN_SAKIT: 'Izin / Sakit',
       DARURAT: 'Darurat',
       RESCHEDULE: 'Reschedule',
       TEKNIS: 'Teknis',
@@ -749,9 +764,11 @@ function handleInstantNsoWebhook_(payload) {
   if (lastRow >= 5) {
     const existing = nsoSheet.getRange(5, 1, lastRow - 4, 14).getDisplayValues();
     for (let i = 0; i < existing.length; i++) {
+      const rDate = toYmd_(existing[i][1]);
       const rCode = String(existing[i][2] || '').trim();
       const rStore = existing[i][3];
-      if ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName)) {
+      const dateClose = !rDate || !date || Math.abs(dateDiffDays_(rDate, date)) <= 3;
+      if (dateClose && ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))) {
         matchRow = 5 + i;
         existingPics = existing[i][5] || facilitator;
         break;
@@ -1296,7 +1313,7 @@ function handleInstantSchedulesSyncedWebhook_(payload) {
 
   // Jika impor Excel besar (> 35 perubahan), langsung jalankan rekonsiliasi penuh agar 100% akurat
   if (relevantAdded.length + relevantRemoved.length > 35 || (relevantAdded.length === 0 && relevantRemoved.length === 0)) {
-    return { action: 'full_reconcile', summary: syncAllMonitoringRealtime() };
+    return { action: 'full_reconcile', summary: syncAllMonitoringRealtime_(true) };
   }
 
   const ss = getTargetSpreadsheet_();
@@ -1394,8 +1411,14 @@ function handleInstantVisitDraftWebhook_(payload) {
 // 3. FULL REALTIME AUTO-SYNC ENGINE (JADWAL + D1/GAS + FIRESTORE + DRIVE + GMAIL)
 // ============================================================================
 function syncAllMonitoringRealtime() {
-  const lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+  return syncAllMonitoringRealtime_(false);
+}
+
+function syncAllMonitoringRealtime_(callerHoldsLock) {
+  const lock = callerHoldsLock ? null : LockService.getScriptLock();
+  if (lock) {
+    lock.waitLock(30000);
+  }
   try {
     const ss = getTargetSpreadsheet_();
     const today = todayYmd_();
@@ -1450,7 +1473,11 @@ function syncAllMonitoringRealtime() {
     Logger.log('FMCU Auto-Sync OK: ' + JSON.stringify(summary));
     return summary;
   } finally {
-    lock.releaseLock();
+    if (lock) {
+      try {
+        lock.releaseLock();
+      } catch (ignore) {}
+    }
   }
 }
 
@@ -1635,10 +1662,10 @@ function scanGoogleDrivePdfs_() {
 
   // Query 1: Semua PDF Visit ("Hasil Kunjungan" & "Visit Report"), QSC, dan NSO sejak Okt 2026
   const queries = [
-    "mimeType = 'application/pdf' and trashed = false and name contains 'Hasil Kunjungan'",
-    "mimeType = 'application/pdf' and trashed = false and name contains 'Visit Report'",
-    "mimeType = 'application/pdf' and trashed = false and name contains 'QSC'",
-    "mimeType = 'application/pdf' and trashed = false and name contains 'NSO'",
+    "mimeType = 'application/pdf' and trashed = false and modifiedDate >= '2026-10-01' and name contains 'Hasil Kunjungan'",
+    "mimeType = 'application/pdf' and trashed = false and modifiedDate >= '2026-10-01' and name contains 'Visit Report'",
+    "mimeType = 'application/pdf' and trashed = false and modifiedDate >= '2026-10-01' and name contains 'QSC'",
+    "mimeType = 'application/pdf' and trashed = false and modifiedDate >= '2026-10-01' and name contains 'NSO'",
   ];
 
   queries.forEach(function (q) {
@@ -1659,13 +1686,14 @@ function scanGoogleDrivePdfs_() {
 
 /**
  * Native Gmail Scanner — membaca langsung email laporan Visit & NSO yang terkirim/masuk!
+ * ZERO binary attachment download (tanpa getAttachments()) agar 50x lebih cepat & kebal OOM/timeout 6 menit.
  */
 function scanGmailReportEmails_() {
   const results = [];
   try {
     const query =
-      '(subject:("Hasil Kunjungan" OR "Visit Store" OR "Laporan Visit" OR "Report Visit" OR "NSO" OR "Simulasi") ' +
-      'OR filename:pdf) newer_than:' + CONFIG.GMAIL_LOOKBACK_DAYS + 'd';
+      'subject:("Hasil Kunjungan" OR "Visit Store" OR "Laporan Visit" OR "Report Visit" OR "NSO" OR "Simulasi" OR "FamiTrack" OR "QSC") ' +
+      'newer_than:' + CONFIG.GMAIL_LOOKBACK_DAYS + 'd';
     const threads = GmailApp.search(query, 0, 150);
     threads.forEach(function (thread) {
       const msgs = thread.getMessages();
@@ -1673,15 +1701,18 @@ function scanGmailReportEmails_() {
         const subject = String(m.getSubject() || '');
         const from = String(m.getFrom() || '');
         const dateStr = Utilities.formatDate(m.getDate(), 'Asia/Jakarta', 'yyyy-MM-dd');
-        const attachments = m.getAttachments({ includeInlineImages: false, includeAttachments: true });
-        const attNames = attachments.map(function (a) { return a.getName(); }).join(' | ');
+        let bodySnippet = '';
+        try {
+          bodySnippet = String(m.getPlainBody() || '').slice(0, 500).replace(/\s+/g, ' ');
+        } catch (ignore) {}
+        const combined = subject + ' ' + bodySnippet;
         results.push({
           date: dateStr,
           subject: subject,
           from: from,
-          attNames: attNames,
-          combinedText: subject + ' ' + attNames,
-          isNso: /NSO|SIMULASI|GRAND OPENING/i.test(subject + ' ' + attNames),
+          attNames: '',
+          combinedText: combined,
+          isNso: /NSO|SIMULASI|GRAND OPENING/i.test(subject),
         });
       });
     });
@@ -1818,7 +1849,7 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
       const pdfHit = findBestDrivePdf_(driveIndex.visit, cur.date, cur.pic, finalCode, finalStore) ||
         findBestDrivePdf_(driveIndex.visit, cur.date, cur.pic, finalCode, slot.store);
       const qscHit = findBestDrivePdf_(driveIndex.qsc, cur.date, cur.pic, finalCode, finalStore);
-      const gmailHit = findBestGmailHit_(gmailIndex, cur.date, finalStore, false);
+      const gmailHit = findBestGmailHit_(gmailIndex, cur.date, finalStore, false, finalCode);
 
       const prevProof = proofs[cur.date + '|' + normPic_(cur.pic) + '|' + normStoreStrict_(finalStore)] || null;
       const emailDate =
@@ -1900,7 +1931,7 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
 
     const pdfHit = findBestDrivePdf_(driveIndex.visit, date, pic, finalCode, finalStore);
     const qscHit = findBestDrivePdf_(driveIndex.qsc, date, pic, finalCode, finalStore);
-    const gmailHit = findBestGmailHit_(gmailIndex, date, finalStore, false);
+    const gmailHit = findBestGmailHit_(gmailIndex, date, finalStore, false, finalCode);
 
     const obsCount = (appRep && appRep.observations && appRep.observations.length) || 0;
     const phoCount = (appRep && appRep.evidencePhotos && appRep.evidencePhotos.length) || 0;
@@ -1919,7 +1950,8 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
 
     const curDay = origNotes.emailByDatePic[date + '|' + normPic_(pic)];
     const hasProof = Boolean((appRep && appRep.status === 'SUBMITTED') || s.completed || finalPdfUrl || hasEmailProof || actualIn !== '-' || reportRichness_(appRep) > 0);
-    const isNotVisited = Boolean(curDay && curDay.actualSlots.length > 0 && !hasProof);
+    // Hanya tandai Tidak Visit untuk tanggal yang SUDAH LEWAT (date < today), jangan menandai jadwal hari ini yang masih berlangsung!
+    const isNotVisited = Boolean(date < today && curDay && curDay.actualSlots.length > 0 && !hasProof);
 
     let statusAktual = isFuture ? 'Akan Datang' : 'Terjadwal (Belum Konfirmasi)';
     if (isNotVisited) statusAktual = 'Tidak Visit';
@@ -1994,7 +2026,7 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
     const prevProof = proofs[date + '|' + normPic_(pic) + '|' + normStoreStrict_(finalStore)] || null;
     const pdfHit = findBestDrivePdf_(driveIndex.visit, date, pic, finalCode, finalStore);
     const qscHit = findBestDrivePdf_(driveIndex.qsc, date, pic, finalCode, finalStore);
-    const gmailHit = findBestGmailHit_(gmailIndex, date, finalStore, false);
+    const gmailHit = findBestGmailHit_(gmailIndex, date, finalStore, false, finalCode);
     const obsCount = (appRep.observations && appRep.observations.length) || 0;
     const phoCount = (appRep.evidencePhotos && appRep.evidencePhotos.length) || 0;
     const finalPdfUrl = (pdfHit && pdfHit.url) || appRep.pdfUrl || (prevProof && prevProof.pdfUrl) || '';
@@ -2098,7 +2130,7 @@ function buildNsoRows_(liveSchedules, nsoFirestore, driveIndex, gmailIndex, toda
 
     const finalCode = ev.storeCode || (fsHit && /^\d+$/.test(fsHit.storeCode) ? fsHit.storeCode : '') || '-';
     const pdfHit = findBestNsoPdf_(driveIndex.nso, ev.storeName, finalCode !== '-' ? finalCode : '', ev.date);
-    const gmailHit = findBestGmailHit_(gmailIndex, ev.date, ev.storeName, true);
+    const gmailHit = findBestGmailHit_(gmailIndex, ev.date, ev.storeName, true, ev.storeCode);
     const isFuture = ev.date > today;
 
     const ketParts = [];
@@ -2350,13 +2382,14 @@ function upsertCombinedRow_(sheet, item) {
       }
     }
   }
-  const targetRow = matchRow !== -1 ? matchRow : 5;
+  // NEVER call sheet.insertRowBefore(5) — doing so shifts Dashboard Interaktif formulas from A5:J -> A6:J!
+  // Always append at lastRow + 1 with clean data formatting, then sort data range 5..end descending by Date.
+  const isNewInsert = matchRow === -1;
+  const targetRow = isNewInsert ? lastRow + 1 : matchRow;
   let preservedPdfUrl = '';
-  if (matchRow !== -1) {
+  if (!isNewInsert) {
     const rtv = sheet.getRange(matchRow, 9).getRichTextValue();
     preservedPdfUrl = rtv ? String(rtv.getLinkUrl() || '').trim() : '';
-  } else {
-    sheet.insertRowBefore(5);
   }
   const finalPdfUrl = String(item.pdfUrl || '').trim() || preservedPdfUrl;
   const finalStatusRingkas =
@@ -2364,8 +2397,12 @@ function upsertCombinedRow_(sheet, item) {
       ? 'Sudah Report / PDF'
       : item.statusRingkas;
   const pdfText = finalPdfUrl || (finalStatusRingkas === 'Akan Datang' || finalStatusRingkas === 'Tidak Visit' ? '-' : 'Belum di Drive');
+  const rowRange = sheet.getRange(targetRow, 1, 1, 10);
+  if (isNewInsert) {
+    rowRange.setBackground('#FFFFFF').setFontColor('#0F172A').setFontWeight('normal').setFontSize(9);
+  }
   sheet.getRange(targetRow, 4).setNumberFormat('@');
-  sheet.getRange(targetRow, 1, 1, 10).setValues([
+  rowRange.setValues([
     [
       item.date, item.pic, item.kategori, item.storeCode, item.storeName,
       item.statusAktual, item.detailAktual, finalStatusRingkas,
@@ -2373,6 +2410,19 @@ function upsertCombinedRow_(sheet, item) {
     ],
   ]);
   applyRichLinkCell_(sheet.getRange(targetRow, 9), finalPdfUrl, pdfText);
+
+  // Keep newest dates at top without shifting row 5 formula anchors
+  const newLastRow = Math.max(5, sheet.getLastRow());
+  if (isNewInsert && newLastRow > 5) {
+    try {
+      sheet.getRange(5, 1, newLastRow - 4, 10).sort([
+        { column: 1, ascending: false },
+        { column: 2, ascending: true },
+      ]);
+    } catch (sortErr) {
+      Logger.log('upsertCombinedRow_ sort warn: ' + sortErr);
+    }
+  }
 }
 
 function findDashboardFilterUserCell_(dashSheet) {
@@ -2389,14 +2439,30 @@ function findDashboardFilterUserCell_(dashSheet) {
 function healDashboardExplorerSpill_(dashSheet) {
   if (!dashSheet) return;
   const maxScan = Math.min(dashSheet.getMaxRows(), 60);
-  const colAFormulas = dashSheet.getRange(1, 1, maxScan, 1).getFormulas();
+  const maxCols = Math.min(dashSheet.getMaxColumns(), 12);
+  const allFormulas = dashSheet.getRange(1, 1, maxScan, maxCols).getFormulas();
   let filterRow = -1;
-  for (let i = 0; i < colAFormulas.length; i++) {
-    if (/FILTER\s*\(/i.test(String(colAFormulas[i][0] || ''))) {
-      filterRow = i + 1;
-      break;
+
+  // Self-heal any shifted 'Rekap Gabungan User' references (e.g. A6:J -> A5:J caused by legacy insertRowBefore(5))
+  for (let r = 0; r < allFormulas.length; r++) {
+    for (let c = 0; c < allFormulas[r].length; c++) {
+      const f = String(allFormulas[r][c] || '');
+      if (!f) continue;
+      if (c === 0 && filterRow === -1 && /FILTER\s*\(/i.test(f)) {
+        filterRow = r + 1;
+      }
+      if (f.indexOf('Rekap Gabungan User') !== -1 && /'Rekap Gabungan User'!\$?[A-J]\$?(?:[6-9]|[1-9]\d+):/i.test(f)) {
+        const repaired = f.replace(
+          /('Rekap Gabungan User'!\$?[A-J]\$?)(?:[6-9]|[1-9]\d+)(:)/gi,
+          '$15$2'
+        );
+        if (repaired !== f) {
+          dashSheet.getRange(r + 1, c + 1).setFormula(repaired);
+        }
+      }
     }
   }
+
   if (filterRow === -1) return;
   const displayVal = String(dashSheet.getRange(filterRow, 1).getDisplayValue() || '');
   if (displayVal === '#REF!') {
@@ -2490,6 +2556,13 @@ function toYmd_(raw) {
   }
   const s = String(raw).trim();
   if (!s || s === '-' || /belum/i.test(s)) return '';
+  // Full ISO timestamp with time/timezone (e.g. 2026-12-23T18:30:00Z) -> convert accurately to Asia/Jakarta WIB date!
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
+    const parsedIso = new Date(s);
+    if (!isNaN(parsedIso.getTime())) {
+      return Utilities.formatDate(parsedIso, 'Asia/Jakarta', 'yyyy-MM-dd');
+    }
+  }
   let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (m) return m[1] + '-' + pad2_(m[2]) + '-' + pad2_(m[3]);
   const MON = { jan:'01', feb:'02', mar:'03', apr:'04', may:'05', mei:'05', jun:'06', jul:'07', aug:'08', agu:'08', agt:'08', sep:'09', oct:'10', okt:'10', nov:'11', dec:'12', des:'12' };
@@ -2508,7 +2581,13 @@ function pad2_(n) {
 }
 
 function dateDiffDays_(aYmd, bYmd) {
-  return (new Date(aYmd + 'T00:00:00Z').getTime() - new Date(bYmd + 'T00:00:00Z').getTime()) / 86400000;
+  if (!aYmd || !bYmd || !/^\d{4}-\d{2}-\d{2}$/.test(aYmd) || !/^\d{4}-\d{2}-\d{2}$/.test(bYmd)) {
+    return Infinity;
+  }
+  const ta = new Date(aYmd + 'T00:00:00Z').getTime();
+  const tb = new Date(bYmd + 'T00:00:00Z').getTime();
+  if (isNaN(ta) || isNaN(tb)) return Infinity;
+  return (ta - tb) / 86400000;
 }
 
 function extractDateFromFilename_(name) {
@@ -2533,15 +2612,25 @@ function picsMatch_(a, b) {
   const nb = normPic_(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  const fa = na.split(' ')[0];
-  const fb = nb.split(' ')[0];
-  return (fa && fb && fa === fb && fa.length >= 4) || na.indexOf(nb) !== -1 || nb.indexOf(na) !== -1;
+  if (na.indexOf(nb) !== -1 || nb.indexOf(na) !== -1) return true;
+  const tokA = na.split(' ').filter(Boolean);
+  const tokB = nb.split(' ').filter(Boolean);
+  // Single-word nickname (e.g. "Widia" vs "Widia Astuti") may match first name if unambiguous >= 4 chars
+  if (tokA.length === 1 || tokB.length === 1) {
+    return tokA[0] === tokB[0] && tokA[0].length >= 4;
+  }
+  // Multi-word full names (e.g. "Muhammad Fikri" vs "Muhammad Rizal"): require at least 2 matching tokens!
+  let shared = 0;
+  tokA.forEach(function (t) {
+    if (t.length >= 3 && tokB.indexOf(t) !== -1) shared++;
+  });
+  return shared >= 2;
 }
 
 function normStoreStrict_(s) {
   return String(s || '')
     .toLowerCase()
-    .replace(/familymart|fmcu|fmi|visit\s*store|visit\s*toko|simulasi\s*nso|nso\s*simulasi\s*reopening|reopening|hasil\s*kunjungan|kolase\s*lembar\s*qsc|lembar\s*qsc|regional\s*bestie\s*nso\s*report|regional\s*bestie\s*report\s*nso|laporan\s*nso\s*store|store/gi, ' ')
+    .replace(/familymart|fmcu|fmi|fami\s*track|famitrack|visit\s*store|visit\s*toko|visit\s*report|simulasi\s*nso|nso\s*simulasi\s*reopening|reopening|hasil\s*kunjungan|kolase\s*lembar\s*qsc|lembar\s*qsc|regional\s*bestie\s*nso\s*report|regional\s*bestie\s*report\s*nso|laporan\s*nso\s*store|store/gi, ' ')
     .replace(/\([^)]*\)/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .replace(/\bcrysant\b/g, 'chrysant')
@@ -2670,13 +2759,37 @@ function findBestNsoPdf_(list, storeName, storeCode, date) {
   return scored[0] ? scored[0].p : null;
 }
 
-function findBestGmailHit_(gmailList, date, storeName, isNso) {
+function findBestGmailHit_(gmailList, date, storeName, isNso, storeCode) {
+  const normTarget = normStoreStrict_(storeName);
+  const cleanCode = cleanStoreCode_(storeCode);
+  const codeRegex = cleanCode !== '-' ? new RegExp('(?:^|\\D)' + cleanCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\D|$)') : null;
+  // Also build stripped-region alias (e.g. "bdg pasteur" -> "pasteur") for short email subjects
+  const shortAlias = normTarget.replace(/^bdg\s+/, '').trim();
+
   const cands = gmailList.filter(function (g) {
     if (isNso && !g.isNso) return false;
     if (!isNso && g.isNso) return false;
     const diff = dateDiffDays_(g.date, date);
-    if (diff < -1 || diff > 21) return false;
-    return storeNamesMatch_(storeName, g.combinedText);
+    if (!isFinite(diff) || diff < -1 || diff > 21) return false;
+
+    const rawText = String(g.combinedText || '');
+    if (codeRegex && codeRegex.test(rawText)) return true;
+    if (storeNamesMatch_(storeName, g.subject) || storeNamesMatch_(storeName, rawText)) return true;
+
+    const normMail = normStoreStrict_(rawText);
+    const paddedMail = ' ' + normMail + ' ';
+    if (normTarget.length >= 4 && paddedMail.indexOf(' ' + normTarget + ' ') !== -1) {
+      // Guard branch numbers: if target has no trailing branch number (e.g. "jagakarsa raya"), don't falsely match "jagakarsa raya 2"
+      const targetHasBranchNum = /\b\d{1,2}$/.test(normTarget);
+      if (targetHasBranchNum) return true;
+      const afterIdx = paddedMail.indexOf(' ' + normTarget + ' ') + normTarget.length + 2;
+      const nextToken = paddedMail.slice(afterIdx).trim().split(' ')[0] || '';
+      if (!/^\d{1,2}$/.test(nextToken)) return true;
+    }
+    if (shortAlias !== normTarget && shortAlias.length >= 5 && paddedMail.indexOf(' ' + shortAlias + ' ') !== -1) {
+      return true;
+    }
+    return false;
   });
   cands.sort(function (a, b) { return a.date.localeCompare(b.date); });
   return cands[0] || null;

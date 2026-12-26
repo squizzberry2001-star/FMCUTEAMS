@@ -17,12 +17,13 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { EvidencePhoto } from '../../types/visitReport';
+import { loadImageAsBase64 } from '../../services/pdfGeneratorService';
 
 interface PhotoEditModalProps {
   photo: EvidencePhoto;
   index: number;
   isCa: boolean;
-  onSave: (updated: { photoUrl: string; caption: string }) => void;
+  onSave: (updated: { photoUrl: string; caption: string; isFreshReplacement?: boolean }) => void;
   onClose: () => void;
 }
 
@@ -59,7 +60,26 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   // SAAT USER MASUK KE FITUR EDIT: Gunakan foto bersih raw tanpa watermark
   const initialPhotoUrl = photo.rawPhotoUrl || photo.photoUrl;
   const [currentDataUrl, setCurrentDataUrl] = useState<string>(initialPhotoUrl);
+  const [isFreshReplacement, setIsFreshReplacement] = useState<boolean>(false);
+  const [editError, setEditError] = useState<string>('');
   const [activeTab, setActiveTab] = useState<EditTabMode>('view');
+
+  // Pre-convert remote Drive/HTTP photos to CORS-safe data URI so Crop/Rotate/Save never throw SecurityError
+  useEffect(() => {
+    if (!initialPhotoUrl || !initialPhotoUrl.startsWith('http')) return;
+    let active = true;
+    loadImageAsBase64(initialPhotoUrl)
+      .then((b64) => {
+        if (active && b64 && b64.startsWith('data:image')) {
+          setCurrentDataUrl(b64);
+          setEditError('');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [initialPhotoUrl]);
 
   // Markup States
   const [markupTool, setMarkupTool] = useState<MarkupTool>('pen');
@@ -543,58 +563,74 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   };
 
   const handleApplyCrop = () => {
-    const img = imgRef.current;
-    if (!img) return;
+    try {
+      setEditError('');
+      const img = imgRef.current;
+      if (!img) return;
 
-    commitDrawingToBase();
+      commitDrawingToBase();
 
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
 
-    const sx = Math.max(0, Math.round((cropBox.x / 100) * w));
-    const sy = Math.max(0, Math.round((cropBox.y / 100) * h));
-    const sw = Math.min(w - sx, Math.round((cropBox.width / 100) * w));
-    const sh = Math.min(h - sy, Math.round((cropBox.height / 100) * h));
+      const sx = Math.max(0, Math.round((cropBox.x / 100) * w));
+      const sy = Math.max(0, Math.round((cropBox.y / 100) * h));
+      const sw = Math.min(w - sx, Math.round((cropBox.width / 100) * w));
+      const sh = Math.min(h - sy, Math.round((cropBox.height / 100) * h));
 
-    if (sw <= 20 || sh <= 20) return;
+      if (sw <= 20 || sh <= 20) return;
 
-    const cropCanvas = document.createElement('canvas');
-    cropCanvas.width = sw;
-    cropCanvas.height = sh;
-    const ctx = cropCanvas.getContext('2d');
-    if (!ctx) return;
+      const cropCanvas = document.createElement('canvas');
+      cropCanvas.width = sw;
+      cropCanvas.height = sh;
+      const ctx = cropCanvas.getContext('2d');
+      if (!ctx) return;
 
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-    const croppedUrl = cropCanvas.toDataURL('image/jpeg', 0.95);
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      const croppedUrl = cropCanvas.toDataURL('image/jpeg', 0.95);
+      cropCanvas.width = 0;
+      cropCanvas.height = 0;
 
-    setCurrentDataUrl(croppedUrl);
-    setHistory([]);
-    setCropBox({ x: 5, y: 5, width: 90, height: 90 });
-    setActiveTab('view');
-    confetti({ particleCount: 25, spread: 45, origin: { y: 0.5 } });
+      setCurrentDataUrl(croppedUrl);
+      setHistory([]);
+      setCropBox({ x: 5, y: 5, width: 90, height: 90 });
+      setActiveTab('view');
+      confetti({ particleCount: 25, spread: 45, origin: { y: 0.5 } });
+    } catch (err) {
+      console.warn('handleApplyCrop CORS/canvas error:', err);
+      setEditError('Foto remote masih diproses untuk crop. Tunggu sebentar atau klik "Ganti Foto".');
+    }
   };
 
   // ==========================================================================
   // 5. ROTATE 90-DEGREES
   // ==========================================================================
   const handleRotate90 = () => {
-    commitDrawingToBase();
-    const img = imgRef.current;
-    if (!img) return;
+    try {
+      setEditError('');
+      commitDrawingToBase();
+      const img = imgRef.current;
+      if (!img) return;
 
-    const rotCanvas = document.createElement('canvas');
-    rotCanvas.width = img.naturalHeight;
-    rotCanvas.height = img.naturalWidth;
-    const ctx = rotCanvas.getContext('2d');
-    if (!ctx) return;
+      const rotCanvas = document.createElement('canvas');
+      rotCanvas.width = img.naturalHeight;
+      rotCanvas.height = img.naturalWidth;
+      const ctx = rotCanvas.getContext('2d');
+      if (!ctx) return;
 
-    ctx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
-    ctx.rotate((90 * Math.PI) / 180);
-    ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+      ctx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
+      ctx.rotate((90 * Math.PI) / 180);
+      ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
 
-    const rotatedUrl = rotCanvas.toDataURL('image/jpeg', 0.95);
-    setCurrentDataUrl(rotatedUrl);
-    setHistory([]);
+      const rotatedUrl = rotCanvas.toDataURL('image/jpeg', 0.95);
+      rotCanvas.width = 0;
+      rotCanvas.height = 0;
+      setCurrentDataUrl(rotatedUrl);
+      setHistory([]);
+    } catch (err) {
+      console.warn('handleRotate90 CORS/canvas error:', err);
+      setEditError('Foto remote belum siap diputar (proteksi CORS). Tunggu sebentar atau ganti foto.');
+    }
   };
 
   // ==========================================================================
@@ -608,6 +644,8 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
     reader.onload = (event) => {
       if (typeof event.target?.result === 'string') {
         setCurrentDataUrl(event.target.result);
+        setIsFreshReplacement(true);
+        setEditError('');
         setHistory([]);
         setActiveTab('view');
       }
@@ -637,15 +675,17 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
             ctx.drawImage(drawCanvas, 0, 0, saveCanvas.width, saveCanvas.height);
           }
           finalDataUrl = saveCanvas.toDataURL('image/jpeg', 0.95);
+          saveCanvas.width = 0;
+          saveCanvas.height = 0;
         }
       }
 
-      onSave({ photoUrl: finalDataUrl, caption: photo.caption || '' });
+      onSave({ photoUrl: finalDataUrl, caption: photo.caption || '', isFreshReplacement });
       confetti({ zIndex: 9999999, particleCount: 45, spread: 60, origin: { y: 0.5 } });
       onClose();
     } catch (err) {
       console.warn('handleSave fallback:', err);
-      onSave({ photoUrl: currentDataUrl, caption: photo.caption || '' });
+      onSave({ photoUrl: currentDataUrl, caption: photo.caption || '', isFreshReplacement });
       onClose();
     }
   };
@@ -923,6 +963,11 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
       )}
 
       {/* 4. FULL-SCREEN PHOTO VIEWPORT (NO BOTTOM DRAWER BANNER - FOTO 100% FULL) */}
+      {editError && (
+        <div className="px-4 py-2 bg-amber-500/20 border-b border-amber-400/40 text-amber-200 text-xs font-bold text-center shrink-0">
+          {editError}
+        </div>
+      )}
       <div className="flex-1 relative w-full h-full flex items-center justify-center p-2 sm:p-4 overflow-hidden bg-slate-950">
         <div
           ref={stageRef}

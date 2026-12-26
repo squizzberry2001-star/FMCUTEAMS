@@ -881,20 +881,53 @@ export default function FacilitatorEditor() {
     setLeftoverUrl(`${window.location.origin}/leftover/${report.audienceToken}`);
   }, [report?.audienceToken]);
 
+  const latestReportRef = useRef<ReportData | null>(null);
+  const hasPendingAutosaveRef = useRef(false);
+  latestReportRef.current = report;
+
+  // Flush any unsaved debounced edits if user navigates away or closes tab within <850ms
+  useEffect(() => {
+    const flushPending = () => {
+      if (!hasPendingAutosaveRef.current || !latestReportRef.current) return;
+      hasPendingAutosaveRef.current = false;
+      const synced = syncCrewDependentRows({
+        ...latestReportRef.current,
+        updatedAt: new Date().toISOString(),
+      });
+      try {
+        saveReport(synced);
+      } catch {}
+      if (convex) {
+        void upsertRemoteReport(synced).catch(() => {});
+      }
+      lastSnapshotRef.current = JSON.stringify(synced);
+    };
+    window.addEventListener('beforeunload', flushPending);
+    window.addEventListener('pagehide', flushPending);
+    return () => {
+      window.removeEventListener('beforeunload', flushPending);
+      window.removeEventListener('pagehide', flushPending);
+      flushPending();
+    };
+  }, []);
+
   useEffect(() => {
     if (!report) return;
     const snapshot = JSON.stringify(report);
     if (skipAutosaveRef.current) {
       skipAutosaveRef.current = false;
       lastSnapshotRef.current = snapshot;
+      hasPendingAutosaveRef.current = false;
       return;
     }
     if (snapshot === lastSnapshotRef.current) return;
     
     // Mark dirty for 3s while debouncing — blocks snapshots from overwriting mid-edit
     dirtyUntilRef.current = Date.now() + 3000;
+    hasPendingAutosaveRef.current = true;
 
     const timeout = window.setTimeout(async () => {
+      hasPendingAutosaveRef.current = false;
       setSyncStatus('saving');
       const synced = syncCrewDependentRows({ ...report, updatedAt: new Date().toISOString() });
       try {
@@ -916,6 +949,7 @@ export default function FacilitatorEditor() {
               alert('Gagal Sinkronisasi Realtime!\n\nKapasitas laporan sudah melebihi batas (1 MB). Anda harus MENGHAPUS beberapa foto lama agar foto baru bisa tersimpan dan tersinkron ke perangkat lain.');
             }
             setStatus(`Tersimpan lokal. Gagal sync cloud: ${msg}`);
+            setSyncStatus('error');
           }
         } else {
           setStatus('Tersimpan lokal.');
@@ -923,6 +957,7 @@ export default function FacilitatorEditor() {
         }
       } catch (err: any) {
         setStatus(`Fatal error: ${err.message || String(err)}`);
+        setSyncStatus('error');
       }
       lastSnapshotRef.current = JSON.stringify(synced);
       const saveDone = Date.now();

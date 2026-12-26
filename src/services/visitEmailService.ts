@@ -198,9 +198,42 @@ export interface VisitEmailSentLogEntry {
   sentAtIso: string;
 }
 
+export const SERVER_EMAIL_PROXY_URL = 'server://api/email/send';
+
+export function isServerProxyEmailUrl(url?: string | null): boolean {
+  return String(url || '').trim() === SERVER_EMAIL_PROXY_URL;
+}
+
 let cachedServerGasUrl: string | null = null;
 let cachedServerUserGasUrls: Record<string, string> = {};
-let serverConfigFetchAttempted = false;
+let serverProxyConfiguredRegional = false;
+let serverProxyConfiguredPersonalKeys = new Set<string>();
+let serverConfigLoadedSuccessfully = false;
+let serverConfigInFlightPromise: Promise<void> | null = null;
+const STORAGE_KEY_PERSONAL_EMAIL_OPTOUT_PREFIX = 'fmcu_visit_email_personal_optout_';
+
+export function isPersonalVisitEmailOptedOut(profile: PersonalEmailSenderProfile | null): boolean {
+  if (!profile || typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(`${STORAGE_KEY_PERSONAL_EMAIL_OPTOUT_PREFIX}${profile.key}_v1`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setPersonalVisitEmailOptOut(
+  profile: PersonalEmailSenderProfile,
+  optedOut: boolean
+): void {
+  if (!profile || typeof window === 'undefined') return;
+  try {
+    const key = `${STORAGE_KEY_PERSONAL_EMAIL_OPTOUT_PREFIX}${profile.key}_v1`;
+    if (optedOut) localStorage.setItem(key, '1');
+    else localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
 
 export function isValidEmailAddress(value: string): boolean {
   const clean = String(value || '').trim();
@@ -255,6 +288,9 @@ export function getPersonalVisitEmailGasUrl(profile: PersonalEmailSenderProfile 
   if (serverPersonal && isValidGasWebAppUrl(serverPersonal)) {
     return serverPersonal.trim();
   }
+  if (serverProxyConfiguredPersonalKeys.has(profile.key)) {
+    return SERVER_EMAIL_PROXY_URL;
+  }
   return '';
 }
 
@@ -270,6 +306,7 @@ export function setPersonalVisitEmailGasUrl(
       localStorage.removeItem(key);
     } else {
       localStorage.setItem(key, clean);
+      setPersonalVisitEmailOptOut(profile, false);
     }
   } catch {
     // ignore
@@ -300,33 +337,55 @@ export function getConfiguredVisitEmailGasUrl(senderIdentityName?: string | null
   if (cachedServerGasUrl && isValidGasWebAppUrl(cachedServerGasUrl)) {
     return cachedServerGasUrl;
   }
+  if (serverProxyConfiguredRegional) {
+    return SERVER_EMAIL_PROXY_URL;
+  }
   return '';
 }
 
 async function fetchServerEmailConfigOnce(): Promise<void> {
-  if (serverConfigFetchAttempted || typeof window === 'undefined') return;
-  serverConfigFetchAttempted = true;
-  try {
-    const res = await fetch('/api/email/config', { method: 'GET' });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.gasUrl && isValidGasWebAppUrl(data.gasUrl)) {
-        cachedServerGasUrl = String(data.gasUrl).trim();
-      }
-      if (data?.userGasUrls && typeof data.userGasUrls === 'object') {
-        const cleaned: Record<string, string> = {};
-        Object.entries(data.userGasUrls).forEach(([k, v]) => {
-          const val = String(v || '').trim();
-          if (val && isValidGasWebAppUrl(val)) {
-            cleaned[k] = val;
-          }
-        });
-        cachedServerUserGasUrls = cleaned;
-      }
-    }
-  } catch {
-    // ignore offline / local fallback
+  if (serverConfigLoadedSuccessfully || typeof window === 'undefined') return;
+  if (serverConfigInFlightPromise) {
+    await serverConfigInFlightPromise;
+    return;
   }
+  serverConfigInFlightPromise = (async () => {
+    try {
+      const res = await fetch('/api/email/config', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { 'X-FMCU-Client': '1' },
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.proxyEnabled) {
+          serverProxyConfiguredRegional = Boolean(data.configuredRegional);
+          const keys = Array.isArray(data.configuredPersonalKeys) ? data.configuredPersonalKeys : [];
+          serverProxyConfiguredPersonalKeys = new Set(keys.map((k: any) => String(k).trim()));
+        }
+        if (data?.gasUrl && isValidGasWebAppUrl(data.gasUrl)) {
+          cachedServerGasUrl = String(data.gasUrl).trim();
+        }
+        if (data?.userGasUrls && typeof data.userGasUrls === 'object') {
+          const cleaned: Record<string, string> = {};
+          Object.entries(data.userGasUrls).forEach(([k, v]) => {
+            const val = String(v || '').trim();
+            if (val && isValidGasWebAppUrl(val)) {
+              cleaned[k] = val;
+            }
+          });
+          cachedServerUserGasUrls = cleaned;
+        }
+        serverConfigLoadedSuccessfully = true;
+      }
+    } catch {
+      // Allow retry on next modal open if offline or transient network error
+    } finally {
+      serverConfigInFlightPromise = null;
+    }
+  })();
+  await serverConfigInFlightPromise;
 }
 
 export async function resolveVisitEmailGasConfig(
@@ -334,9 +393,10 @@ export async function resolveVisitEmailGasConfig(
 ): Promise<ResolvedVisitEmailGasConfig> {
   await fetchServerEmailConfigOnce();
   const personalProfile = resolvePersonalSenderProfile(senderIdentityName);
-  const personalGasUrl = getPersonalVisitEmailGasUrl(personalProfile);
+  const optedOut = isPersonalVisitEmailOptedOut(personalProfile);
+  const personalGasUrl = optedOut ? '' : getPersonalVisitEmailGasUrl(personalProfile);
   const defaultGasUrl = getConfiguredVisitEmailGasUrl(null);
-  const isUsingPersonalGas = Boolean(personalProfile && personalGasUrl);
+  const isUsingPersonalGas = Boolean(personalProfile && personalGasUrl && !optedOut);
 
   return {
     url: isUsingPersonalGas ? personalGasUrl : defaultGasUrl,
@@ -377,9 +437,13 @@ export function setConfiguredVisitEmailGasUrl(
   }
 }
 
-export async function checkVisitEmailBackendStatus(url: string): Promise<VisitEmailBackendStatus> {
+export async function checkVisitEmailBackendStatus(
+  url: string,
+  profileKey?: string
+): Promise<VisitEmailBackendStatus> {
   const cleanUrl = String(url || '').trim();
-  if (!isValidGasWebAppUrl(cleanUrl)) {
+  const useProxy = isServerProxyEmailUrl(cleanUrl);
+  if (!useProxy && !isValidGasWebAppUrl(cleanUrl)) {
     return {
       ok: false,
       emailSenderReady: false,
@@ -392,15 +456,25 @@ export async function checkVisitEmailBackendStatus(url: string): Promise<VisitEm
   const timer = controller ? setTimeout(() => controller.abort(), 12_000) : null;
 
   try {
-    const sep = cleanUrl.includes('?') ? '&' : '?';
-    const res = await fetch(`${cleanUrl}${sep}action=emailStatus&t=${Date.now()}`, {
-      method: 'GET',
-      mode: 'cors',
-      credentials: 'omit',
-      redirect: 'follow',
-      cache: 'no-store',
-      signal: controller ? controller.signal : undefined,
-    });
+    const res = useProxy
+      ? await fetch(
+          `/api/email/config?ping=1&profileKey=${encodeURIComponent(profileKey || 'regional')}&t=${Date.now()}`,
+          {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'X-FMCU-Client': '1' },
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+          }
+        )
+      : await fetch(`${cleanUrl}${cleanUrl.includes('?') ? '&' : '?'}action=emailStatus&t=${Date.now()}`, {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+          redirect: 'follow',
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined,
+        });
     if (!res.ok) {
       return {
         ok: false,
@@ -1430,6 +1504,8 @@ export async function sendVisitReportEmail(params: {
   senderName?: string;
   replyTo?: string;
   senderEmailDisplay?: string;
+  senderProfileKey?: string;
+  forceRegional?: boolean;
   syncResult?: GDriveSyncResult | null;
   onStageChange?: (stage: string) => void;
 }): Promise<VisitEmailSendResult> {
@@ -1446,6 +1522,8 @@ export async function sendVisitReportEmail(params: {
     senderName,
     replyTo,
     senderEmailDisplay,
+    senderProfileKey,
+    forceRegional,
     syncResult,
     onStageChange,
   } = params;
@@ -1457,7 +1535,8 @@ export async function sendVisitReportEmail(params: {
   ).trim();
 
   const cleanUrl = String(gasUrl || '').trim();
-  if (!isValidGasWebAppUrl(cleanUrl)) {
+  const useServerProxy = isServerProxyEmailUrl(cleanUrl);
+  if (!useServerProxy && !isValidGasWebAppUrl(cleanUrl)) {
     throw new Error(
       'URL Google Apps Script Email Sender belum dikonfigurasi. Klik ikon pengaturan (⚙) untuk menghubungkan backend email regional.bestie@familymartindonesia.com.'
     );
@@ -1477,17 +1556,18 @@ export async function sendVisitReportEmail(params: {
     throw new Error('Minimal satu alamat penerima (To) yang valid harus diisi.');
   }
 
-  // Pastikan di mobile ukuran PDF lampiran selalu ringkas agar upload cepat & stabil
+  // Pastikan di mobile (atau saat lewat Vercel Server Proxy 4.5 MB limit) ukuran PDF lampiran selalu ringkas
   let workingAttachments = [...attachments];
   const tempBlobUrlsToRevoke: string[] = [];
   const isMobile = isMobileDeviceBrowser();
   const pdfIdx = workingAttachments.findIndex((a) => a.id === 'pdf-report');
+  const preSendPdfThreshold = useServerProxy ? 2.6 * 1024 * 1024 : 3.8 * 1024 * 1024;
   if (
-    isMobile &&
+    (isMobile || useServerProxy) &&
     pdfIdx >= 0 &&
-    workingAttachments[pdfIdx].sizeBytes > 3.8 * 1024 * 1024
+    workingAttachments[pdfIdx].sizeBytes > preSendPdfThreshold
   ) {
-    onStageChange?.('Mengoptimalkan ukuran PDF agar pengiriman di mobile lebih cepat...');
+    onStageChange?.('Mengoptimalkan ukuran PDF agar pengiriman cepat & aman...');
     try {
       const lighterPdf = await preparePdfReportAttachment(report, null, true);
       tempBlobUrlsToRevoke.push(lighterPdf.blobUrl);
@@ -1495,7 +1575,7 @@ export async function sendVisitReportEmail(params: {
         workingAttachments[pdfIdx] = lighterPdf;
       }
     } catch (e) {
-      console.warn('Mobile pre-send PDF compression skipped:', e);
+      console.warn('Pre-send PDF compression skipped:', e);
     }
   }
 
@@ -1516,9 +1596,15 @@ export async function sendVisitReportEmail(params: {
       ? `${normalizedPlainBody}\n\nCA Assignment Store (Feedback Perbaikan): ${resolvedCaUrl}`
       : normalizedPlainBody;
 
+  // Idempotency key: identical across XHR fallback and mobile auto-compression retry so GAS never sends duplicate emails
+  const requestId = `em_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+
   const buildPayloadString = (atts: PreparedEmailAttachment[]) =>
     JSON.stringify({
       action: 'sendVisitEmail',
+      requestId,
+      senderProfileKey: senderProfileKey || undefined,
+      forceRegional: Boolean(forceRegional),
       trialMode,
       senderName: effectiveSenderName,
       replyTo: effectiveReplyTo,
@@ -1533,6 +1619,7 @@ export async function sendVisitReportEmail(params: {
         base64: att.base64,
       })),
       metadata: {
+        requestId,
         storeCode: report.storeCode || '',
         storeName: report.storeName || '',
         visitDate: report.visitDate || '',
@@ -1540,6 +1627,36 @@ export async function sendVisitReportEmail(params: {
         agendaId: report.agendaId || '',
       },
     });
+
+  const postToSelectedBackend = async (bodyStr: string): Promise<any> => {
+    if (!useServerProxy) {
+      return postJsonToGas(cleanUrl, bodyStr, 150_000);
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 60_000) : null;
+    try {
+      const res = await fetch('/api/email/send', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-FMCU-Client': '1',
+        },
+        body: bodyStr,
+        signal: controller ? controller.signal : undefined,
+      });
+      if (res.status === 413) {
+        throw new Error('PAYLOAD_TOO_LARGE_PROXY');
+      }
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(json?.error || json?.message || `Server proxy email error (HTTP ${res.status}).`);
+      }
+      return json;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
 
   const payloadString = buildPayloadString(workingAttachments);
   const payloadSizeLabel = formatFileSize(payloadString.length);
@@ -1550,21 +1667,23 @@ export async function sendVisitReportEmail(params: {
   try {
     let json: any;
     try {
-      json = await postJsonToGas(cleanUrl, payloadString, 150_000);
+      json = await postToSelectedBackend(payloadString);
     } catch (firstErr: any) {
-      // Jika gagal karena timeout/upload besar & PDF masih > 2 MB, kompres ulang otomatis lalu coba sekali lagi
+      // Jika gagal karena timeout/upload besar & PDF masih > 1.5 MB, kompres ulang otomatis lalu coba sekali lagi (dengan requestId sama!)
       const pdfIndex = workingAttachments.findIndex((a) => a.id === 'pdf-report');
       const canRetryLighter =
         pdfIndex >= 0 &&
-        workingAttachments[pdfIndex].sizeBytes > 2 * 1024 * 1024 &&
+        workingAttachments[pdfIndex].sizeBytes > 1.5 * 1024 * 1024 &&
         (firstErr?.name === 'AbortError' ||
-          /terputus|failed to fetch|load failed|network/i.test(String(firstErr?.message || '')));
+          /PAYLOAD_TOO_LARGE_PROXY|terputus|failed to fetch|load failed|network/i.test(
+            String(firstErr?.message || '')
+          ));
 
       if (!canRetryLighter) {
         throw firstErr;
       }
 
-      onStageChange?.('Mengompres PDF lebih ringan untuk koneksi mobile & mencoba kirim ulang...');
+      onStageChange?.('Mengompres PDF lebih ringan & mencoba kirim ulang...');
       const lighterPdf = await preparePdfReportAttachment(report, null, true);
       tempBlobUrlsToRevoke.push(lighterPdf.blobUrl);
       if (lighterPdf.sizeBytes > 0 && lighterPdf.sizeBytes < workingAttachments[pdfIndex].sizeBytes) {
@@ -1574,7 +1693,7 @@ export async function sendVisitReportEmail(params: {
       onStageChange?.(
         `Mengirim ulang (${formatFileSize(retryBody.length)}) via ${effectiveSenderDisplay}...`
       );
-      json = await postJsonToGas(cleanUrl, retryBody, 150_000);
+      json = await postToSelectedBackend(retryBody);
     }
 
     if (!json || json.ok !== true || json.status !== 'SENT') {

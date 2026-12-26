@@ -1,7 +1,29 @@
+import { applyStrictCors, isTrustedBrowserRequest } from '../_lib/auth';
+
 const FIRESTORE_CONFIG_DOC_URL =
   'https://firestore.googleapis.com/v1/projects/nso-system/databases/(default)/documents/app_config/monitoring_sheet_v1';
 
 const GAS_WEBAPP_REGEX = /^https:\/\/script\.google\.com\/macros\/s\/[a-zA-Z0-9_-]+\/exec(\?.*)?$/i;
+
+const ALLOWED_EVENTS = new Set<string>([
+  'ping',
+  'status',
+  'agenda_created',
+  'agendas_batch_created',
+  'agenda_updated',
+  'agenda_deleted',
+  'schedules_synced',
+  'visit_draft_updated',
+  'visit_attendance',
+  'visit_kendala',
+  'agenda_kendala',
+  'visit_reschedule',
+  'visit_submitted',
+  'visit_updated',
+  'nso_exported',
+  'nso_updated',
+  'trigger_full_sync',
+]);
 
 let cachedFirestoreWebhookUrl = '';
 let cachedFirestoreFetchedAt = 0;
@@ -31,13 +53,14 @@ async function fetchSharedWebhookFromFirestore(force = false): Promise<string> {
   return cachedFirestoreWebhookUrl;
 }
 
-async function resolveTargetWebhook(explicitOverride?: string, forceFresh = false): Promise<{
+/**
+ * Resolve ONLY server-trusted webhook targets (Vercel Env > Firestore app_config).
+ * NEVER accepts arbitrary caller-supplied URLs on POST (closes GOOGLE_SHEETS_WEBHOOK_SECRET exfiltration!).
+ */
+async function resolveServerTrustedWebhook(forceFresh = false): Promise<{
   url: string;
-  source: 'override' | 'env' | 'firestore' | 'none';
+  source: 'env' | 'firestore' | 'none';
 }> {
-  if (explicitOverride && isValidGasUrl(explicitOverride)) {
-    return { url: explicitOverride.trim(), source: 'override' };
-  }
   const envUrl = String(
     process.env.MONITORING_SHEET_WEBHOOK_URL ||
       process.env.VITE_MONITORING_SHEET_WEBHOOK_URL ||
@@ -55,20 +78,23 @@ async function resolveTargetWebhook(explicitOverride?: string, forceFresh = fals
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  const corsAllowed = applyStrictCors(req, res, 'GET, POST, OPTIONS');
+  if (!corsAllowed) {
+    res.status(403).json({ ok: false, message: 'Origin tidak diizinkan.' });
+    return;
+  }
 
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;
   }
 
-  // GET /api/sheets/sync -> check configuration & optionally ping GAS Web App live
+  res.setHeader('Cache-Control', 'no-store');
+
+  // GET /api/sheets/sync -> check configuration & optionally ping GAS Web App live (NEVER leaks raw webhookUrl publicly!)
   if (req.method === 'GET') {
-    const queryWebhook = typeof req.query?.webhookUrl === 'string' ? req.query.webhookUrl.trim() : '';
     const shouldPing = req.query?.ping === '1' || req.query?.ping === 'true';
-    const resolved = await resolveTargetWebhook(queryWebhook, true);
+    const resolved = await resolveServerTrustedWebhook(true);
 
     if (!resolved.url) {
       res.status(200).json({
@@ -76,7 +102,6 @@ export default async function handler(req: any, res: any) {
         configured: false,
         online: false,
         source: 'none',
-        webhookUrl: '',
         message: 'MONITORING_SHEET_WEBHOOK_URL belum dikonfigurasi.',
       });
       return;
@@ -87,7 +112,6 @@ export default async function handler(req: any, res: any) {
         ok: true,
         configured: true,
         source: resolved.source,
-        webhookUrl: resolved.url,
       });
       return;
     }
@@ -118,7 +142,6 @@ export default async function handler(req: any, res: any) {
         configured: true,
         online: isOnline,
         source: resolved.source,
-        webhookUrl: resolved.url,
         version: parsed?.version || '1.0.0',
         service: parsed?.service || '',
         spreadsheetId: parsed?.spreadsheetId || '',
@@ -135,7 +158,6 @@ export default async function handler(req: any, res: any) {
         configured: true,
         online: false,
         source: resolved.source,
-        webhookUrl: resolved.url,
         message: err?.message || 'Gagal menghubungi Google Apps Script MonitoringAutoSync.gs.',
       });
       return;
@@ -147,11 +169,14 @@ export default async function handler(req: any, res: any) {
     return;
   }
 
+  if (!isTrustedBrowserRequest(req)) {
+    res.status(401).json({ ok: false, message: 'Permintaan tidak terotorisasi.' });
+    return;
+  }
+
   try {
-    const rawBody = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
-    const overrideUrl = typeof rawBody.webhookUrl === 'string' ? rawBody.webhookUrl.trim() : '';
-    const resolved = await resolveTargetWebhook(overrideUrl, false);
-    const secret = process.env.GOOGLE_SHEETS_WEBHOOK_SECRET;
+    const rawBody = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
+    const resolved = await resolveServerTrustedWebhook(false);
 
     if (!resolved.url) {
       res.status(200).json({
@@ -162,18 +187,28 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
-    // Strip internal routing field before forwarding to GAS
+    // Strip any caller-supplied routing or secret fields — server controls target & secret exclusively!
     const cleanPayload = { ...rawBody };
     delete cleanPayload.webhookUrl;
+    delete cleanPayload.secret;
 
-    const isMonitoringEvent = Boolean(cleanPayload && typeof cleanPayload.event === 'string');
-    const forwardBody = isMonitoringEvent ? cleanPayload : { secret, payload: cleanPayload };
+    const eventName = String(cleanPayload.event || cleanPayload.action || '').trim();
+    if (!eventName || !ALLOWED_EVENTS.has(eventName)) {
+      res.status(400).json({ ok: false, message: 'Event monitoring tidak valid.' });
+      return;
+    }
+
+    const secret = String(
+      process.env.MONITORING_WEBHOOK_SECRET || process.env.GOOGLE_SHEETS_WEBHOOK_SECRET || ''
+    ).trim();
+
+    const forwardBody = secret ? { ...cleanPayload, secret } : cleanPayload;
     const sep = resolved.url.includes('?') ? '&' : '?';
 
     const response = await fetch(`${resolved.url}${sep}t=${Date.now()}`, {
       method: 'POST',
       redirect: 'follow',
-      headers: { 'content-type': isMonitoringEvent ? 'text/plain;charset=utf-8' : 'application/json' },
+      headers: { 'content-type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(forwardBody),
     });
 
@@ -194,13 +229,11 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
-    const gasOk = Boolean(
-      gasJson && (gasJson.status === 'SUCCESS' || gasJson.ok === true)
-    );
+    const gasOk = Boolean(gasJson && (gasJson.status === 'SUCCESS' || gasJson.ok === true));
     res.status(200).json({
       ok: gasOk,
       status: gasJson?.status || (gasOk ? 'SUCCESS' : 'ERROR'),
-      event: gasJson?.event || cleanPayload.event || '',
+      event: gasJson?.event || eventName,
       result: gasJson?.result || gasJson?.summary || null,
       message: gasJson?.message || (gasOk ? 'Synced' : 'GAS mengembalikan error.'),
     });

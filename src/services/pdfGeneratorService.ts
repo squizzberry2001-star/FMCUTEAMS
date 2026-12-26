@@ -130,8 +130,11 @@ async function loadImageViaElementAsBase64(url: string, timeoutMs = 8_000): Prom
         canvas.height = img.naturalHeight || img.height;
         const ctx = canvas.getContext('2d');
         if (ctx && canvas.width > 0 && canvas.height > 0) {
+          const isPngAsset = /\.png(\?|#|$)/i.test(url);
           ctx.drawImage(img, 0, 0);
-          const b64 = canvas.toDataURL('image/jpeg', 0.9);
+          const b64 = isPngAsset
+            ? canvas.toDataURL('image/png')
+            : canvas.toDataURL('image/jpeg', 0.9);
           canvas.width = 0;
           canvas.height = 0;
           finish(b64);
@@ -813,7 +816,12 @@ export async function generatePdfDoc(
   if (coverB64) {
     try {
       // Natural 3.059:1 aspect ratio of COVER1.jpg (320mm x 105mm)
-      doc.addImage(coverB64, 'JPEG', 0, 0, 320, 105, undefined, 'MEDIUM');
+      const coverFmt = coverB64.startsWith('data:image/png')
+        ? 'PNG'
+        : coverB64.startsWith('data:image/webp')
+          ? 'WEBP'
+          : 'JPEG';
+      doc.addImage(coverB64, coverFmt, 0, 0, 320, 105, undefined, 'MEDIUM');
     } catch (e) {
       console.warn('Cover image error:', e);
     }
@@ -834,7 +842,7 @@ export async function generatePdfDoc(
   doc.setLineWidth(0.6);
   doc.line(12, 129, 65, 129);
 
-  // Left Metadata (Nama Visitor, Store, Store Head)
+  // Left Metadata (Nama Visitor, Store, Store Head) - clamped to maxWidth=118mm so it never overlaps right card
   const leftRows = [
     { label: 'Nama Visitor', value: report.visitorName || '-', y: 143, size: 11 },
     { label: 'Nama Store', value: report.storeName || '-', y: 152, size: 11 },
@@ -850,7 +858,10 @@ export async function generatePdfDoc(
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text(sanitizePdfText(row.value), 56, row.y);
+    const safeVal = sanitizePdfText(row.value);
+    const wrapped = doc.splitTextToSize(safeVal, 118);
+    const displayLine = wrapped.length > 1 ? `${String(wrapped[0]).replace(/\s+$/, '')}...` : wrapped[0] || '-';
+    doc.text(displayLine, 56, row.y);
   });
 
   // Right Metadata Card
@@ -860,11 +871,11 @@ export async function generatePdfDoc(
   doc.roundedRect(180, 133, 130, 42, 3, 3, 'FD');
 
   const rightMeta = [
-    { label: 'TANGGAL VISIT', value: visitDateText, x: 188, y: 140.5 },
-    { label: 'KODE TOKO', value: report.storeCode || '-', x: 253, y: 140.5 },
-    { label: 'TIPE TOKO', value: report.storeType || 'CVS', x: 188, y: 154 },
-    { label: 'AREA MANAGER', value: report.areaManager || '-', x: 253, y: 154 },
-    { label: 'REGIONAL MANAGER', value: report.regionalManager || 'Novy Rusnani', x: 188, y: 167.5 }
+    { label: 'TANGGAL VISIT', value: visitDateText, x: 188, y: 140.5, maxW: 60 },
+    { label: 'KODE TOKO', value: report.storeCode || '-', x: 253, y: 140.5, maxW: 52 },
+    { label: 'TIPE TOKO', value: report.storeType || 'CVS', x: 188, y: 154, maxW: 60 },
+    { label: 'AREA MANAGER', value: report.areaManager || '-', x: 253, y: 154, maxW: 52 },
+    { label: 'REGIONAL MANAGER', value: report.regionalManager || 'Novy Rusnani', x: 188, y: 167.5, maxW: 115 }
   ];
 
   rightMeta.forEach((m) => {
@@ -876,7 +887,10 @@ export async function generatePdfDoc(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(sanitizePdfText(m.value), m.x, m.y + 4.8);
+    const safeMVal = sanitizePdfText(m.value);
+    const mLines = doc.splitTextToSize(safeMVal, m.maxW);
+    const mDisplay = mLines.length > 1 ? `${String(mLines[0]).replace(/\s+$/, '')}...` : mLines[0] || '-';
+    doc.text(mDisplay, m.x, m.y + 4.8);
   });
 
   drawPageFooter(doc, watermarkB64);
@@ -984,48 +998,58 @@ export async function generatePdfDoc(
   }
 
   // ========================================================================
-  // PAGE 3: GENERAL INFORMATION (Store Crew Table)
+  // PAGE 3: GENERAL INFORMATION (Store Crew Table - Auto-Paginated)
   // ========================================================================
-  doc.addPage([320, 180], 'landscape');
-  doc.setFillColor(255, 255, 255);
-  doc.rect(0, 0, 320, 180, 'F');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
-  doc.setTextColor(15, 23, 42);
-  doc.text('General Information (Store Crew)', 12, 23);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text('Hari, Tanggal Visit :', 12, 33);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(dayDateText, 48, 33);
-
-  doc.setDrawColor(0, 153, 166);
-  doc.setLineWidth(0.35);
-  doc.line(12, 38, 308, 38);
-
   const tableX = 12;
-  let tableY = 46;
   const colW1 = 60;
   const colW2 = 186;
   const colW3 = 50;
   const headerH = 11;
+  const rowH = 11.2;
+  const maxTableY = 166;
 
-  doc.setFillColor(15, 23, 42);
-  doc.roundedRect(tableX, tableY, colW1 + colW2 + colW3, headerH, 2, 2, 'F');
-  doc.rect(tableX, tableY + 5, colW1 + colW2 + colW3, headerH - 5, 'F');
+  const startCrewPage = (isContinuation = false) => {
+    doc.addPage([320, 180], 'landscape');
+    doc.setFillColor(255, 255, 255);
+    doc.rect(0, 0, 320, 180, 'F');
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(255, 255, 255);
-  doc.text('ROLE / JABATAN', tableX + 6, tableY + 7.2);
-  doc.text('NAMA PERSONEL', tableX + colW1 + 6, tableY + 7.2);
-  doc.text('JOB LEVEL', tableX + colW1 + colW2 + colW3 / 2, tableY + 7.2, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      isContinuation ? 'General Information (Store Crew - Lanjutan)' : 'General Information (Store Crew)',
+      12,
+      23
+    );
 
-  tableY += headerH;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Hari, Tanggal Visit :', 12, 33);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(dayDateText, 48, 33);
+
+    doc.setDrawColor(0, 153, 166);
+    doc.setLineWidth(0.35);
+    doc.line(12, 38, 308, 38);
+
+    const startY = 46;
+    doc.setFillColor(15, 23, 42);
+    doc.roundedRect(tableX, startY, colW1 + colW2 + colW3, headerH, 2, 2, 'F');
+    doc.rect(tableX, startY + 5, colW1 + colW2 + colW3, headerH - 5, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text('ROLE / JABATAN', tableX + 6, startY + 7.2);
+    doc.text('NAMA PERSONEL', tableX + colW1 + 6, startY + 7.2);
+    doc.text('JOB LEVEL', tableX + colW1 + colW2 + colW3 / 2, startY + 7.2, { align: 'center' });
+
+    return startY + headerH;
+  };
+
+  let tableY = startCrewPage(false);
   const crewRows = (report.crews && report.crews.length > 0)
     ? report.crews
     : [
@@ -1035,8 +1059,12 @@ export async function generatePdfDoc(
         { id: '4', role: 'Crew Store 2', name: '-', jobLevel: 'MG1' }
       ];
 
-  const rowH = 11.5;
   crewRows.forEach((crew, idx) => {
+    if (tableY + rowH > maxTableY) {
+      drawPageFooter(doc, watermarkB64);
+      tableY = startCrewPage(true);
+    }
+
     doc.setFillColor(idx % 2 === 0 ? 255 : 248, idx % 2 === 0 ? 255 : 250, idx % 2 === 0 ? 255 : 252);
     doc.rect(tableX, tableY, colW1 + colW2 + colW3, rowH, 'F');
 
@@ -1082,52 +1110,102 @@ export async function generatePdfDoc(
 
     const stripHtmlClean = (val: any) => sanitizePdfText(val, '-');
 
-    const measureBox = (text: string, isBold: boolean = false) => {
+    const measureBox = (text: string, isBold: boolean = false, compactTier: 0 | 1 | 2 = 0) => {
       const str = stripHtmlClean(text);
-      let fontSize = isBold ? 8.0 : 7.6;
+      let fontSize = compactTier === 2 ? (isBold ? 5.8 : 5.4) : compactTier === 1 ? (isBold ? 6.5 : 6.1) : (isBold ? 8.0 : 7.6);
       doc.setCharSpace(0);
       doc.setFont('helvetica', isBold ? 'bold' : 'normal');
       doc.setFontSize(fontSize);
       let lines = doc.splitTextToSize(str, contentW);
 
-      if (lines.length > 4) {
-        fontSize = isBold ? 7.2 : 6.8;
-        doc.setFontSize(fontSize);
-        lines = doc.splitTextToSize(str, contentW);
+      if (compactTier === 0) {
+        if (lines.length > 4) {
+          fontSize = isBold ? 7.2 : 6.8;
+          doc.setFontSize(fontSize);
+          lines = doc.splitTextToSize(str, contentW);
+        }
+        if (lines.length > 7) {
+          fontSize = isBold ? 6.6 : 6.1;
+          doc.setFontSize(fontSize);
+          lines = doc.splitTextToSize(str, contentW);
+        }
       }
-      if (lines.length > 7) {
-        fontSize = isBold ? 6.6 : 6.1;
+      if (lines.length > 12) {
+        fontSize = Math.min(fontSize, isBold ? 5.6 : 5.3);
         doc.setFontSize(fontSize);
         lines = doc.splitTextToSize(str, contentW);
       }
 
-      const lineH = fontSize * 0.42;
+      const lineH = fontSize * (compactTier === 2 ? 0.37 : 0.42);
       const titleH = 4.0;
       const neededH = Math.max(
-        titleH + lines.length * lineH + 2.6,
-        8.2 + Math.max(0, lines.length - 1) * lineH + 2.4
+        titleH + lines.length * lineH + 2.4,
+        8.0 + Math.max(0, lines.length - 1) * lineH + 2.2
       );
 
       return { fontSize, lineH, lines, neededH };
     };
 
-    const measureCard = (obs: ObservationFinding) => {
-      const fTemuan = measureBox(obs.auditFinding, true);
-      const fDampak = measureBox(obs.operationalImpact, false);
-      const row1H = Math.max(18, Math.max(fTemuan.neededH, fDampak.neededH));
+    const measureCard = (obs: ObservationFinding, compactTier: 0 | 1 | 2 = 0) => {
+      const fTemuan = measureBox(obs.auditFinding, true, compactTier);
+      const fDampak = measureBox(obs.operationalImpact, false, compactTier);
+      const row1H = Math.max(compactTier === 2 ? 12 : 18, Math.max(fTemuan.neededH, fDampak.neededH));
 
-      const fIdeal = measureBox(obs.idealCondition, false);
-      const fTindakan = measureBox(obs.actionPlan, true);
-      const row2H = Math.max(15, Math.max(fIdeal.neededH, fTindakan.neededH));
+      const fIdeal = measureBox(obs.idealCondition, false, compactTier);
+      const fTindakan = measureBox(obs.actionPlan, true, compactTier);
+      const row2H = Math.max(compactTier === 2 ? 12 : 15, Math.max(fIdeal.neededH, fTindakan.neededH));
 
-      const fPenyebab = measureBox(obs.rootCause, false);
-      const fHasil = measureBox(obs.expectedResult, false);
-      const row3H = Math.max(15, Math.max(fPenyebab.neededH, fHasil.neededH));
+      const fPenyebab = measureBox(obs.rootCause, false, compactTier);
+      const fHasil = measureBox(obs.expectedResult, false, compactTier);
+      const row3H = Math.max(compactTier === 2 ? 12 : 15, Math.max(fPenyebab.neededH, fHasil.neededH));
 
       const headerH = 8.5;
       const cardH = headerH + 2 + row1H + 2 + row2H + 2 + row3H + 2;
 
       return { cardH, row1H, row2H, row3H, fTemuan, fDampak, fIdeal, fTindakan, fPenyebab, fHasil };
+    };
+
+    const measureCardFit = (obs: ObservationFinding) => {
+      let measured = measureCard(obs, 0);
+      if (measured.cardH > 144) {
+        measured = measureCard(obs, 1);
+      }
+      if (measured.cardH > 144) {
+        measured = measureCard(obs, 2);
+      }
+      // Final safety clamp: prevent overflow beyond 144mm single-card budget by truncating excess lines with ellipsis
+      if (measured.cardH > 144) {
+        const maxPerRow = 42;
+        const clampBox = (box: ReturnType<typeof measureBox>) => {
+          const maxLines = Math.max(3, Math.floor((maxPerRow - 7.5) / box.lineH));
+          if (box.lines.length <= maxLines) return box;
+          const trimmed = box.lines.slice(0, maxLines);
+          trimmed[trimmed.length - 1] = `${String(trimmed[trimmed.length - 1]).replace(/\s+$/, '')}...`;
+          return { ...box, lines: trimmed, neededH: Math.min(box.neededH, maxPerRow) };
+        };
+        const fTemuan = clampBox(measured.fTemuan);
+        const fDampak = clampBox(measured.fDampak);
+        const fIdeal = clampBox(measured.fIdeal);
+        const fTindakan = clampBox(measured.fTindakan);
+        const fPenyebab = clampBox(measured.fPenyebab);
+        const fHasil = clampBox(measured.fHasil);
+        const row1H = Math.min(maxPerRow, Math.max(12, Math.max(fTemuan.neededH, fDampak.neededH)));
+        const row2H = Math.min(maxPerRow, Math.max(12, Math.max(fIdeal.neededH, fTindakan.neededH)));
+        const row3H = Math.min(maxPerRow, Math.max(12, Math.max(fPenyebab.neededH, fHasil.neededH)));
+        return {
+          cardH: 8.5 + 2 + row1H + 2 + row2H + 2 + row3H + 2,
+          row1H,
+          row2H,
+          row3H,
+          fTemuan,
+          fDampak,
+          fIdeal,
+          fTindakan,
+          fPenyebab,
+          fHasil,
+        };
+      }
+      return measured;
     };
 
     const renderCard = (obs: ObservationFinding, obsIndex: number, cardY: number, cardData: any) => {
@@ -1282,13 +1360,13 @@ export async function generatePdfDoc(
       doc.setTextColor(100, 116, 139);
       doc.text('Ringkasan observasi dan rencana tindak lanjut perbaikan toko', 12, 21.5);
 
-      const card1 = measureCard(obsList[i]);
+      const card1 = measureCardFit(obsList[i]);
       const hasNext = i + 1 < totalObs;
       let card2 = null;
       let putTwoOnPage = false;
 
       if (hasNext) {
-        card2 = measureCard(obsList[i + 1]);
+        card2 = measureCardFit(obsList[i + 1]);
         if (card1.cardH + 4 + card2.cardH <= 144) {
           putTwoOnPage = true;
         }
@@ -2274,11 +2352,14 @@ export async function syncReportToGoogleDrive(
     resolvedCaUrl.includes('drive.google.com/file');
 
   if (!isDirectFileUrl && report.storeCode) {
+    const caController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const caTimer = caController ? setTimeout(() => caController.abort(), 30_000) : null;
     try {
       onProgress?.(15, 'Mempersiapkan link langsung Google Spreadsheet CA Toko...');
       const caRes = await fetch(FMCU_REPORT_GAS_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        signal: caController?.signal,
         body: JSON.stringify({
           action: 'createCaSpreadsheet',
           report: {
@@ -2303,6 +2384,8 @@ export async function syncReportToGoogleDrive(
       }
     } catch (err) {
       console.warn('Pre-fetch CA spreadsheet error:', err);
+    } finally {
+      if (caTimer) clearTimeout(caTimer);
     }
   }
 
@@ -2359,19 +2442,48 @@ export async function syncReportToGoogleDrive(
     sendEmail: false
   };
 
-  const response = await fetch(FMCU_REPORT_GAS_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8'
-    },
-    body: JSON.stringify(payload)
-  });
-
-  if (!response.ok) {
-    throw new Error(`Google Apps Script error: ${response.statusText}`);
+  const uploadController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const uploadTimer = uploadController ? setTimeout(() => uploadController.abort(), 120_000) : null;
+  let response: Response;
+  try {
+    response = await fetch(FMCU_REPORT_GAS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8'
+      },
+      signal: uploadController?.signal,
+      body: JSON.stringify(payload)
+    });
+  } catch (netErr: any) {
+    if (netErr?.name === 'AbortError') {
+      throw new Error('Upload ke Google Drive timeout (>120 detik). Pastikan koneksi stabil lalu klik Coba Lagi.');
+    }
+    throw new Error(
+      netErr?.message || 'Koneksi ke Google Drive terputus saat mengunggah laporan. Silakan klik Coba Lagi.'
+    );
+  } finally {
+    if (uploadTimer) clearTimeout(uploadTimer);
   }
 
-  const result = await response.json();
+  if (!response.ok) {
+    throw new Error(`Google Apps Script gagal merespons (HTTP ${response.status} ${response.statusText}).`);
+  }
+
+  let result: any;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error('Respon server Google Drive tidak valid (bukan JSON). Silakan coba ulang.');
+  }
+
+  if (!result || result.status !== 'SUCCESS') {
+    throw new Error(
+      result?.message ||
+        result?.error ||
+        'Google Drive mengembalikan status gagal. Berkas belum tersimpan di Google Drive.'
+    );
+  }
+
   onProgress?.(100, 'Berhasil disinkronkan ke Google Drive Toko!');
 
   if (result.caSpreadsheetUrl) {
@@ -2380,7 +2492,7 @@ export async function syncReportToGoogleDrive(
   }
 
   const syncRes: GDriveSyncResult = {
-    success: result.status === 'SUCCESS',
+    success: true,
     pdfUrl: result.pdfUrl,
     qscPdfUrl: result.qscPdfUrl,
     caSpreadsheetUrl: result.caSpreadsheetUrl,

@@ -99,4 +99,5 @@ export interface VisitReportData {
   deletedObsIds?: string[];
   deletedPhotoIds?: string[];
   deletedCrewIds?: string[];
+  qscDeletedAtMs?: number;
 }

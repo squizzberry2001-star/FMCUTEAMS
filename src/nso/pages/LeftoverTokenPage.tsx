@@ -74,9 +74,24 @@ export default function LeftoverProductPage() {
   }
 
   useEffect(() => {
-    load();
-    const unsubscribe = subscribeReportByToken(token, () => load(true));
-    return unsubscribe;
+    let receivedSnapshot = false;
+    const unsubscribe = subscribeReportByToken(token, (liveReport) => {
+      if (!liveReport) return;
+      const isInitial = !receivedSnapshot;
+      receivedSnapshot = true;
+      if (!isInitial && Date.now() < ignoreRealtimeUntilRef.current) return;
+      const synced = syncCrewDependentRows(liveReport);
+      setReport(synced);
+      lastSnapshotRef.current = JSON.stringify(synced);
+      setStatus(isInitial ? 'Input sisa produk siap.' : 'Data realtime terupdate dari Firebase.');
+    });
+    const fallbackTimer = window.setTimeout(() => {
+      if (!receivedSnapshot) void load(false);
+    }, 3500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
+    };
   }, [token]);
 
   useEffect(() => {

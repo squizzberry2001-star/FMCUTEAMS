@@ -154,7 +154,10 @@ interface AutoResizeTextareaProps {
 function isRichHtmlEmpty(raw?: string): boolean {
   if (!raw) return true;
   if (/<img\b/i.test(raw) || /<li\b/i.test(raw)) return false;
-  return raw.replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').trim() === '';
+  return raw
+    .replace(/<\/?(b|i|u|strong|em|ul|ol|li|p|div|br|span)(\s[^>]*)?>/gi, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim() === '';
 }
 
 const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
@@ -206,8 +209,8 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
       .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
       .replace(/(?<!\*)\*([^*<>\n]+?)\*(?!\*)/g, '<i>$1</i>');
 
-    // If string already contains HTML tags (e.g. <b>, <i>, <ul>, <ol>, <li>, <div>, <p>, <br>)
-    if (/<(b|i|u|strong|em|ul|ol|li|p|div|br)[\s\S]*>/i.test(html)) {
+    // If string already contains real HTML formatting tags (never treat math comparisons like "< 4°C >" as HTML!)
+    if (/<\/?(b|i|u|strong|em|ul|ol|li|p|div|br|span)(\s[^>]*)?>/i.test(html)) {
       return html;
     }
 
@@ -1459,8 +1462,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const savedGps = localStorage.getItem('fmcu_live_gps') || '-6.2293, 106.8256';
     const initialInTime = agenda.actualIn || '';
     const initialOutTime = agenda.actualOut || '';
-    const resolvedVisitorName = user?.name || agenda.pic || 'Marisa Giselina';
-    const resolvedVisitDate = agenda.date || new Date().toISOString().split('T')[0];
+    const isAdminOrExecViewer = user?.role === 'admin' || user?.role === 'executive';
+    const resolvedVisitorName = isAdminOrExecViewer
+      ? agenda.pic || user?.name || 'Marisa Giselina'
+      : user?.name || agenda.pic || 'Marisa Giselina';
+    const resolvedVisitDate = agenda.date || getTodayWibYmd();
 
     const bestLocal = findBestLocalVisitReport(agenda.id, {
       visitDate: resolvedVisitDate,
@@ -1479,7 +1485,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         actualIn: agenda.actualIn || parsed.actualIn || initialInTime,
         actualOut: agenda.actualOut || parsed.actualOut || initialOutTime,
         actualInSubmitted: Boolean(agenda.actualIn || parsed.actualIn),
-        visitorName: resolvedVisitorName || parsed.visitorName || 'Marisa Giselina',
+        visitorName: isAdminOrExecViewer
+          ? parsed.visitorName || agenda.pic || resolvedVisitorName
+          : resolvedVisitorName || parsed.visitorName || 'Marisa Giselina',
         storeName: parsed.storeName !== undefined ? parsed.storeName : resolvedStoreName,
         storeCode: parsed.storeCode !== undefined ? parsed.storeCode : resolvedStoreCode,
         storeType: parsed.storeType || resolvedStoreType,
@@ -1499,12 +1507,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       actualInSubmitted: Boolean(agenda.actualIn),
       isManualCheckIn: false,
       storeFrontPhoto: '',
-      visitorName: user?.name || agenda.pic || 'Marisa Giselina',
+      visitorName: resolvedVisitorName,
       storeName: resolvedStoreName,
       storeCode: resolvedStoreCode,
       storeType: resolvedStoreType,
       storeHead: resolvedStoreHead,
-      visitDate: agenda.date || new Date().toISOString().split('T')[0],
+      visitDate: resolvedVisitDate,
       areaManager: resolvedAreaManager,
       regionalManager: resolvedRegionalManager,
       storeEmail: resolvedStoreEmail,
@@ -1532,11 +1540,44 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     };
   });
 
-  // Always-current synchronous ref for formData (kept in sync at T=0ms by commitLocalFormMutation)
+  // Always-current synchronous ref for formData (kept in sync at T=0ms by commitLocalFormMutation & updateFormDataSynced)
   const formDataRef = useRef(formData);
   useEffect(() => {
     formDataRef.current = formData;
   }, [formData]);
+
+  // Synchronous state updater for background callbacks (GPS IN/OUT, Drive URLs, network status) so formDataRef.current NEVER lags
+  const updateFormDataSynced = useCallback((updater: (prev: VisitReportData) => VisitReportData) => {
+    setFormData((prev) => {
+      const next = updater(prev);
+      formDataRef.current = next;
+      return next;
+    });
+  }, []);
+
+  // QSC sheet deletion tombstone helpers so deleted QSC photos NEVER resurrect from IDB or Cloud sync
+  const qscDeletedStorageKey = `fmcu_visit_qsc_deleted_${agenda.id}`;
+  const getQscDeletedAtMs = useCallback((): number => {
+    const stateTs = Number(formDataRef.current?.qscDeletedAtMs || 0);
+    let lsTs = 0;
+    try {
+      lsTs = Number(localStorage.getItem(qscDeletedStorageKey) || 0);
+    } catch {}
+    return Math.max(stateTs, Number.isFinite(lsTs) ? lsTs : 0);
+  }, [qscDeletedStorageKey]);
+  const markQscDeletedLocally = useCallback(
+    (ts: number) => {
+      try {
+        localStorage.setItem(qscDeletedStorageKey, String(ts));
+      } catch {}
+    },
+    [qscDeletedStorageKey]
+  );
+  const clearQscDeletedLocally = useCallback(() => {
+    try {
+      localStorage.removeItem(qscDeletedStorageKey);
+    } catch {}
+  }, [qscDeletedStorageKey]);
 
   // Cross-Device Real-time Sync Timestamp Ref
   const initialTimestamp = (() => {
@@ -2077,24 +2118,32 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                 )
               : mergedFromIdbDraft.caPhotos;
 
+          const qscDeletedTs = getQscDeletedAtMs();
+          const blockIdbQscRestore =
+            qscDeletedTs > 0 && qscDeletedTs >= Number(mergedFromIdbDraft.updatedAtMs || 0);
+
           const nextState: VisitReportData = {
             ...mergedFromIdbDraft,
             storeFrontPhoto:
               cachedPhotos?.storeFrontPhoto && cachedPhotos.storeFrontPhoto !== '__IDB__'
                 ? cachedPhotos.storeFrontPhoto
                 : mergedFromIdbDraft.storeFrontPhoto,
-            qscSheetPhoto:
-              cachedPhotos?.qscSheetPhoto && cachedPhotos.qscSheetPhoto !== '__IDB__'
-                ? cachedPhotos.qscSheetPhoto
-                : mergedFromIdbDraft.qscSheetPhoto,
-            qscSheetTop:
-              cachedPhotos?.qscSheetTop && cachedPhotos.qscSheetTop !== '__IDB__'
-                ? cachedPhotos.qscSheetTop
-                : mergedFromIdbDraft.qscSheetTop,
-            qscSheetBottom:
-              cachedPhotos?.qscSheetBottom && cachedPhotos.qscSheetBottom !== '__IDB__'
-                ? cachedPhotos.qscSheetBottom
-                : mergedFromIdbDraft.qscSheetBottom,
+            qscSheetPhoto: blockIdbQscRestore
+              ? ''
+              : cachedPhotos?.qscSheetPhoto && cachedPhotos.qscSheetPhoto !== '__IDB__'
+              ? cachedPhotos.qscSheetPhoto
+              : mergedFromIdbDraft.qscSheetPhoto,
+            qscSheetTop: blockIdbQscRestore
+              ? ''
+              : cachedPhotos?.qscSheetTop && cachedPhotos.qscSheetTop !== '__IDB__'
+              ? cachedPhotos.qscSheetTop
+              : mergedFromIdbDraft.qscSheetTop,
+            qscSheetBottom: blockIdbQscRestore
+              ? ''
+              : cachedPhotos?.qscSheetBottom && cachedPhotos.qscSheetBottom !== '__IDB__'
+              ? cachedPhotos.qscSheetBottom
+              : mergedFromIdbDraft.qscSheetBottom,
+            ...(blockIdbQscRestore ? { qscDeletedAtMs: qscDeletedTs } : {}),
             evidencePhotos: restoredEvidence,
             caPhotos: restoredCa,
           };
@@ -2186,22 +2235,31 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           prev.observations,
           localIsNewer
         );
+        const localQscDeletedTs = Math.max(
+          getQscDeletedAtMs(),
+          Number(cleanReport.qscDeletedAtMs || 0)
+        );
+        const suppressRemoteQsc = localQscDeletedTs > 0 && localQscDeletedTs >= remoteMs;
+
         const finalStoreFront =
           cleanReport.storeFrontPhoto && cleanReport.storeFrontPhoto !== '__IDB__'
             ? cleanReport.storeFrontPhoto
             : prev.storeFrontPhoto;
-        const finalQsc =
-          cleanReport.qscSheetPhoto && cleanReport.qscSheetPhoto !== '__IDB__'
-            ? cleanReport.qscSheetPhoto
-            : prev.qscSheetPhoto;
-        const finalTop =
-          cleanReport.qscSheetTop && cleanReport.qscSheetTop !== '__IDB__'
-            ? cleanReport.qscSheetTop
-            : prev.qscSheetTop;
-        const finalBottom =
-          cleanReport.qscSheetBottom && cleanReport.qscSheetBottom !== '__IDB__'
-            ? cleanReport.qscSheetBottom
-            : prev.qscSheetBottom;
+        const finalQsc = suppressRemoteQsc
+          ? ''
+          : cleanReport.qscSheetPhoto && cleanReport.qscSheetPhoto !== '__IDB__'
+          ? cleanReport.qscSheetPhoto
+          : prev.qscSheetPhoto;
+        const finalTop = suppressRemoteQsc
+          ? ''
+          : cleanReport.qscSheetTop && cleanReport.qscSheetTop !== '__IDB__'
+          ? cleanReport.qscSheetTop
+          : prev.qscSheetTop;
+        const finalBottom = suppressRemoteQsc
+          ? ''
+          : cleanReport.qscSheetBottom && cleanReport.qscSheetBottom !== '__IDB__'
+          ? cleanReport.qscSheetBottom
+          : prev.qscSheetBottom;
 
         const nextState: VisitReportData = {
           ...prev,
@@ -2216,6 +2274,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           pdfUrl: prev.pdfUrl || cleanReport.pdfUrl,
           qscPdfUrl: prev.qscPdfUrl || cleanReport.qscPdfUrl,
           spreadsheetUrl: prev.spreadsheetUrl || cleanReport.spreadsheetUrl,
+          emailSent: Boolean(prev.emailSent || cleanReport.emailSent) || undefined,
+          emailSentAt: prev.emailSentAt || cleanReport.emailSentAt,
+          emailSentFrom: prev.emailSentFrom || cleanReport.emailSentFrom,
+          emailSentTo: prev.emailSentTo || cleanReport.emailSentTo,
           crews:
             localIsNewer && Array.isArray(prev.crews) && prev.crews.length >= 2
               ? prev.crews
@@ -2229,6 +2291,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           qscSheetPhoto: finalQsc,
           qscSheetTop: finalTop,
           qscSheetBottom: finalBottom,
+          ...(suppressRemoteQsc ? { qscDriveUrl: '', qscTopDriveUrl: '', qscBottomDriveUrl: '', qscDeletedAtMs: localQscDeletedTs } : {}),
           gasSyncStatus: 'synced',
         };
         savePhotosToIdbIfChanged(nextState);
@@ -2278,22 +2341,31 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         const finalEvidence = mergePhotosSafely(cleanReport.evidencePhotos, prev.evidencePhotos, false);
         const finalCa = mergePhotosSafely(cleanReport.caPhotos, prev.caPhotos, false);
         const finalObs = mergeObservationsSafely(cleanReport.observations, prev.observations, false);
+        const subQscDeletedTs = Math.max(
+          getQscDeletedAtMs(),
+          Number(cleanReport.qscDeletedAtMs || 0)
+        );
+        const suppressSubQsc = subQscDeletedTs > 0 && subQscDeletedTs >= remoteTs;
+
         const finalStoreFront =
           cleanReport.storeFrontPhoto && cleanReport.storeFrontPhoto !== '__IDB__'
             ? cleanReport.storeFrontPhoto
             : prev.storeFrontPhoto;
-        const finalQsc =
-          cleanReport.qscSheetPhoto && cleanReport.qscSheetPhoto !== '__IDB__'
-            ? cleanReport.qscSheetPhoto
-            : prev.qscSheetPhoto;
-        const finalTop =
-          cleanReport.qscSheetTop && cleanReport.qscSheetTop !== '__IDB__'
-            ? cleanReport.qscSheetTop
-            : prev.qscSheetTop;
-        const finalBottom =
-          cleanReport.qscSheetBottom && cleanReport.qscSheetBottom !== '__IDB__'
-            ? cleanReport.qscSheetBottom
-            : prev.qscSheetBottom;
+        const finalQsc = suppressSubQsc
+          ? ''
+          : cleanReport.qscSheetPhoto && cleanReport.qscSheetPhoto !== '__IDB__'
+          ? cleanReport.qscSheetPhoto
+          : prev.qscSheetPhoto;
+        const finalTop = suppressSubQsc
+          ? ''
+          : cleanReport.qscSheetTop && cleanReport.qscSheetTop !== '__IDB__'
+          ? cleanReport.qscSheetTop
+          : prev.qscSheetTop;
+        const finalBottom = suppressSubQsc
+          ? ''
+          : cleanReport.qscSheetBottom && cleanReport.qscSheetBottom !== '__IDB__'
+          ? cleanReport.qscSheetBottom
+          : prev.qscSheetBottom;
 
         const nextState: VisitReportData = {
           ...prev,
@@ -2301,6 +2373,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           id: cleanReport.id || prev.id || `report-${agenda.id}`,
           agendaId: agenda.id,
           updatedAtMs: remoteTs,
+          emailSent: Boolean(prev.emailSent || cleanReport.emailSent) || undefined,
+          emailSentAt: prev.emailSentAt || cleanReport.emailSentAt,
+          emailSentFrom: prev.emailSentFrom || cleanReport.emailSentFrom,
+          emailSentTo: prev.emailSentTo || cleanReport.emailSentTo,
           crews: Array.isArray(cleanReport.crews) && cleanReport.crews.length >= 2 ? cleanReport.crews : prev.crews,
           observations: finalObs,
           evidencePhotos: finalEvidence,
@@ -2309,6 +2385,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           qscSheetPhoto: finalQsc,
           qscSheetTop: finalTop,
           qscSheetBottom: finalBottom,
+          ...(suppressSubQsc ? { qscDriveUrl: '', qscTopDriveUrl: '', qscBottomDriveUrl: '', qscDeletedAtMs: subQscDeletedTs } : {}),
           gasSyncStatus: 'synced',
         };
         savePhotosToIdbIfChanged(nextState);
@@ -2331,7 +2408,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const handleOnline = () => {
       setIsOfflineOrWeakSignal(false);
       setShowCheckInPopup(false);
-      setFormData((prev) => ({
+      updateFormDataSynced((prev) => ({
         ...prev,
         gasSyncStatus: prev.gasSyncStatus === 'offline-queued' ? 'synced' : prev.gasSyncStatus,
       }));
@@ -2393,7 +2470,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.updatedTarget);
         }
-        setFormData((prev) => ({
+        updateFormDataSynced((prev) => ({
           ...prev,
           actualIn: prev.actualIn || res.updatedTarget.actualIn || formatTimeWib(getTrustedNow().now),
           actualInSubmitted: true,
@@ -2402,7 +2479,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.autoCheckedOutTarget);
         }
-        setFormData((prev) => ({
+        updateFormDataSynced((prev) => ({
           ...prev,
           actualIn: prev.actualIn || res.autoCheckedOutTarget!.actualIn || '',
           actualOut: prev.actualOut || res.autoCheckedOutTarget!.actualOut || '',
@@ -2448,7 +2525,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.updatedTarget);
         }
-        setFormData((prev) => ({
+        updateFormDataSynced((prev) => ({
           ...prev,
           actualIn: prev.actualIn || res.updatedTarget.actualIn || '',
           actualOut: res.updatedTarget.actualOut || prev.actualOut || formatTimeWib(getTrustedNow().now),
@@ -2718,7 +2795,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.updatedTarget);
         }
-        setFormData((prev) => ({
+        updateFormDataSynced((prev) => ({
           ...prev,
           actualIn: prev.actualIn || res.updatedTarget.actualIn || formatTimeWib(getTrustedNow().now),
           actualInSubmitted: true,
@@ -2727,7 +2804,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.autoCheckedOutTarget);
         }
-        setFormData((prev) => ({
+        updateFormDataSynced((prev) => ({
           ...prev,
           actualOut: prev.actualOut || res.autoCheckedOutTarget!.actualOut || '',
         }));
@@ -2760,7 +2837,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.updatedTarget);
         }
-        setFormData((prev) => ({
+        updateFormDataSynced((prev) => ({
           ...prev,
           actualIn: prev.actualIn || res.updatedTarget.actualIn || formatTimeWib(getTrustedNow().now),
           actualInSubmitted: true,
@@ -2770,7 +2847,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (onUpdateAgenda) {
           onUpdateAgenda(res.autoCheckedOutTarget);
         }
-        setFormData((prev) => ({
+        updateFormDataSynced((prev) => ({
           ...prev,
           actualOut: prev.actualOut || res.autoCheckedOutTarget!.actualOut || '',
         }));
@@ -3047,12 +3124,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       const { stamped: fullStamped } = await processAndStampImage(file);
       const { top: topSplit, bottom: bottomSplit } = await splitImageIntoTopAndBottom(fullStamped);
 
+      clearQscDeletedLocally();
       const latestMeta = commitLocalFormMutation(
         (prev) => ({
           ...prev,
           qscSheetPhoto: fullStamped,
           qscSheetTop: topSplit,
           qscSheetBottom: bottomSplit,
+          qscDeletedAtMs: undefined,
           gasSyncStatus: 'syncing',
         }),
         { persistNow: true, savePhotosNow: true, pushCloudNow: true }
@@ -3096,6 +3175,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   const handleDeleteQsc = () => {
     if (confirm('Hapus foto lembar QSC ini?')) {
+      const deletedTs = Date.now();
+      markQscDeletedLocally(deletedTs);
       commitLocalFormMutation(
         (prev) => ({
           ...prev,
@@ -3105,6 +3186,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           qscDriveUrl: '',
           qscTopDriveUrl: '',
           qscBottomDriveUrl: '',
+          qscDeletedAtMs: deletedTs,
         }),
         { persistNow: true, savePhotosNow: true, pushCloudNow: true }
       );
@@ -3132,6 +3214,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       return {
         ...prev,
         crews: updated,
+        ...(idx === 0 && field === 'name' ? { storeHead: val } : {}),
       };
     });
   };
@@ -3598,12 +3681,20 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     }
   };
 
-  const handleSavePhotoFromModal = async (updated: { photoUrl: string; caption: string }) => {
+  const handleSavePhotoFromModal = async (updated: {
+    photoUrl: string;
+    caption: string;
+    isFreshReplacement?: boolean;
+  }) => {
     if (!editingPhotoState) return;
 
-    // updated.photoUrl adalah foto bersih hasil editan (crop/markup/rotate) tanpa watermark
+    // Prevent double-watermark: only stamp if we started from an unstamped rawPhotoUrl OR user replaced photo with a fresh file
+    const startedFromRaw =
+      Boolean(editingPhotoState.originalPhoto.rawPhotoUrl) || Boolean(updated.isFreshReplacement);
     const rawClean = updated.photoUrl;
-    const stamped = await stampMinimalistTimestamp(rawClean);
+    const finalDisplayUrl = startedFromRaw
+      ? await stampMinimalistTimestamp(rawClean)
+      : rawClean;
 
     commitLocalFormMutation(
       (prev) =>
@@ -3612,7 +3703,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               ...prev,
               caPhotos: (prev.caPhotos || []).map((p) =>
                 p.id === editingPhotoState.photoId
-                  ? { ...p, photoUrl: stamped, caption: updated.caption }
+                  ? {
+                      ...p,
+                      photoUrl: finalDisplayUrl,
+                      ...(startedFromRaw ? { rawPhotoUrl: rawClean } : {}),
+                      caption: updated.caption,
+                    }
                   : p
               ),
             }
@@ -3620,7 +3716,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               ...prev,
               evidencePhotos: prev.evidencePhotos.map((p) =>
                 p.id === editingPhotoState.photoId
-                  ? { ...p, photoUrl: stamped, caption: updated.caption }
+                  ? {
+                      ...p,
+                      photoUrl: finalDisplayUrl,
+                      ...(startedFromRaw ? { rawPhotoUrl: rawClean } : {}),
+                      caption: updated.caption,
+                    }
                   : p
               ),
             },
@@ -3634,7 +3735,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         ...prev,
         photos: prev.photos.map((p) =>
           p.id === editingPhotoState.photoId
-            ? { ...p, photoUrl: stamped, rawPhotoUrl: rawClean, caption: updated.caption }
+            ? {
+                ...p,
+                photoUrl: finalDisplayUrl,
+                ...(startedFromRaw ? { rawPhotoUrl: rawClean } : {}),
+                caption: updated.caption,
+              }
             : p
         ),
       };
@@ -3725,8 +3831,21 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [zoomModalState.isOpen]);
 
+  // Stop active voice recognition cleanly on unmount so mobile microphone never stays open in background
+  useEffect(() => {
+    return () => {
+      if (activeRecognitionRef.current) {
+        try {
+          activeRecognitionRef.current.stop();
+        } catch {}
+        activeRecognitionRef.current = null;
+      }
+    };
+  }, []);
+
   // Functional Voice Dictation Helper (Active Toggle + Indonesian Speech Recognition + Fallback)
   const handleToggleVoiceDictation = useCallback((voiceKey: string, currentVal: string, onAppend: (newText: string) => void) => {
+    flushAllEditors();
     // If already listening on this key, stop it
     if (activeVoiceKeyRef.current === voiceKey && activeRecognitionRef.current) {
       try {
@@ -3805,7 +3924,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     } catch {
       setActiveVoiceKey(null);
     }
-  }, []);
+  }, [flushAllEditors]);
 
   // If in PDF Preview mode, render VisitPdfPreview
   if (showPreview) {
@@ -3816,6 +3935,21 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           data={formData}
           currentUserName={user?.name}
           onBack={() => setShowPreview(false)}
+          onEmailSent={(res) => {
+            if (!res?.trialMode) {
+              commitLocalFormMutation(
+                (prev) => ({
+                  ...prev,
+                  status: 'SUBMITTED',
+                  emailSent: true,
+                  emailSentAt: res.sentAtIso || new Date().toISOString(),
+                  emailSentFrom: res.sentFrom || prev.emailSentFrom,
+                  emailSentTo: res.to || prev.emailSentTo,
+                }),
+                { persistNow: true, pushCloudNow: true }
+              );
+            }
+          }}
           onSyncGdrive={(syncRes) => {
             // Ensure real Actual OUT is ALWAYS finalized when submitting / syncing PDF to GDrive
             const list = allAgendas.length > 0 ? allAgendas : [agenda];
@@ -3832,7 +3966,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                 if (onUpdateAgenda) {
                   onUpdateAgenda(outRes.updatedTarget);
                 }
-                setFormData((prev) => ({
+                updateFormDataSynced((prev) => ({
                   ...prev,
                   actualIn: prev.actualIn || outRes.updatedTarget.actualIn || '',
                   actualOut: outRes.updatedTarget.actualOut || prev.actualOut || '',
@@ -3861,7 +3995,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
   // Filter observations for current active sub-tab (QSC or OPI)
   const currentObsList = formData.observations.filter(
-    (o) => o.type.toUpperCase() === obsSubTab.toUpperCase()
+    (o) => String(o?.type || 'QSC').toUpperCase() === obsSubTab.toUpperCase()
   );
 
   return (

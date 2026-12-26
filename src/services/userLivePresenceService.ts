@@ -224,7 +224,12 @@ export function saveLocalActivePresence(presence: UserLivePresence): void {
       ...prev,
       ...presence,
       lastOpenedMs: presence.lastOpenedMs || prev?.lastOpenedMs,
-      lastLeftMs: presence.lastLeftMs !== undefined ? presence.lastLeftMs : prev?.lastLeftMs,
+      // When user is actively back online, clear any old lastLeftMs so Live Maps doesn't display stale exit time!
+      lastLeftMs: presence.isWebActive
+        ? undefined
+        : presence.lastLeftMs !== undefined
+        ? presence.lastLeftMs
+        : prev?.lastLeftMs,
     };
 
     const filtered = existing.filter((p) => !isSamePersonName(p.userName, presence.userName));
@@ -411,6 +416,7 @@ export async function fetchLiveUserPresencesFromCloud(force = false): Promise<Us
 // Background Heartbeat Interval Tracker
 let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
 let currentTrackingUser: User | null = null;
+let presenceSessionToken = 0;
 let activeBeforeUnloadHandler: (() => void) | null = null;
 let activePageHideHandler: ((evt: PageTransitionEvent) => void) | null = null;
 let activeVisibilityHandler: (() => void) | null = null;
@@ -462,6 +468,7 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
 
   // Detach old listeners without falsely marking the user offline
   detachHeartbeatListeners();
+  const mySessionToken = ++presenceSessionToken;
   currentTrackingUser = user;
 
   // Catat waktu pertama kali membuka web sesi ini
@@ -479,6 +486,7 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
   }
 
   const pushCoords = (lat: number, lng: number, accuracyMeters: number) => {
+    if (mySessionToken !== presenceSessionToken || !currentTrackingUser) return;
     const now = getRealNowMs();
     lastCloudPushAtMs = Date.now();
     lastPushedCoords = { lat, lng };
@@ -537,9 +545,11 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (mySessionToken !== presenceSessionToken || !currentTrackingUser) return;
         pushCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 15);
       },
       (err) => {
+        if (mySessionToken !== presenceSessionToken || !currentTrackingUser) return;
         const now = getRealNowMs();
         const existing = getAllLocalPresences();
         const prev = existing.find((p) => isSamePersonName(p.userName, user.name));
@@ -653,6 +663,7 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
  * Pass markOffline = false saat React effect cleanup agar re-render tidak menandai user 'Keluar'.
  */
 export function stopLivePresenceHeartbeat(markOffline = true): void {
+  presenceSessionToken += 1;
   detachHeartbeatListeners();
   if (markOffline && currentTrackingUser?.name) {
     void clearUserPresence(currentTrackingUser.name);

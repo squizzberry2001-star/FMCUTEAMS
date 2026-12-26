@@ -440,6 +440,14 @@ export function startStoreGeofenceWatch(
 /**
  * Attempt a fast silent GPS read (max 2500ms) or return recent cached snapshot
  */
+const MAX_STALE_GPS_FALLBACK_MS = 3 * 60_000; // Never return hours-old GPS on timeout/error
+
+function getRecentCachedGpsOrNull(): SilentGpsSnapshot | null {
+  if (!latestSilentGps) return null;
+  const age = Date.now() - latestSilentGps.capturedAtMs;
+  return age >= 0 && age <= MAX_STALE_GPS_FALLBACK_MS ? latestSilentGps : null;
+}
+
 export async function acquireSilentGpsSnapshot(
   options: { forceFresh?: boolean; highAccuracy?: boolean } = {}
 ): Promise<SilentGpsSnapshot | null> {
@@ -448,7 +456,7 @@ export async function acquireSilentGpsSnapshot(
     return latestSilentGps;
   }
   if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-    return latestSilentGps;
+    return getRecentCachedGpsOrNull();
   }
 
   return new Promise((resolve) => {
@@ -456,7 +464,7 @@ export async function acquireSilentGpsSnapshot(
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        resolve(latestSilentGps);
+        resolve(getRecentCachedGpsOrNull());
       }
     }, 2500);
 
@@ -474,7 +482,7 @@ export async function acquireSilentGpsSnapshot(
           clearTimeout(timer);
           if (!settled) {
             settled = true;
-            resolve(latestSilentGps);
+            resolve(getRecentCachedGpsOrNull());
           }
         },
         {
@@ -487,7 +495,7 @@ export async function acquireSilentGpsSnapshot(
       clearTimeout(timer);
       if (!settled) {
         settled = true;
-        resolve(latestSilentGps);
+        resolve(getRecentCachedGpsOrNull());
       }
     }
   });
@@ -684,16 +692,18 @@ export async function flushOfflineAttendanceQueue(): Promise<void> {
           lastSyncedAt: new Date().toISOString(),
         },
       };
-      await pushSingleAgendaToCloud(syncedAgenda);
-      saveLocalAttendanceEntry(id, {
-        actualIn: syncedAgenda.actualIn,
-        actualOut: syncedAgenda.actualOut,
-        actualInIso: syncedAgenda.actualInIso,
-        actualOutIso: syncedAgenda.actualOutIso,
-        completed: syncedAgenda.completed,
-        silentAudit: syncedAgenda.silentAudit,
-      });
-      delete queue[id];
+      const pushRes = await pushSingleAgendaToCloud(syncedAgenda);
+      if (pushRes && pushRes.ok) {
+        saveLocalAttendanceEntry(id, {
+          actualIn: syncedAgenda.actualIn,
+          actualOut: syncedAgenda.actualOut,
+          actualInIso: syncedAgenda.actualInIso,
+          actualOutIso: syncedAgenda.actualOutIso,
+          completed: syncedAgenda.completed,
+          silentAudit: syncedAgenda.silentAudit,
+        });
+        delete queue[id];
+      }
     }
 
     localStorage.setItem(OFFLINE_SYNC_QUEUE_KEY, JSON.stringify(queue));
@@ -752,7 +762,46 @@ export function getDailyStoreSequenceInfo(
  * - Immutable once recorded: never overwrites original actualIn/lateMinutes/inLat or re-spams cloud!
  * - While already checked IN, quietly tracks lastAtStore and detects real geofence exit (>180m) for Auto-OUT!
  */
+const inFlightCheckInByAgendaId = new Map<
+  string,
+  Promise<{
+    updatedTarget: ScheduleAgenda;
+    autoClosedPrevStore?: ScheduleAgenda;
+    autoCheckedOutTarget?: ScheduleAgenda;
+    recorded: boolean;
+    withinRadius50m: boolean;
+    distanceMeters?: number;
+  }>
+>();
+
 export async function performSilentActualCheckIn(
+  targetAgenda: ScheduleAgenda,
+  allAgendas: ScheduleAgenda[],
+  options: { forceFreshGps?: boolean } = {}
+): Promise<{
+  updatedTarget: ScheduleAgenda;
+  autoClosedPrevStore?: ScheduleAgenda;
+  autoCheckedOutTarget?: ScheduleAgenda;
+  recorded: boolean;
+  withinRadius50m: boolean;
+  distanceMeters?: number;
+}> {
+  const lockKey = String(targetAgenda?.id || '');
+  const existingFlight = lockKey ? inFlightCheckInByAgendaId.get(lockKey) : undefined;
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const run = performSilentActualCheckInInternal(targetAgenda, allAgendas, options).finally(() => {
+    if (lockKey) inFlightCheckInByAgendaId.delete(lockKey);
+  });
+  if (lockKey) {
+    inFlightCheckInByAgendaId.set(lockKey, run);
+  }
+  return run;
+}
+
+async function performSilentActualCheckInInternal(
   targetAgenda: ScheduleAgenda,
   allAgendas: ScheduleAgenda[],
   options: { forceFreshGps?: boolean } = {}
@@ -780,7 +829,7 @@ export async function performSilentActualCheckIn(
   const storePoint = resolvePrimaryAgendaGeoPoint(targetAgenda);
   let distanceToStore: number | undefined;
 
-  if (gps) {
+  if (gps && !storePoint.isFallbackHub) {
     distanceToStore = computeDistanceMeters(
       gps.lat,
       gps.lng,
@@ -790,6 +839,7 @@ export async function performSilentActualCheckIn(
   }
 
   const withinRadius50m =
+    !storePoint.isFallbackHub &&
     distanceToStore !== undefined &&
     isWithinStoreGeofence(distanceToStore, gps?.accuracyMeters);
 
@@ -1047,8 +1097,8 @@ export async function performSilentActualCheckOut(
     };
   }
 
-  // Never overwrite OUT on past/future dates if not today (unless already has today's IN)
-  if (targetAgenda.date && targetAgenda.date !== todayWib && !existingActualIn) {
+  // STRICT DATE GUARD: Never stamp today's live wall clock as Actual OUT onto a past or future visit date!
+  if (targetAgenda.date && targetAgenda.date !== todayWib) {
     return {
       updatedTarget: targetAgenda,
       recorded: false,
@@ -1074,7 +1124,7 @@ export async function performSilentActualCheckOut(
   const storePoint = resolvePrimaryAgendaGeoPoint(targetAgenda);
   let distanceToStore: number | undefined;
 
-  if (gps) {
+  if (gps && !storePoint.isFallbackHub) {
     distanceToStore = computeDistanceMeters(
       gps.lat,
       gps.lng,
@@ -1084,6 +1134,7 @@ export async function performSilentActualCheckOut(
   }
 
   const withinRadius50m =
+    !storePoint.isFallbackHub &&
     distanceToStore !== undefined &&
     isWithinStoreGeofence(distanceToStore, gps?.accuracyMeters);
 

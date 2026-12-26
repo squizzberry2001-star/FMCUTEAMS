@@ -86,7 +86,7 @@ export default function FacilitatorHome() {
         const { firebaseDb } = await import('@nso/lib/firebaseClient');
         if (firebaseDb) {
           const ref = doc(firebaseDb, 'stores', item.id);
-          await updateDoc(ref, { accessCode: cleanPin });
+          await updateDoc(ref, { accessCode: cleanPin, 'reportData.accessCode': cleanPin });
         }
       } catch (error) {
         console.error('Gagal update remote PIN:', error);
@@ -97,44 +97,66 @@ export default function FacilitatorHome() {
     await refresh();
   }
 
+  function applyMergedHistory(remoteRaw: StoreHistoryItem[]) {
+    const local = getHistory().filter(validHistoryItem);
+    const remote = remoteRaw.filter(validHistoryItem);
+    const merged = [...remote, ...local.filter((l) => !remote.some((r) => r.id === l.id))];
+
+    // Cleanup leftover PIN flags for deleted stores
+    try {
+      const validIds = new Set(merged.map((x) => x.id));
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('nso-store-pin-ok:')) {
+          const id = key.substring('nso-store-pin-ok:'.length);
+          if (!validIds.has(id)) {
+            toRemove.push(key);
+          }
+        }
+      }
+      toRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+
+    setItems(merged);
+    setMessage('');
+    setLoadingHistory(false);
+  }
+
   async function refresh() {
     setLoadingHistory(true);
     const local = getHistory().filter(validHistoryItem);
     try {
-      const remote = (await listRemoteReports()).filter(validHistoryItem);
-      const merged = [...remote, ...local.filter((l) => !remote.some((r) => r.id === l.id))];
-      
-        // Cleanup leftover PIN flags for deleted stores
-        try {
-          const validIds = new Set(merged.map(x => x.id));
-          const toRemove = [];
-          for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith('nso-store-pin-ok:')) {
-              const id = key.substring('nso-store-pin-ok:'.length);
-              if (!validIds.has(id)) {
-                toRemove.push(key);
-              }
-            }
-          }
-          toRemove.forEach(k => localStorage.removeItem(k));
-        } catch (e) {}
-
-        setItems(merged);
-      setMessage('');
+      const remote = await listRemoteReports();
+      applyMergedHistory(remote);
     } catch (error: any) {
       setItems(local);
       const errMsg = error?.message || String(error);
       setMessage(`Firebase belum bisa dimuat: ${errMsg}`);
-    } finally {
       setLoadingHistory(false);
     }
   }
 
   useEffect(() => {
-    void refresh();
-    const unsubscribe = subscribeReports(() => void refresh());
+    // Use single live onSnapshot subscription (zero triple-read amplification on mount/edits!)
+    if (!convex) {
+      applyMergedHistory([]);
+      return;
+    }
+    setLoadingHistory(true);
+    let receivedSnapshot = false;
+    const unsubscribe = subscribeReports((remoteItems) => {
+      receivedSnapshot = true;
+      applyMergedHistory(remoteItems);
+    });
+    // Fallback timeout only if snapshot fails to arrive within 6s (e.g. offline)
+    const fallbackTimer = window.setTimeout(() => {
+      if (!receivedSnapshot) {
+        applyMergedHistory([]);
+      }
+    }, 6000);
     return () => {
+      window.clearTimeout(fallbackTimer);
       if (typeof unsubscribe === 'function') unsubscribe();
     };
   }, []);
@@ -143,13 +165,48 @@ export default function FacilitatorHome() {
     setSecretTapCount((current) => {
       const next = current + 1;
       if (next >= 10) {
-        const password = window.prompt('Masukkan sandi panel rahasia:');
-        if (password === 'superadmin') {
-          setShowSecretPanel(true);
-          setMessage('');
-        } else if (password !== null) {
-          setMessage('Sandi panel rahasia salah.');
-        }
+        void (async () => {
+          // Verify via server-side Admin PIN endpoint (zero hardcoded 'superadmin' string in client bundle!)
+          const pin = window.prompt('Masukkan PIN Otorisasi Admin FMCU untuk membuka Panel Kode Store:');
+          if (pin === null) return;
+          const cleanPin = pin.trim();
+          if (!cleanPin) {
+            setMessage('PIN panel rahasia wajib diisi.');
+            return;
+          }
+          try {
+            const res = await fetch('/api/auth/login', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json', 'X-FMCU-Client': '1' },
+              body: JSON.stringify({ mode: 'nso-secret', pin: cleanPin }),
+            });
+            if (res.ok) {
+              const json = await res.json().catch(() => null);
+              if (json?.ok) {
+                setShowSecretPanel(true);
+                setMessage('');
+                return;
+              }
+            }
+            if (res.status === 401) {
+              setMessage('PIN otorisasi Admin salah.');
+              return;
+            }
+          } catch {
+            // Offline fallback: allow only if current browser session is an authenticated Admin (non-executive)
+            try {
+              const rawSess = localStorage.getItem('fmcu_user_session_v3');
+              const sess = rawSess ? JSON.parse(rawSess) : null;
+              if (sess && sess.isAdmin && !sess.isExecutiveViewer) {
+                setShowSecretPanel(true);
+                setMessage('');
+                return;
+              }
+            } catch {}
+          }
+          setMessage('Sandi panel rahasia salah atau akses hanya untuk Admin FMCU.');
+        })();
         return 0;
       }
       return next;
@@ -284,7 +341,7 @@ export default function FacilitatorHome() {
                 </div>
                 <div className="actions">
                   <button className="btn blue icon-home-btn" type="button" onClick={() => openProtected(item, `/facilitator/${item.id}`)}>✎ Buka</button>
-                  <button className="btn secondary icon-home-btn" type="button" onClick={() => navigate(`/report/${item.id}`)}>PDF</button>
+                  <button className="btn secondary icon-home-btn" type="button" onClick={() => openProtected(item, `/report/${item.id}`)}>PDF</button>
                   <button className="btn danger icon-home-btn" type="button" onClick={() => requestClearStore(item)}>Clear</button>
                 </div>
               </div>

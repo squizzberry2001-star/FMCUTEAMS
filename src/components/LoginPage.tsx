@@ -89,8 +89,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setErrorMessage(null);
   };
 
-  // Member Submit Handler (with 5-second loading animation on click Masuk)
-  const handleMemberSubmit = (e: React.FormEvent) => {
+  // Member Submit Handler (Server-first /api/auth/login with HttpOnly cookie + safe offline fallback, old NIK revoked after password change!)
+  const handleMemberSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setErrorMessage(null);
@@ -102,59 +102,131 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     if (!foundUser) {
       setTimeout(() => {
-        setErrorMessage(`Nama "${staffSearchQuery}" belum terdaftar. Silakan pilih dari 36 nama karyawan.`);
+        setErrorMessage(`Nama "${staffSearchQuery}" belum terdaftar. Silakan pilih dari ${staffUsers.length} nama karyawan.`);
         setIsSubmitting(false);
       }, 600);
       return;
     }
 
+    const enteredPass = staffPassword.trim();
     const expectedPassword = resolveStaffPassword(foundUser);
     const hasValidNik = isRealEmployeeNik(foundUser.nik);
-    const isPasswordValid =
-      staffPassword === expectedPassword ||
-      (hasValidNik && staffPassword === String(foundUser.nik).trim());
 
-    if (!isPasswordValid) {
-      setTimeout(() => {
-        setErrorMessage('Password salah! Silakan periksa kembali password akun Anda.');
-        setIsSubmitting(false);
-      }, 600);
-      return;
+    // 1. Try authoritative server-side login first (sets HttpOnly signed session cookie)
+    let serverVerifiedUser: User | null = null;
+    try {
+      const apiRes = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-FMCU-Client': '1' },
+        body: JSON.stringify({
+          mode: 'member',
+          name: foundUser.name,
+          password: enteredPass,
+        }),
+      });
+      if (apiRes.ok) {
+        const json = await apiRes.json().catch(() => null);
+        if (json?.ok && json.user) {
+          serverVerifiedUser = {
+            ...foundUser,
+            ...json.user,
+            password: undefined,
+            nik: hasValidNik ? String(foundUser.nik).trim() : json.user.nik,
+          };
+        }
+      } else if (apiRes.status === 401) {
+        const json = await apiRes.json().catch(() => null);
+        setTimeout(() => {
+          setErrorMessage(json?.message || 'Password salah! Silakan periksa kembali password akun Anda.');
+          setIsSubmitting(false);
+        }, 600);
+        return;
+      }
+    } catch {
+      // Offline / local Vite dev fallback below
     }
 
-    // Show 5-second loading animation before entering the app
-    const activeStaffUser = {
-      ...foundUser,
-      password: expectedPassword,
-      nik: hasValidNik ? String(foundUser.nik).trim() : undefined,
-    };
+    // 2. Offline / local fallback: STRICT active password check only (old NIK is REVOKED once password changed!)
+    if (!serverVerifiedUser) {
+      const isPasswordValid = enteredPass === expectedPassword;
+      if (!isPasswordValid) {
+        setTimeout(() => {
+          setErrorMessage('Password salah! Silakan periksa kembali password akun Anda.');
+          setIsSubmitting(false);
+        }, 600);
+        return;
+      }
+      serverVerifiedUser = {
+        ...foundUser,
+        password: undefined,
+        nik: hasValidNik ? String(foundUser.nik).trim() : undefined,
+      };
+    }
 
+    const activeStaffUser = serverVerifiedUser;
     setTimeout(() => {
       setIsSubmitting(false);
       onLogin(activeStaffUser);
     }, 5000);
   };
 
-  // Admin & Executive Viewer Submit Handler (with 5-second loading animation on click Masuk)
-  const handleAdminSubmit = (e: React.FormEvent) => {
+  // Admin & Executive Viewer Submit Handler (Server-first /api/auth/login with HttpOnly cookie, zero hardcoded '607090' backdoor!)
+  const handleAdminSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setErrorMessage(null);
     setIsSubmitting(true);
 
     const entered = adminPasswordInput.trim();
+
+    // 1. Try authoritative server-side PIN verification first
+    try {
+      const apiRes = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-FMCU-Client': '1' },
+        body: JSON.stringify({ mode: 'admin', pin: entered }),
+      });
+      if (apiRes.ok) {
+        const json = await apiRes.json().catch(() => null);
+        if (json?.ok && json.user) {
+          const targetUser = json.user.isExecutiveViewer
+            ? { ...EXECUTIVE_VIEWER_USER, ...json.user, password: undefined }
+            : { ...ADMIN_USER, ...json.user, password: undefined };
+          setTimeout(() => {
+            setIsSubmitting(false);
+            onLogin(targetUser);
+          }, 5000);
+          return;
+        }
+      } else if (apiRes.status === 401) {
+        const json = await apiRes.json().catch(() => null);
+        setTimeout(() => {
+          setErrorMessage(
+            json?.message || 'PIN Otorisasi tidak dikenali! Silakan periksa kembali PIN Anda.'
+          );
+          setIsSubmitting(false);
+        }, 600);
+        return;
+      }
+    } catch {
+      // Offline / local Vite dev fallback below
+    }
+
+    // 2. Offline / local fallback (NO '607090' backdoor)
     if (entered === EXECUTIVE_VIEWER_PASSWORD) {
       setTimeout(() => {
         setIsSubmitting(false);
-        onLogin(EXECUTIVE_VIEWER_USER);
+        onLogin({ ...EXECUTIVE_VIEWER_USER, password: undefined });
       }, 5000);
       return;
     }
 
-    if (entered === ADMIN_PASSWORD || entered === '607090') {
+    if (entered === ADMIN_PASSWORD) {
       setTimeout(() => {
         setIsSubmitting(false);
-        onLogin(ADMIN_USER);
+        onLogin({ ...ADMIN_USER, password: undefined });
       }, 5000);
       return;
     }

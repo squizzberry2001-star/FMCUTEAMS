@@ -146,9 +146,25 @@ export default function StoreReadinessChecklistPage() {
   }, [token]);
 
   useEffect(() => {
-    void load();
-    const unsubscribe = subscribeReportByToken(token, () => void load(true));
-    return unsubscribe;
+    let receivedSnapshot = false;
+    const unsubscribe = subscribeReportByToken(token, (liveReport) => {
+      if (!liveReport) return;
+      const isInitial = !receivedSnapshot;
+      receivedSnapshot = true;
+      if (!isInitial && Date.now() < ignoreRealtimeUntilRef.current) return;
+      const synced = syncCrewDependentRows(liveReport);
+      latestReportRef.current = synced;
+      lastSnapshotRef.current = JSON.stringify(synced);
+      setReport(synced);
+      setStatus(isInitial ? 'Checklist siap diisi.' : 'Checklist realtime terupdate dari Firebase.');
+    });
+    const fallbackTimer = window.setTimeout(() => {
+      if (!receivedSnapshot) void load(false);
+    }, 3500);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
+    };
   }, [load, token]);
 
   useEffect(() => {
