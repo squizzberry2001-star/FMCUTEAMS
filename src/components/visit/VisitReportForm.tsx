@@ -64,13 +64,13 @@ import {
   ObservationFinding,
   EvidencePhoto
 } from '../../types/visitReport';
-import { VisitPdfPreview } from './VisitPdfPreview';
+import { VisitPdfPreview, preloadPdfJsEngine } from './VisitPdfPreview';
 import { PageTransitionLoader } from '../PageTransitionLoader';
 import { DeveloperFooter } from '../DeveloperFooter';
 import { HoldingTimeR23Modal } from './HoldingTimeR23Modal';
 import { PhotoEditModal } from './PhotoEditModal';
 import { ErrorBoundary } from '../common/ErrorBoundary';
-import { stitchTwoImagesVertically } from '../../services/pdfGeneratorService';
+import { stitchTwoImagesVertically, preloadStaticPdfAssets } from '../../services/pdfGeneratorService';
 import { generateTaroObservationAnalysis, generateTaroBatchAnalysis } from '../../services/taroAiService';
 import {
   findMasterStoreByCodeOrName,
@@ -1379,6 +1379,33 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       isManualCheckIn: field === 'actualIn' ? Boolean(updatedAgenda.actualIn) : prev.isManualCheckIn,
     }));
   };
+
+  // Idle background warm-up: preload PDF.js + worker + jsPDF + static cover/dividers while user fills form
+  // Zero impact on app startup or typing, makes opening PDF Preview almost instant!
+  useEffect(() => {
+    let cancelled = false;
+    const warmUp = () => {
+      if (cancelled) return;
+      preloadStaticPdfAssets();
+      void preloadPdfJsEngine().catch(() => {});
+    };
+
+    const ric = (window as any).requestIdleCallback;
+    const cic = (window as any).cancelIdleCallback;
+    if (typeof ric === 'function') {
+      const idleId = ric(warmUp, { timeout: 2500 });
+      return () => {
+        cancelled = true;
+        if (typeof cic === 'function') cic(idleId);
+      };
+    }
+
+    const timer = window.setTimeout(warmUp, 1500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   // Non-disruptive SW reload guard: prevent background deploy reloads while user is inside Visit Form
   useEffect(() => {

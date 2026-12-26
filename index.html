@@ -21,7 +21,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <!-- PDF.js is lazy-loaded on demand inside VisitPdfPreview to avoid 320 KB render-blocking startup -->
+    <!-- PDF.js is prefetched at lowest idle priority & lazy-loaded on demand so startup stays fast AND PDF preview opens instantly -->
+    <link rel="prefetch" href="/assets/pdf.min.js" as="script" />
+    <link rel="prefetch" href="/assets/pdf.worker.min.js" as="script" />
     <style>
       /* Seamless Native Canvas #F8F9FD matching entire app */
       html, body {

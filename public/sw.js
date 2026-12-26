@@ -1,5 +1,16 @@
 const SW_BUILD_ID = '__FMCU_BUILD_ID__';
-const CACHE_NAME = 'fmcu-teams-pwa-v6-' + SW_BUILD_ID;
+const CACHE_NAME = 'fmcu-teams-pwa-v7-' + SW_BUILD_ID;
+const IMMUTABLE_STATIC_PATHS = new Set([
+  '/assets/pdf.min.js',
+  '/assets/pdf.worker.min.js',
+  '/assets/COVER1.jpg',
+  '/assets/WTRMRK.png',
+  '/assets/divider-qsc-observation.jpg',
+  '/assets/divider-opi-project-observation.jpg',
+  '/assets/divider-finding-evidence.jpg',
+  '/assets/divider-corrective-action.jpg',
+  '/assets/divider-store-assignment.jpg',
+]);
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -100,17 +111,21 @@ self.addEventListener('fetch', (event) => {
     return true;
   };
 
+  const isImmutableStatic = IMMUTABLE_STATIC_PATHS.has(url.pathname);
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
-        // Revalidate in background
-        fetch(event.request)
-          .then((networkResponse) => {
-            if (isSafeToCache(networkResponse)) {
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
-            }
-          })
-          .catch(() => {});
+        // Immutable static vendor/template assets (e.g. 1.1MB pdf.worker.min.js) serve straight from cache without redundant network re-download
+        if (!isImmutableStatic) {
+          fetch(event.request)
+            .then((networkResponse) => {
+              if (isSafeToCache(networkResponse)) {
+                caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
+              }
+            })
+            .catch(() => {});
+        }
         return cachedResponse;
       }
 

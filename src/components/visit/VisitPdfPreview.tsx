@@ -52,6 +52,112 @@ import {
   APP_THEME_COLOR_DARK
 } from '../../utils/themeUtils';
 
+const PDFJS_LOCAL_SCRIPT_URL = '/assets/pdf.min.js';
+const PDFJS_LOCAL_WORKER_URL = '/assets/pdf.worker.min.js';
+const PDFJS_CDN_SCRIPT_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+const PDFJS_CDN_WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+let pdfJsLoadPromise: Promise<any> | null = null;
+let pdfWorkerPrewarmed = false;
+
+const loadScriptWithTimeout = (src: string, timeoutMs: number): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[data-fmcu-pdfjs="${src}"]`) as HTMLScriptElement | null;
+    if (existing && (window as any).pdfjsLib) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    script.setAttribute('data-fmcu-pdfjs', src);
+
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      script.onload = null;
+      script.onerror = null;
+      reject(new Error(`Timeout memuat ${src}`));
+    }, timeoutMs);
+
+    script.onload = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve();
+    };
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        script.remove();
+      } catch {}
+      reject(new Error(`Gagal memuat ${src}`));
+    };
+    document.head.appendChild(script);
+  });
+
+/**
+ * Singleton non-blocking preloader for PDF.js + its 1.1 MB worker.
+ * Called during browser idle time in VisitReportForm AND in parallel with generatePdfDoc
+ * so PDF preview opens almost instantaneously without blocking initial app load.
+ */
+export const preloadPdfJsEngine = (): Promise<any> => {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Window unavailable'));
+  }
+
+  // Warm the 1.09 MB worker into HTTP & Service Worker cache concurrently with pdf.min.js
+  if (!pdfWorkerPrewarmed) {
+    pdfWorkerPrewarmed = true;
+    fetch(PDFJS_LOCAL_WORKER_URL, { cache: 'force-cache' }).catch(() => {});
+  }
+
+  if ((window as any).pdfjsLib) {
+    const lib = (window as any).pdfjsLib;
+    lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
+    if (!lib.GlobalWorkerOptions.workerSrc) {
+      lib.GlobalWorkerOptions.workerSrc = PDFJS_LOCAL_WORKER_URL;
+    }
+    return Promise.resolve(lib);
+  }
+
+  if (pdfJsLoadPromise) return pdfJsLoadPromise;
+
+  pdfJsLoadPromise = (async () => {
+    try {
+      await loadScriptWithTimeout(PDFJS_LOCAL_SCRIPT_URL, 6_000);
+      const lib = (window as any).pdfjsLib;
+      if (lib) {
+        lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
+        lib.GlobalWorkerOptions.workerSrc = PDFJS_LOCAL_WORKER_URL;
+        return lib;
+      }
+    } catch {
+      // Fallback to CDN below
+    }
+
+    try {
+      await loadScriptWithTimeout(PDFJS_CDN_SCRIPT_URL, 6_000);
+      const lib = (window as any).pdfjsLib;
+      if (lib) {
+        lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
+        lib.GlobalWorkerOptions.workerSrc = PDFJS_CDN_WORKER_URL;
+        return lib;
+      }
+    } catch {
+      // Clear cached promise so a future retry can succeed
+    }
+
+    pdfJsLoadPromise = null;
+    throw new Error('Gagal memuat pustaka PDF.js');
+  })();
+
+  return pdfJsLoadPromise;
+};
+
 interface VisitPdfPreviewProps {
   data: VisitReportData;
   currentUserName?: string;
@@ -460,53 +566,40 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
     }, 3500);
   };
 
-  // Helper to load pdfjs from local assets with CDN fallback
-  const getOrLoadPdfJs = async (): Promise<any> => {
-    if ((window as any).pdfjsLib) {
-      const lib = (window as any).pdfjsLib;
-      if (!lib.GlobalWorkerOptions?.workerSrc) {
-        lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
-        lib.GlobalWorkerOptions.workerSrc = '/assets/pdf.worker.min.js';
-      }
-      return lib;
-    }
-
-    return new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = '/assets/pdf.min.js';
-      script.onload = () => {
-        const lib = (window as any).pdfjsLib;
-        if (lib) {
-          lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
-          lib.GlobalWorkerOptions.workerSrc = '/assets/pdf.worker.min.js';
-          resolve(lib);
-        } else {
-          reject(new Error('pdfjsLib tidak terdefinisi'));
-        }
-      };
-      script.onerror = () => {
-        // Fallback to CDN if local asset is not available
-        const cdnScript = document.createElement('script');
-        cdnScript.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
-        cdnScript.onload = () => {
-          const lib = (window as any).pdfjsLib;
-          if (lib) {
-            lib.GlobalWorkerOptions = lib.GlobalWorkerOptions || {};
-            lib.GlobalWorkerOptions.workerSrc =
-              'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-            resolve(lib);
-          } else {
-            reject(new Error('pdfjsLib CDN fallback gagal'));
-          }
-        };
-        cdnScript.onerror = () => reject(new Error('Gagal memuat pustaka PDF.js'));
-        document.head.appendChild(cdnScript);
-      };
-      document.head.appendChild(script);
+  // Helper to open PDF.js document with strict timeout so worker stalls NEVER hang the screen
+  const openPdfDocumentWithTimeout = async (
+    pdfjs: any,
+    rawBytes: ArrayBuffer,
+    timeoutMs: number,
+    disableWorker = false
+  ): Promise<any> => {
+    const loadingTask = pdfjs.getDocument({
+      data: new Uint8Array(rawBytes.slice(0)),
+      disableWorker,
+      disableRange: true,
+      disableStream: true,
+      disableAutoFetch: true,
     });
+
+    let timer: number | null = null;
+    try {
+      return await Promise.race([
+        loadingTask.promise,
+        new Promise((_, reject) => {
+          timer = window.setTimeout(() => {
+            try {
+              loadingTask.destroy?.();
+            } catch {}
+            reject(new Error(`PDF.js open timeout (${timeoutMs}ms, worker=${!disableWorker})`));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
   };
 
-  // Generate and render ALL pages of the REAL PDF
+  // Generate and render ALL pages of the REAL PDF (parallel PDF.js engine load + strict timeout fallback)
   useEffect(() => {
     const currentGen = ++renderGenerationRef.current;
     let isCancelled = false;
@@ -517,9 +610,18 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
       setIsLoadingPdf(true);
       setLoadingProgressText('Menyusun lembar dokumen PDF asli...');
 
+      // Kick off PDF.js + worker preloading IMMEDIATELY in parallel with generatePdfDoc!
+      const pdfJsPromise = preloadPdfJsEngine().catch(() => null);
+
       try {
         // 1. Generate jsPDF document from latest effectiveData (includes resolved CA Spreadsheet URL)
-        const doc = await generatePdfDoc(effectiveData);
+        const doc = await generatePdfDoc(effectiveData, {
+          onProgress: (statusText) => {
+            if (!isCancelled && renderGenerationRef.current === currentGen) {
+              setLoadingProgressText(statusText);
+            }
+          },
+        });
         if (isCancelled || renderGenerationRef.current !== currentGen) return;
 
         // 2. Output ArrayBuffer once (instant blob creation, avoiding double serialization)
@@ -535,17 +637,32 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
         pdfBlobUrlRef.current = bUrl;
         setPdfBlobUrl(bUrl);
 
-        // 3. Load PDF.js engine for instant hardware-accelerated canvas rendering
-        setLoadingProgressText('Merender seluruh halaman PDF...');
+        // 3. Open PDF.js canvas viewer (already preloaded in parallel above!) with strict timeout fallback
+        setLoadingProgressText('Membuka pratinjau halaman PDF...');
+        const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
         try {
-          const pdfjs = await getOrLoadPdfJs();
+          const pdfjs = await pdfJsPromise;
+          if (!pdfjs) throw new Error('PDF.js tidak tersedia');
           if (isCancelled || renderGenerationRef.current !== currentGen) return;
 
-          const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
-          const loadedPdf = await loadingTask.promise;
+          let loadedPdf: any;
+          try {
+            loadedPdf = await openPdfDocumentWithTimeout(pdfjs, arrayBuffer, 6_000, false);
+          } catch (workerErr) {
+            if (isCancelled || renderGenerationRef.current !== currentGen) return;
+            if (isMobile) {
+              // On mobile (where native iframe PDF viewer is limited), try fast main-thread parse once
+              console.warn('PDF.js worker slow/blocked on mobile, retrying without worker:', workerErr);
+              loadedPdf = await openPdfDocumentWithTimeout(pdfjs, arrayBuffer, 5_000, true);
+            } else {
+              // On desktop, immediately use native browser PDF viewer (<100ms) instead of making user wait
+              throw workerErr;
+            }
+          }
+
           if (isCancelled || renderGenerationRef.current !== currentGen) {
             try {
-              loadedPdf.destroy?.();
+              loadedPdf?.destroy?.();
             } catch {}
             return;
           }
@@ -560,11 +677,9 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
           const count = loadedPdf.numPages;
           setPdfDocInstance(loadedPdf);
           setTotalPagesCount(count);
+          setPdfScale(isMobile ? 1.05 : 1.3);
 
-          const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-          setPdfScale(isMobile ? 1.05 : 1.4);
-
-          // INSTANT DISPLAY: Langsung matikan loading spinner, semua halaman langsung tampil!
+          // INSTANT DISPLAY: Langsung matikan loading spinner, halaman langsung tampil!
           setIsLoadingPdf(false);
           setUseIframeFallback(false);
         } catch (pdfJsErr) {
@@ -600,6 +715,23 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
   const handleDownloadPdf = async () => {
     try {
       setIsGeneratingPdf(true);
+      // Fast path: reuse already-generated PDF blob for 0ms instant download
+      if (cachedPdfBlob && cachedPdfBlob.size > 0) {
+        const dlUrl = URL.createObjectURL(cachedPdfBlob);
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        a.download = pdfFileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(dlUrl);
+          } catch {}
+        }, 3000);
+        showToast(`PDF ${pdfFileName} berhasil diunduh!`, 'success');
+        return;
+      }
       showToast(`Menyusun dan mengunduh ${pdfFileName}...`, 'info');
       await downloadReportPdf(effectiveData);
       showToast(`PDF ${pdfFileName} berhasil diunduh!`, 'success');

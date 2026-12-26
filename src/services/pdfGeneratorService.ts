@@ -10,8 +10,10 @@ export interface HtmlSlide {
   skipFooterWatermark?: boolean;
 }
 
-// Cache for loaded base64 assets
+// Cache for loaded base64 assets & short negative cache for broken remote URLs
 const assetCache: Record<string, string> = {};
+const failedAssetCache = new Map<string, number>();
+const FAILED_ASSET_TTL_MS = 25_000;
 
 function extractDriveFileIdFromUrl(url: string): string | null {
   const m1 = url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]{10,})/);
@@ -165,9 +167,28 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   if (url.startsWith('data:image')) return url;
   if (assetCache[url]) return assetCache[url];
 
-  // Local /assets/... paths: fast canvas conversion
+  // Avoid re-waiting 20+ seconds on a remote URL that just failed moments ago
+  const lastFailAt = failedAssetCache.get(url);
+  if (lastFailAt && Date.now() - lastFailAt < FAILED_ASSET_TTL_MS) {
+    return '';
+  }
+
+  // Local /assets/... paths: direct fetch -> blob -> dataURL (skips slow canvas decode + JPEG re-encode!)
   if (!url.startsWith('http://') && !url.startsWith('https://')) {
-    const localB64 = await loadImageViaElementAsBase64(url, 8_000);
+    try {
+      const res = await fetch(url, { cache: 'force-cache' });
+      if (res.ok) {
+        const blob = await res.blob();
+        const directLocalB64 = await blobToJpegOrPngDataUrl(blob);
+        if (directLocalB64 && directLocalB64.startsWith('data:image')) {
+          assetCache[url] = directLocalB64;
+          return directLocalB64;
+        }
+      }
+    } catch {
+      // fallback to Image element below
+    }
+    const localB64 = await loadImageViaElementAsBase64(url, 5_000);
     if (localB64 && localB64.startsWith('data:image')) {
       assetCache[url] = localB64;
       return localB64;
@@ -177,14 +198,14 @@ export async function loadImageAsBase64(url: string): Promise<string> {
 
   // Remote HTTP/HTTPS URLs (e.g. Google Drive lh3.googleusercontent.com/d/...):
   // 1. Direct anonymous CORS fetch (bypasses browser <img> no-cors cache poisoning & zero re-encode loss)
-  const directB64 = await fetchImageDirectAsBase64(url, 9_000);
+  const directB64 = await fetchImageDirectAsBase64(url, 4_500);
   if (directB64 && directB64.startsWith('data:image')) {
     assetCache[url] = directB64;
     return directB64;
   }
 
   // 2. Server-side Vercel /api/proxy (handles redirects & Drive alternate endpoints cleanly)
-  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 12_000);
+  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 8_500);
   if (proxiedB64 && proxiedB64.startsWith('data:image')) {
     assetCache[url] = proxiedB64;
     return proxiedB64;
@@ -194,7 +215,7 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   const driveId = extractDriveFileIdFromUrl(url);
   if (driveId) {
     const thumbUrl = `https://drive.google.com/thumbnail?id=${driveId}&sz=w1600`;
-    const thumbB64 = await fetchImageDirectAsBase64(thumbUrl, 8_000);
+    const thumbB64 = await fetchImageDirectAsBase64(thumbUrl, 5_000);
     if (thumbB64 && thumbB64.startsWith('data:image')) {
       assetCache[url] = thumbB64;
       return thumbB64;
@@ -202,13 +223,40 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   }
 
   // 4. Last-resort cache-busted CORS Image element
-  const imgB64 = await loadImageViaElementAsBase64(url, 7_000);
+  const imgB64 = await loadImageViaElementAsBase64(url, 4_000);
   if (imgB64 && imgB64.startsWith('data:image')) {
     assetCache[url] = imgB64;
     return imgB64;
   }
 
+  failedAssetCache.set(url, Date.now());
   return '';
+}
+
+let staticPreloadStarted = false;
+/**
+ * Quietly pre-warms jsPDF chunk + static cover/watermark/divider assets during idle time
+ * so opening VisitPdfPreview feels instant.
+ */
+export function preloadStaticPdfAssets(): void {
+  if (staticPreloadStarted || typeof window === 'undefined') return;
+  staticPreloadStarted = true;
+
+  void import('jspdf').catch(() => {});
+  const staticUrls = [
+    '/assets/COVER1.jpg',
+    '/assets/WTRMRK.png',
+    '/assets/divider-qsc-observation.jpg',
+    '/assets/divider-opi-project-observation.jpg',
+    '/assets/divider-finding-evidence.jpg',
+    '/assets/divider-corrective-action.jpg',
+    '/assets/divider-store-assignment.jpg',
+  ];
+  Promise.all(staticUrls.map((u) => loadImageAsBase64(u)))
+    .then(([, rawWtr]) => {
+      if (rawWtr) void convertImageToWhiteTransparent(rawWtr, 0.4);
+    })
+    .catch(() => {});
 }
 
 /**
@@ -396,7 +444,7 @@ function drawImageProportional(
       : imgData.startsWith('data:image/webp')
         ? 'WEBP'
         : format;
-    doc.addImage(imgData, detectedFormat, drawX, drawY, drawW, drawH, undefined, 'MEDIUM');
+    doc.addImage(imgData, detectedFormat, drawX, drawY, drawW, drawH, undefined, 'FAST');
   } catch (e) {
     console.warn('drawImageProportional error:', e);
   }
@@ -458,13 +506,14 @@ function drawPageFooter(doc: JsPDFInstance, watermarkBase64?: string) {
         const gState = new (doc as any).GState({ opacity: 0.45 });
         (doc as any).saveGraphicsState();
         (doc as any).setGState(gState);
-        doc.addImage(watermarkBase64, 'PNG', wtrX, wtrY, wtrW, wtrH, undefined, 'NONE');
+        // Reuse single XObject alias 'fmcu_wtrmrk' across all pages instead of re-embedding PNG 20x
+        doc.addImage(watermarkBase64, 'PNG', wtrX, wtrY, wtrW, wtrH, 'fmcu_wtrmrk', 'FAST');
         (doc as any).restoreGraphicsState();
       } else {
-        doc.addImage(watermarkBase64, 'PNG', wtrX, wtrY, wtrW, wtrH, undefined, 'NONE');
+        doc.addImage(watermarkBase64, 'PNG', wtrX, wtrY, wtrW, wtrH, 'fmcu_wtrmrk', 'FAST');
       }
     } catch {
-      doc.addImage(watermarkBase64, 'PNG', wtrX, wtrY, wtrW, wtrH, undefined, 'NONE');
+      doc.addImage(watermarkBase64, 'PNG', wtrX, wtrY, wtrW, wtrH, 'fmcu_wtrmrk', 'FAST');
     }
   } catch (e) {
     console.warn('drawPageFooter watermark error:', e);
@@ -482,7 +531,7 @@ function drawCorporateDividerSlide(doc: JsPDFInstance, bgImage: string, watermar
 
   if (bgImage) {
     try {
-      doc.addImage(bgImage, 'JPEG', 0, 0, 320, 180, undefined, 'MEDIUM');
+      doc.addImage(bgImage, 'JPEG', 0, 0, 320, 180, undefined, 'FAST');
     } catch (e) {
       console.warn('Divider image error:', e);
     }
@@ -696,6 +745,8 @@ export interface PdfGenerationOptions {
   maxImageDim?: number;
   /** Kualitas JPEG saat mode compactForEmail (default 0.72) */
   imageQuality?: number;
+  /** Callback opsional untuk menampilkan status progres live di UI preview */
+  onProgress?: (statusText: string) => void;
 }
 
 /**
@@ -821,7 +872,7 @@ export async function generatePdfDoc(
         : coverB64.startsWith('data:image/webp')
           ? 'WEBP'
           : 'JPEG';
-      doc.addImage(coverB64, coverFmt, 0, 0, 320, 105, undefined, 'MEDIUM');
+      doc.addImage(coverB64, coverFmt, 0, 0, 320, 105, undefined, 'FAST');
     } catch (e) {
       console.warn('Cover image error:', e);
     }
@@ -1414,13 +1465,19 @@ export async function generatePdfDoc(
   const drawPhotoGridPages = async (photos: EvidencePhoto[], sectionTitle: string) => {
     if (!photos || photos.length === 0) return;
 
-    // Pre-load photos with bounded concurrency (4 workers) so 30-photo PDFs build 3-4x faster
+    // Pre-load photos with bounded concurrency (6 workers) so 30-photo PDFs build much faster
     const resolvedBase64 = new Array<string>(photos.length).fill('');
     let cursor = 0;
-    const workerCount = Math.min(4, photos.length);
+    let loadedCount = 0;
+    const totalCount = photos.length;
+    const reportProgress = options?.onProgress;
+    if (reportProgress && totalCount > 0) {
+      reportProgress(`Memuat foto bukti (0/${totalCount})...`);
+    }
+    const workerCount = Math.min(6, totalCount);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
-        while (cursor < photos.length) {
+        while (cursor < totalCount) {
           const idx = cursor++;
           const item = photos[idx];
           if (!item) continue;
@@ -1429,9 +1486,16 @@ export async function generatePdfDoc(
             b64 = await loadPdfImage(item.rawPhotoUrl, Math.min(maxImgDim, 960));
           }
           resolvedBase64[idx] = b64;
+          loadedCount++;
+          if (reportProgress && (loadedCount === totalCount || loadedCount % 3 === 0)) {
+            reportProgress(`Memuat foto bukti (${loadedCount}/${totalCount})...`);
+          }
         }
       })
     );
+    if (reportProgress) {
+      reportProgress('Menyusun halaman dokumen PDF...');
+    }
 
     for (let i = 0; i < photos.length; i += 6) {
       doc.addPage([320, 180], 'landscape');
