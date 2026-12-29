@@ -8,6 +8,10 @@ import {
 } from './cloudScheduleSyncService';
 import { calibrateServerClockFromHeader } from './actualAttendanceService';
 import { notifyMonitoringSheetVisitDraft } from './monitoringSheetSyncService';
+import {
+  isSamePersonName,
+  normalizeStoreNameForCompare,
+} from '../data/masterStoresData';
 
 // ============================================================================
 // CROSS-DEVICE REAL-TIME VISIT REPORT SYNC SERVICE
@@ -685,7 +689,9 @@ export const findBestIdbVisitDraft = async (
   if (!agendaId) return null;
   const exactKey = `${LOCAL_STORAGE_PREFIX}${agendaId}`;
   try {
-    const exact = await loadVisitDraftFromIdb(exactKey);
+    const exactRaw = await loadVisitDraftFromIdb(exactKey);
+    const exact =
+      exactRaw && isVisitReportCompatibleWithAgenda(exactRaw, hint) ? exactRaw : null;
     if (exact && computeVisitReportRichness(exact) > 0) {
       return { report: exact, sourceDraftKey: exactKey };
     }
@@ -727,7 +733,8 @@ export const findBestIdbVisitDraft = async (
       const isExactId =
         String(parsed.agendaId) === String(agendaId) ||
         String(parsed.id) === `report-${agendaId}`;
-      if (!isExactId && !isVisitReportMatchingHint(parsed, hint)) continue;
+      const isCompatibleExact = isExactId && isVisitReportCompatibleWithAgenda(parsed, hint);
+      if (!isCompatibleExact && !isVisitReportMatchingHint(parsed, hint)) continue;
       const richness = computeVisitReportRichness(parsed);
       if (richness <= 0) continue;
       const ts = Number(parsed.updatedAtMs || 0);
@@ -1184,12 +1191,63 @@ export function computeVisitReportRichness(report?: Partial<VisitReportData> | n
   return score;
 }
 
-function normReportStr(v?: string | null): string {
-  return String(v || '')
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+function cleanRealStoreCode(code?: string | null): string {
+  const c = String(code || '').trim().toUpperCase();
+  if (!c || c === 'STORE' || c === 'NSO' || c === 'OFF' || c === 'AGENDA' || c === '-') {
+    return '';
+  }
+  return c;
+}
+
+/**
+ * Guard against loading a stale or colliding visit report onto a different agenda
+ * (e.g. after Excel row-index shift on legacy `xl-...` IDs, or after Admin edits an agenda to another store/date/PIC).
+ */
+export function isVisitReportCompatibleWithAgenda(
+  report: Partial<VisitReportData> | null | undefined,
+  hint?: VisitReportLookupHint
+): boolean {
+  if (!report) return false;
+  if (!hint) return true;
+
+  // 1. Strict date compatibility (YYYY-MM-DD)
+  const hDate = String(hint.visitDate || '').slice(0, 10);
+  const rDate = String(report.visitDate || '').slice(0, 10);
+  if (hDate && rDate && hDate !== rDate) {
+    return false;
+  }
+
+  // 2. Strict PIC compatibility (never confuse e.g. "Rani Adrianti" vs "Rani Ismawati")
+  const hPic = String(hint.visitorName || '').trim();
+  const rPic = String(report.visitorName || '').trim();
+  if (hPic && rPic && !isSamePersonName(hPic, rPic)) {
+    return false;
+  }
+
+  // 3. Store identity compatibility
+  const hCode = cleanRealStoreCode(hint.storeCode);
+  const rCode = cleanRealStoreCode(report.storeCode);
+  const hStore = normalizeStoreNameForCompare(hint.storeName);
+  const rStore = normalizeStoreNameForCompare(report.storeName);
+
+  // If the agenda itself has NO explicit store yet ("Toko Belum Ditentukan"), allow loading its draft
+  if (!hCode && !hStore) {
+    return true;
+  }
+
+  // If both carry explicit 4-digit store codes, they MUST match exactly
+  if (hCode && rCode) {
+    return hCode === rCode;
+  }
+
+  // Otherwise, if both carry non-empty store names, require exact normalized match
+  // (prevents "FATMAWATI RAYA" <-> "FATMAWATI RAYA 2" or "CIBINONG" <-> "PAKANSARI CIBINONG" bleed!)
+  if (hStore && rStore) {
+    return hStore === rStore;
+  }
+
+  // If report has no store identity at all yet, compatible
+  return !rCode && !rStore;
 }
 
 function isVisitReportMatchingHint(
@@ -1201,35 +1259,34 @@ function isVisitReportMatchingHint(
   const rDate = String(report.visitDate || '').slice(0, 10);
   if (!hDate || !rDate || hDate !== rDate) return false;
 
-  // Match PIC when both are provided (allow first-name token match to tolerate abbreviations)
-  const hPic = normReportStr(hint.visitorName);
-  const rPic = normReportStr(report.visitorName);
-  if (hPic && rPic && hPic !== rPic) {
-    const hFirst = hPic.split(' ')[0];
-    const rFirst = rPic.split(' ')[0];
-    if (!hFirst || !rFirst || hFirst !== rFirst) return false;
+  // Strict PIC match when both are provided (never first-name-only collision!)
+  const hPic = String(hint.visitorName || '').trim();
+  const rPic = String(report.visitorName || '').trim();
+  if (hPic && rPic && !isSamePersonName(hPic, rPic)) {
+    return false;
   }
 
   // Match by exact storeCode first (ignoring placeholder 'STORE')
-  const hCode = String(hint.storeCode || '').trim().toUpperCase();
-  const rCode = String(report.storeCode || '').trim().toUpperCase();
-  if (hCode && rCode && hCode !== 'STORE' && rCode !== 'STORE') {
+  const hCode = cleanRealStoreCode(hint.storeCode);
+  const rCode = cleanRealStoreCode(report.storeCode);
+  if (hCode && rCode) {
     return hCode === rCode;
   }
 
-  // Fallback: match by normalized storeName
-  const hStore = normReportStr(hint.storeName);
-  const rStore = normReportStr(report.storeName);
-  if (hStore && rStore && hStore.length >= 4 && rStore.length >= 4) {
-    return hStore === rStore || hStore.includes(rStore) || rStore.includes(hStore);
+  // Fallback: STRICT exact normalized storeName match (NEVER loose substring .includes()!)
+  const hStore = normalizeStoreNameForCompare(hint.storeName);
+  const rStore = normalizeStoreNameForCompare(report.storeName);
+  if (hStore && rStore && hStore.length >= 3 && rStore.length >= 3) {
+    return hStore === rStore;
   }
   return false;
 }
 
 /**
  * Fetch a single visit report by agendaId from Cloud Vault.
- * If exact agendaId has no data (e.g. after Excel re-upload or agenda re-creation),
- * automatically recovers the richest matching report by (visitDate + storeCode/storeName + visitorName).
+ * Validates compatibility with the agenda's (visitDate + PIC + storeCode/storeName) so row-shifted
+ * or re-assigned agenda IDs NEVER load another store's report, and automatically recovers the
+ * matching report if the agenda's ID changed after an Excel re-upload.
  */
 export async function fetchVisitReportFromCloud(
   agendaId: string,
@@ -1246,7 +1303,8 @@ export async function fetchVisitReportFromCloud(
           String(r.id) === String(agendaId) ||
           String(r.id) === `report-${agendaId}`
       )
-      .map((r) => filterReportWithTombstones(r));
+      .map((r) => filterReportWithTombstones(r))
+      .filter((r) => isVisitReportCompatibleWithAgenda(r, hint));
 
     const bestExact = exactMatches.sort(
       (a, b) =>
@@ -1294,9 +1352,9 @@ export function getLocalVisitReport(agendaId: string): (VisitReportData & { upda
 }
 
 /**
- * Scan localStorage for exact agendaId draft OR (if empty/missing) the richest matching
- * local draft on the same (visitDate + storeCode/storeName + visitorName), returning both
- * the report and its source draftKey so IndexedDB photos are recovered too.
+ * Scan localStorage for exact compatible agendaId draft OR (if empty/missing/incompatible)
+ * the richest matching local draft on the same (visitDate + storeCode/storeName + visitorName),
+ * returning both the report and its source draftKey so IndexedDB photos are recovered too.
  */
 export function findBestLocalVisitReport(
   agendaId: string,
@@ -1308,9 +1366,12 @@ export function findBestLocalVisitReport(
   try {
     const raw = localStorage.getItem(exactKey);
     if (raw) {
-      bestExact = filterReportWithTombstones(JSON.parse(raw));
-      if (computeVisitReportRichness(bestExact) > 0) {
-        return { report: bestExact, sourceDraftKey: exactKey };
+      const parsedExact = filterReportWithTombstones(JSON.parse(raw));
+      if (isVisitReportCompatibleWithAgenda(parsedExact, hint)) {
+        bestExact = parsedExact;
+        if (computeVisitReportRichness(bestExact) > 0) {
+          return { report: bestExact, sourceDraftKey: exactKey };
+        }
       }
     }
   } catch {
@@ -1711,9 +1772,11 @@ export function subscribeToCrossDeviceVisit(
   getCurrentUpdatedAtMs: () => number,
   onRemoteUpdate: (report: VisitReportData) => void,
   pollIntervalMs = 45_000,
-  hint?: VisitReportLookupHint
+  hint?: VisitReportLookupHint | (() => VisitReportLookupHint | undefined)
 ): () => void {
   let isSubscribed = true;
+  const resolveHint = (): VisitReportLookupHint | undefined =>
+    typeof hint === 'function' ? hint() : hint;
 
   // 1. BroadcastChannel (Same-device multi-tab 0ms)
   const channelHandler = (event: MessageEvent) => {
@@ -1726,7 +1789,10 @@ export function subscribeToCrossDeviceVisit(
     ) {
       const remoteMs = event.data.updatedAtMs || 0;
       if (remoteMs > getCurrentUpdatedAtMs()) {
-        onRemoteUpdate(filterReportWithTombstones(event.data.report));
+        const filtered = filterReportWithTombstones(event.data.report);
+        if (isVisitReportCompatibleWithAgenda(filtered, resolveHint())) {
+          onRemoteUpdate(filtered);
+        }
       }
     }
   };
@@ -1740,7 +1806,7 @@ export function subscribeToCrossDeviceVisit(
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     try {
-      const cloudReport = await fetchVisitReportFromCloud(agendaId, !isD1QuotaExhausted(), hint);
+      const cloudReport = await fetchVisitReportFromCloud(agendaId, !isD1QuotaExhausted(), resolveHint());
       if (!isSubscribed || !cloudReport) return;
 
       const remoteMs = cloudReport.updatedAtMs || 0;

@@ -604,7 +604,7 @@ export const App: React.FC = () => {
               list
                 .map(
                   (a) =>
-                    `${a.id}:${a.date}:${a.pic}:${a.title}:${a.category}:${a.completed ? 1 : 0}:${a.actualIn || ''}:${a.actualOut || ''}:${a.kendala || ''}:${a.kendalaCategory || ''}:${a.rescheduleRequest?.status || ''}:${a.rescheduleRequest?.requestedDate || ''}:${a.rescheduleRequest?.reviewedAt || ''}:${a.rescheduleRequest?.adminNote || ''}`
+                    `${a.id}:${a.date}:${a.pic}:${a.title}:${a.storeCode || ''}:${a.storeName || ''}:${a.location || ''}:${a.category}:${a.completed ? 1 : 0}:${a.actualIn || ''}:${a.actualOut || ''}:${a.kendala || ''}:${a.kendalaCategory || ''}:${a.rescheduleRequest?.status || ''}:${a.rescheduleRequest?.requestedDate || ''}:${a.rescheduleRequest?.reviewedAt || ''}:${a.rescheduleRequest?.adminNote || ''}`
                 )
                 .sort()
                 .join('|');
@@ -871,6 +871,16 @@ export const App: React.FC = () => {
       }
     }
   }, [mobileScreen, selectedAgenda, user?.name]);
+
+  // Keep selectedAgenda synchronized whenever cloud/local sync updates agendas in place
+  useEffect(() => {
+    setSelectedAgenda((prev) => {
+      if (!prev) return prev;
+      const latest = agendas.find((a) => a.id === prev.id);
+      if (!latest || latest === prev) return prev;
+      return latest;
+    });
+  }, [agendas]);
 
   // Handlers for Agenda Management
   const handleSelectAgenda = (agenda: ScheduleAgenda) => {
@@ -1331,6 +1341,7 @@ export const App: React.FC = () => {
         <div className="flex-1 min-h-0 w-full h-full bg-[#F8F9FD] flex flex-col overflow-hidden">
           <Suspense fallback={<PageTransitionLoader visible={true} />}>
             <VisitReportForm
+              key={selectedAgenda.id}
               agenda={selectedAgenda}
               allAgendas={agendas}
               onUpdateAgenda={handleUpdateAgenda}

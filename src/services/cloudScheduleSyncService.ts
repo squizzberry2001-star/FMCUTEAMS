@@ -406,11 +406,21 @@ export function mergeSchedulesByDateAndPic(
   }
 
   const carryLiveFields = (incoming: ScheduleAgenda): ScheduleAgenda => {
+    const incomingDate = normalizeScheduleDateYmd(incoming.date);
+    const incomingPic = normalizePicMergeKey(incoming.pic);
+    const incomingIdentity = agendaItemIdentityKey(incoming);
+    const byIdCandidate = existingById.get(String(incoming.id));
+    // Guard against legacy row-index Excel ID collisions (e.g. xl-sheet-15-0):
+    // Only carry live fields from same-id record if date, PIC, AND store/title identity actually match!
+    const isSameIdCompatible = Boolean(
+      byIdCandidate &&
+        normalizeScheduleDateYmd(byIdCandidate.date) === incomingDate &&
+        normalizePicMergeKey(byIdCandidate.pic) === incomingPic &&
+        agendaItemIdentityKey(byIdCandidate) === incomingIdentity
+    );
     const prev =
-      existingById.get(String(incoming.id)) ||
-      existingBySlot.get(
-        `${normalizeScheduleDateYmd(incoming.date)}|${normalizePicMergeKey(incoming.pic)}|${agendaItemIdentityKey(incoming)}`
-      );
+      (isSameIdCompatible ? byIdCandidate : undefined) ||
+      existingBySlot.get(`${incomingDate}|${incomingPic}|${incomingIdentity}`);
     if (!prev) return incoming;
 
     return {

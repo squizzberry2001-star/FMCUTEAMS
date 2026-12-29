@@ -16768,56 +16768,157 @@ export function getStoresWithOwnership(targetBestieName?: string | null): StoreW
   });
 }
 
+const NON_STORE_QUERY_RE =
+  /^(?:OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY|WFH|WFO|HOME|RUMAH|HO|OFFICE|HEAD\s+OFFICE|DAY\s+OFF|TOWN\s*HALL(?:\s+.*)?|FMCU(?:\s+.*)?|BELUM\s+DITENTUKAN|TOKO\s+BELUM\s+DITENTUKAN|STORE)(\s*[\/\-]\s*(?:OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY))?$/i;
+
+export function extractTrailingBranchNumber(name?: string | null): string {
+  const cleaned = String(name || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s*\(\d{4}\)\s*(?:[-–]\s*.*)?$/, '')
+    .trim();
+  const m = cleaned.match(/(?:\s+|-)(\d+)$/);
+  return m ? m[1] : '';
+}
+
+export function normalizeStoreNameForCompare(name?: string | null): string {
+  let s = String(name || '')
+    .trim()
+    .replace(/^(?:audit\s*&\s*store\s*visit\s*[-–:]\s*cabang|audit\s*&\s*store\s*visit|visit\s*store|visit\s*toko|refershment\s*qsc|refreshment\s*qsc|visit|toko|cabang|familymart|fm)\b\s*[:\-–]?\s*/i, '')
+    .replace(/\s*[-–]\s*sense\s*of\s*urgency$/i, '')
+    .replace(/\s*\(\s*toko\s+belum\s+ditentukan\s*\)\s*$/i, '')
+    .replace(/\s*\(\s*\d{4}\s*\)\s*(?:[-–]\s*.*)?$/i, '')
+    .trim();
+
+  if (
+    !s ||
+    /^(?:belum\s+ditentukan|toko\s+belum\s+ditentukan|store|toko\s+fmcu|-)$/i.test(s)
+  ) {
+    return '';
+  }
+
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function findMasterStoreByCodeOrName(query?: string | null): MasterStore | null {
   if (!query) return null;
   const raw = String(query).trim();
   if (!raw) return null;
 
-  // Immediate guard: abaikan keyword non-toko (OFF, LIBUR, CUTI, SAKIT, dsb.)
-  if (/^(OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY|WFH|WFO|HOME|RUMAH|HO|OFFICE|HEAD\s+OFFICE|DAY\s+OFF)(\s*[\/\-]\s*(OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY))?$/i.test(raw)) {
+  const rawUpper = raw.toUpperCase().replace(/\s+/g, ' ').trim();
+
+  // Immediate guard: abaikan keyword non-toko (OFF, LIBUR, CUTI, SAKIT, TOWN HALL, FMCU, dsb.)
+  if (NON_STORE_QUERY_RE.test(rawUpper)) {
     return null;
   }
 
   const stores = getMasterStores();
 
-  // 1. Direct code match (exact store code)
-  const byCode = stores.find((s) => String(s.code).toUpperCase() === raw.toUpperCase());
+  // 1. Direct exact store code match
+  const byCode = stores.find((s) => String(s.code).toUpperCase() === rawUpper);
   if (byCode) return byCode;
 
-  // 2. Direct name match
-  const norm = raw
-    .toUpperCase()
-    .replace(/^(AUDIT\s*&\s*STORE\s*VISIT\s*-\s*CABANG|VISIT\s*STORE|VISIT|TOKO|CABANG|FM|FAMILYMART)\s*/i, '')
-    .replace(/\s*-\s*SENSE\s*OF\s*URGENCY$/i, '')
-    .trim();
+  // 2. Direct exact store name match BEFORE any prefix/paren stripping (preserves "FMI SUDIRMAN 7.8", "THE CITY TOWER (THAMRIN)", etc.)
+  const byRawExactName = stores.find(
+    (s) => String(s.name).toUpperCase().replace(/\s+/g, ' ').trim() === rawUpper
+  );
+  if (byRawExactName) return byRawExactName;
 
-  if (!norm || /^(OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY|WFH|WFO|HOME|RUMAH|HO|OFFICE|HEAD\s+OFFICE|DAY\s+OFF)(\s*[\/\-]\s*(OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY))?$/i.test(norm)) {
-    return null;
-  }
-
-  const byExactName = stores.find((s) => String(s.name).toUpperCase() === norm);
-  if (byExactName) return byExactName;
-
-  // 3. Extract code in parentheses e.g. "(3013)" or "#3013"
-  const codeMatch = raw.match(/#?([A-Z0-9]{4})\b/i);
-  if (codeMatch) {
-    const foundCode = stores.find((s) => String(s.code).toUpperCase() === codeMatch[1].toUpperCase());
+  // 3. Explicit store code pattern ONLY: "(3013)", "#3013", or leading "3013 - NAME" / "3013 — NAME"
+  // (NEVER match arbitrary 4-letter words or years like "2026"!)
+  const explicitCodeMatch =
+    rawUpper.match(/(?:#|\()\s*(\d{4})\s*\)?/) ||
+    rawUpper.match(/^(\d{4})\s*[-–—]\s+/);
+  if (explicitCodeMatch) {
+    const foundCode = stores.find(
+      (s) => String(s.code).toUpperCase() === explicitCodeMatch[1].toUpperCase()
+    );
     if (foundCode) return foundCode;
   }
 
-  // 4. Substring match dengan validasi word boundary & panjang minimal (cegah false-positive "OFF" ke "OFFICE")
-  const byPartial = stores.find((s) => {
-    const sName = String(s.name).toUpperCase();
-    if (sName === norm) return true;
-    if (norm.length >= 5 && new RegExp(`\\b${norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(sName)) {
-      return true;
+  // 4. Build normalized candidates (strip agenda prefixes and trailing "(CODE) - City" or "(City)")
+  const strippedPrefix = rawUpper
+    .replace(
+      /^(?:AUDIT\s*&\s*STORE\s*VISIT\s*[-–:]\s*CABANG|AUDIT\s*&\s*STORE\s*VISIT|VISIT\s*STORE|VISIT\s*TOKO|REFERSHMENT\s*QSC|REFRESHMENT\s*QSC|VISIT|TOKO|CABANG|FAMILYMART|FM)\b\s*[:\-–]?\s*/i,
+      ''
+    )
+    .replace(/\s*[-–]\s*SENSE\s*OF\s*URGENCY$/i, '')
+    .replace(/\s*\(TOKO\s+BELUM\s+DITENTUKAN\)\s*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!strippedPrefix || NON_STORE_QUERY_RE.test(strippedPrefix)) {
+    return null;
+  }
+
+  const withoutCodeCity = strippedPrefix
+    .replace(/\s*\(\s*\d{4}\s*\)\s*(?:[-–]\s*.*)?$/, '')
+    .trim();
+  const withoutLastParen = withoutCodeCity.replace(/\s*\([^)]*\)\s*$/, '').trim();
+
+  const exactCandidates = Array.from(
+    new Set([strippedPrefix, withoutCodeCity, withoutLastParen].filter(Boolean))
+  );
+
+  for (const cand of exactCandidates) {
+    if (NON_STORE_QUERY_RE.test(cand)) continue;
+    const hit = stores.find((s) => {
+      const sName = String(s.name).toUpperCase().replace(/\s+/g, ' ').trim();
+      return sName === cand || sName === `BDG ${cand}`;
+    });
+    if (hit) return hit;
+  }
+
+  // 5. Safe unambiguous partial fallback:
+  //    - Longest store name first (prevents "CONDET" hijacking "CONDET 2" or "THAMRIN" hijacking "THE CITY TOWER (THAMRIN)")
+  //    - Strict branch-number parity (prevents "KEMANG 2" / "BULUNGAN 2" / "FATMAWATI RAYA 2" mutating into base branch)
+  //    - Only match query>storeName when extra suffix is the store's own city or parenthetical/dash metadata
+  //    - Only match storeName>query when query is >= 6 chars, whole-word, and UNIQUELY matches 1 store!
+  const norm = withoutCodeCity || strippedPrefix;
+  if (norm.length < 4 || NON_STORE_QUERY_RE.test(norm)) {
+    return null;
+  }
+  const queryBranchNum = extractTrailingBranchNumber(norm);
+  const sortedStores = [...stores].sort(
+    (a, b) => String(b.name || '').length - String(a.name || '').length
+  );
+
+  // 5a. Query starts with exact store name + city/metadata suffix (e.g. "CIBUBUR DEPOK" or "CONDET 2 (Jakarta Timur)")
+  for (const s of sortedStores) {
+    const sName = String(s.name).toUpperCase().replace(/\s+/g, ' ').trim();
+    if (!sName || sName.length < 3) continue;
+    const sCity = String(s.city || '').toUpperCase().replace(/\s+/g, ' ').trim();
+    const storeBranchNum = extractTrailingBranchNumber(sName);
+    if (queryBranchNum !== storeBranchNum) continue;
+
+    if (
+      (sCity && norm === `${sName} ${sCity}`) ||
+      norm.startsWith(`${sName} (`) ||
+      norm.startsWith(`${sName} - `)
+    ) {
+      return s;
     }
-    if (sName.length >= 5 && norm.includes(sName)) {
-      return true;
+  }
+
+  // 5b. Unambiguous whole-word shorthand inside store name (ONLY if exactly 1 store matches)
+  if (norm.length >= 6) {
+    const wordRe = new RegExp(`\\b${norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    const uniqueHits = sortedStores.filter((s) => {
+      const sName = String(s.name).toUpperCase().replace(/\s+/g, ' ').trim();
+      const storeBranchNum = extractTrailingBranchNumber(sName);
+      if (queryBranchNum !== storeBranchNum) return false;
+      return wordRe.test(sName);
+    });
+    if (uniqueHits.length === 1) {
+      return uniqueHits[0];
     }
-    return false;
-  });
-  return byPartial || null;
+  }
+
+  return null;
 }
 
 // Parse CSV from Google Sheet for Bestie In Charge

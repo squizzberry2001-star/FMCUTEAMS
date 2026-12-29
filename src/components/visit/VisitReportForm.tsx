@@ -72,9 +72,11 @@ import { ErrorBoundary } from '../common/ErrorBoundary';
 import { stitchTwoImagesVertically, preloadStaticPdfAssets } from '../../services/pdfGeneratorService';
 import { generateTaroObservationAnalysis, generateTaroBatchAnalysis } from '../../services/taroAiService';
 import {
+  MasterStore,
   findMasterStoreByCodeOrName,
   getStoresWithOwnership,
-  getBestieByStoreCode
+  getBestieByStoreCode,
+  normalizeStoreNameForCompare,
 } from '../../data/masterStoresData';
 import {
   performSilentActualCheckIn,
@@ -111,6 +113,7 @@ import {
   buildLightVisitReportStub,
   computeVisitPhotosBinarySignature,
   isLikelyPrivateDrivePhotoUrl,
+  isVisitReportCompatibleWithAgenda,
 } from '../../services/crossDeviceVisitSyncService';
 
 interface VisitReportFormProps {
@@ -1448,31 +1451,49 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     [draftKey]
   );
 
-  // Form State
-  const [formData, setFormData] = useState<VisitReportData>(() => {
-    const rawTitleStore = agenda.title
-      .replace(/^Audit & Store Visit - Cabang /i, '')
-      .replace(/^(?:Visit\s*Store|Refreshment\s*QSC)\s*[:\-–]?\s*/i, '')
+  // Resolve canonical store & lookup identity anchored strictly to the clicked `agenda`
+  // (NEVER derived from a potentially colliding draft!)
+  const agendaIdentity = React.useMemo(() => {
+    const rawTitleStore = String(agenda.title || '')
+      .replace(/^Audit & Store Visit\s*[-–:]\s*Cabang\s*/i, '')
+      .replace(/^(?:Visit\s*Store|Visit\s*Toko|Refershment\s*QSC|Refreshment\s*QSC)\s*[:\-–]?\s*/i, '')
       .replace(/\s*\(Toko Belum Ditentukan\)\s*$/i, '')
-      .replace(/ - SENSE OF URGENCY$/i, '')
+      .replace(/\s*-\s*SENSE\s*OF\s*URGENCY$/i, '')
       .trim();
     const rawLocationStore =
-      agenda.location && !/^belum ditentukan$/i.test(agenda.location.trim())
+      agenda.location && !/^(?:belum ditentukan|toko belum ditentukan|-)$/i.test(agenda.location.trim())
         ? agenda.location.trim()
         : '';
-    const cleanStoreName = agenda.storeName || rawTitleStore || rawLocationStore;
-    const matchedMasterStore =
-      (agenda.storeCode && agenda.storeCode !== 'STORE'
-        ? findMasterStoreByCodeOrName(agenda.storeCode)
-        : undefined) ||
-      (cleanStoreName ? findMasterStoreByCodeOrName(cleanStoreName) : undefined) ||
-      (rawLocationStore ? findMasterStoreByCodeOrName(rawLocationStore) : undefined);
+    const explicitAgendaStoreName = String(agenda.storeName || '').trim();
+    const cleanStoreName = explicitAgendaStoreName || rawTitleStore || rawLocationStore;
+    const explicitAgendaCode =
+      agenda.storeCode && String(agenda.storeCode).trim().toUpperCase() !== 'STORE'
+        ? String(agenda.storeCode).trim()
+        : '';
+
+    const matchedByCode = explicitAgendaCode
+      ? findMasterStoreByCodeOrName(explicitAgendaCode)
+      : null;
+    const matchedByName = !matchedByCode && cleanStoreName
+      ? findMasterStoreByCodeOrName(cleanStoreName)
+      : null;
+    const matchedByLoc = !matchedByCode && !matchedByName && rawLocationStore
+      ? findMasterStoreByCodeOrName(rawLocationStore)
+      : null;
+
+    // Guard: If the agenda specifies an explicit custom store name without a real storeCode,
+    // only accept a Master Store match when its normalized name matches (never silently mutate into a different store!).
+    let matchedMasterStore = matchedByCode || matchedByName || matchedByLoc || undefined;
+    if (!matchedByCode && matchedMasterStore && explicitAgendaStoreName) {
+      const normExplicit = normalizeStoreNameForCompare(explicitAgendaStoreName);
+      const normMatched = normalizeStoreNameForCompare(matchedMasterStore.name);
+      if (normExplicit && normMatched && normExplicit !== normMatched) {
+        matchedMasterStore = undefined;
+      }
+    }
 
     const resolvedStoreName = matchedMasterStore?.name || cleanStoreName;
-    const resolvedStoreCode =
-      (agenda.storeCode && agenda.storeCode !== 'STORE' ? agenda.storeCode : '') ||
-      matchedMasterStore?.code ||
-      '';
+    const resolvedStoreCode = explicitAgendaCode || matchedMasterStore?.code || '';
     const resolvedStoreType = agenda.storeType || matchedMasterStore?.type || 'CVS';
     const resolvedStoreHead = agenda.storeHead || matchedMasterStore?.storeHead || '';
     const resolvedAreaManager = agenda.areaManager || matchedMasterStore?.areaManager || '';
@@ -1482,27 +1503,87 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       agenda.storeEmail ||
       matchedMasterStore?.email ||
       (resolvedStoreName
-        ? `store.${resolvedStoreName.toLowerCase().replace(/\s+/g, '')}@familymartindonesia.com`
+        ? `store.${resolvedStoreName.toLowerCase().replace(/[^a-z0-9]/g, '')}@familymartindonesia.com`
         : '');
 
-    const savedGps = localStorage.getItem('fmcu_live_gps') || '-6.2293, 106.8256';
-    const initialInTime = agenda.actualIn || '';
-    const initialOutTime = agenda.actualOut || '';
     const isAdminOrExecViewer = user?.role === 'admin' || user?.role === 'executive';
     const resolvedVisitorName = isAdminOrExecViewer
       ? agenda.pic || user?.name || 'Marisa Giselina'
       : user?.name || agenda.pic || 'Marisa Giselina';
     const resolvedVisitDate = agenda.date || getTodayWibYmd();
 
-    const bestLocal = findBestLocalVisitReport(agenda.id, {
+    const lookupHint = {
       visitDate: resolvedVisitDate,
-      storeCode: resolvedStoreCode,
-      storeName: resolvedStoreName,
-      visitorName: resolvedVisitorName,
-    });
-    if (bestLocal?.report) {
+      storeCode: resolvedStoreCode || undefined,
+      storeName: resolvedStoreName || undefined,
+      visitorName: resolvedVisitorName || undefined,
+    };
+
+    return {
+      isAdminOrExecViewer,
+      resolvedStoreName,
+      resolvedStoreCode,
+      resolvedStoreType,
+      resolvedStoreHead,
+      resolvedAreaManager,
+      resolvedRegionalManager,
+      resolvedStoreEmail,
+      resolvedVisitorName,
+      resolvedVisitDate,
+      lookupHint,
+    };
+  }, [
+    agenda.title,
+    agenda.location,
+    agenda.storeName,
+    agenda.storeCode,
+    agenda.storeType,
+    agenda.storeHead,
+    agenda.areaManager,
+    agenda.regionalManager,
+    agenda.storeEmail,
+    agenda.pic,
+    agenda.date,
+    user?.role,
+    user?.name,
+  ]);
+
+  const agendaLookupHintRef = useRef(agendaIdentity.lookupHint);
+  useEffect(() => {
+    agendaLookupHintRef.current = agendaIdentity.lookupHint;
+  }, [agendaIdentity.lookupHint]);
+
+  const userEditedStoreNameRef = useRef(false);
+
+  // Form State
+  const [formData, setFormData] = useState<VisitReportData>(() => {
+    const {
+      isAdminOrExecViewer,
+      resolvedStoreName,
+      resolvedStoreCode,
+      resolvedStoreType,
+      resolvedStoreHead,
+      resolvedAreaManager,
+      resolvedRegionalManager,
+      resolvedStoreEmail,
+      resolvedVisitorName,
+      resolvedVisitDate,
+      lookupHint,
+    } = agendaIdentity;
+
+    const savedGps = localStorage.getItem('fmcu_live_gps') || '-6.2293, 106.8256';
+    const initialInTime = agenda.actualIn || '';
+    const initialOutTime = agenda.actualOut || '';
+
+    const bestLocal = findBestLocalVisitReport(agenda.id, lookupHint);
+    if (bestLocal?.report && isVisitReportCompatibleWithAgenda(bestLocal.report, lookupHint)) {
       matchedLocalDraftKeyRef.current = bestLocal.sourceDraftKey;
       const parsed = bestLocal.report;
+      const parsedStoreName = String(parsed.storeName || '').trim();
+      const parsedStoreCode =
+        parsed.storeCode && String(parsed.storeCode).trim().toUpperCase() !== 'STORE'
+          ? String(parsed.storeCode).trim()
+          : '';
       return filterReportWithTombstones({
         ...parsed,
         id: parsed.id || `report-${agenda.id}`,
@@ -1514,13 +1595,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         visitorName: isAdminOrExecViewer
           ? parsed.visitorName || agenda.pic || resolvedVisitorName
           : resolvedVisitorName || parsed.visitorName || 'Marisa Giselina',
-        storeName: parsed.storeName !== undefined ? parsed.storeName : resolvedStoreName,
-        storeCode: parsed.storeCode !== undefined ? parsed.storeCode : resolvedStoreCode,
+        visitDate: resolvedVisitDate || parsed.visitDate,
+        storeName: parsedStoreName || resolvedStoreName,
+        storeCode: parsedStoreCode || resolvedStoreCode,
         storeType: parsed.storeType || resolvedStoreType,
-        storeHead: parsed.storeHead !== undefined ? parsed.storeHead : resolvedStoreHead,
-        areaManager: parsed.areaManager !== undefined ? parsed.areaManager : resolvedAreaManager,
-        regionalManager: parsed.regionalManager !== undefined ? parsed.regionalManager : resolvedRegionalManager,
-        storeEmail: parsed.storeEmail !== undefined ? parsed.storeEmail : resolvedStoreEmail,
+        storeHead: parsed.storeHead || resolvedStoreHead,
+        areaManager: parsed.areaManager || resolvedAreaManager,
+        regionalManager: parsed.regionalManager || resolvedRegionalManager,
+        storeEmail: parsed.storeEmail || resolvedStoreEmail,
       });
     }
 
@@ -1688,9 +1770,121 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     [formData.storeCode]
   );
 
+  const buildUpdatedAgendaTitle = useCallback((prevTitle: string, nextStoreName: string): string => {
+    const t = String(prevTitle || '').trim();
+    if (/^audit\s*&\s*store\s*visit\b/i.test(t)) {
+      return `Audit & Store Visit - Cabang ${nextStoreName}`;
+    }
+    if (/^(?:refreshment|refershment)\s+qsc\b/i.test(t)) {
+      return `Refreshment QSC - ${nextStoreName}`;
+    }
+    if (/^visit\s+toko\b/i.test(t)) {
+      return `Visit Toko ${nextStoreName}`;
+    }
+    return `Visit Store - ${nextStoreName}`;
+  }, []);
+
+  // Keep parent `agenda` synchronized whenever the user deliberately selects or manually edits the store in Visit Form
+  const syncStoreChangeToAgenda = useCallback(
+    (nextStoreNameRaw: string, matchedMaster?: MasterStore | null) => {
+      const nextName = (matchedMaster?.name || nextStoreNameRaw || '').trim();
+      if (!nextName || !onUpdateAgenda) return;
+
+      const nextCode = matchedMaster?.code || 'STORE';
+      const curAgendaName = String(agenda.storeName || '').trim();
+      const curAgendaCode = String(agenda.storeCode || 'STORE').trim().toUpperCase();
+      const hasPlaceholderTitle = /(?:toko\s+belum\s+ditentukan|belum\s+ditentukan)/i.test(
+        String(agenda.title || '')
+      );
+      const nextTitle = buildUpdatedAgendaTitle(agenda.title || '', nextName);
+
+      agendaLookupHintRef.current = {
+        ...agendaLookupHintRef.current,
+        storeCode: matchedMaster?.code || undefined,
+        storeName: nextName,
+      };
+
+      if (
+        curAgendaName === nextName &&
+        curAgendaCode === nextCode.toUpperCase() &&
+        !hasPlaceholderTitle &&
+        agenda.title === nextTitle
+      ) {
+        return;
+      }
+
+      const nextLocation = matchedMaster
+        ? `${matchedMaster.name} (${matchedMaster.code}) - ${matchedMaster.city}`
+        : nextName;
+      const nextBestie = matchedMaster ? getBestieByStoreCode(matchedMaster.code) : '';
+      const curForm = formDataRef.current;
+
+      onUpdateAgenda({
+        ...agenda,
+        title: nextTitle,
+        storeName: nextName,
+        storeCode: nextCode,
+        location: nextLocation,
+        storeType: matchedMaster?.type || curForm?.storeType || agenda.storeType || 'CVS',
+        storeHead: matchedMaster ? matchedMaster.storeHead || '' : curForm?.storeHead || '',
+        areaManager: matchedMaster ? matchedMaster.areaManager || '' : curForm?.areaManager || '',
+        regionalManager: matchedMaster
+          ? matchedMaster.regionalManager || ''
+          : curForm?.regionalManager || '',
+        storeEmail: matchedMaster ? matchedMaster.email || '' : curForm?.storeEmail || '',
+        bestieInCharge: nextBestie,
+        tags: Array.from(
+          new Set([
+            ...(Array.isArray(agenda.tags)
+              ? agenda.tags.filter((tag) => tag !== agenda.storeCode && tag !== 'STORE')
+              : ['VISIT']),
+            nextCode,
+          ])
+        ),
+      });
+    },
+    [agenda, buildUpdatedAgendaTitle, onUpdateAgenda]
+  );
+
+  // If the agenda itself was updated by Admin/Cloud while the form is still completely untouched,
+  // align the untouched form's store metadata immediately so Agenda and Form Visit never diverge.
+  useEffect(() => {
+    if (lastLocalEditMsRef.current > 0) return;
+    if (computeVisitReportRichness(formDataRef.current) > 0) return;
+    const cur = formDataRef.current;
+    if (
+      cur.storeName === agendaIdentity.resolvedStoreName &&
+      cur.storeCode === agendaIdentity.resolvedStoreCode
+    ) {
+      return;
+    }
+    updateFormDataSynced((prev) => ({
+      ...prev,
+      storeName: agendaIdentity.resolvedStoreName,
+      storeCode: agendaIdentity.resolvedStoreCode,
+      storeType: agendaIdentity.resolvedStoreType,
+      storeHead: agendaIdentity.resolvedStoreHead,
+      areaManager: agendaIdentity.resolvedAreaManager,
+      regionalManager: agendaIdentity.resolvedRegionalManager,
+      storeEmail: agendaIdentity.resolvedStoreEmail,
+      visitDate: agendaIdentity.resolvedVisitDate,
+    }));
+  }, [
+    agendaIdentity.resolvedStoreName,
+    agendaIdentity.resolvedStoreCode,
+    agendaIdentity.resolvedStoreType,
+    agendaIdentity.resolvedStoreHead,
+    agendaIdentity.resolvedAreaManager,
+    agendaIdentity.resolvedRegionalManager,
+    agendaIdentity.resolvedStoreEmail,
+    agendaIdentity.resolvedVisitDate,
+    updateFormDataSynced,
+  ]);
+
   const handleApplyMasterStore = (storeCode: string) => {
     const found = findMasterStoreByCodeOrName(storeCode);
     if (!found) return;
+    userEditedStoreNameRef.current = false;
     commitLocalFormMutation((prev) => {
       const updatedCrews = [...prev.crews];
       if (updatedCrews[0] && found.storeHead) {
@@ -1708,35 +1902,79 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         crews: updatedCrews,
       };
     });
+    syncStoreChangeToAgenda(found.name, found);
     setShowStorePickerBar(false);
   };
 
-  const handleManualStoreNameBlur = (rawValue: string) => {
-    const trimmed = rawValue.trim();
-    if (!trimmed) return;
-    const exactMaster = getStoresWithOwnership(
-      formDataRef.current.visitorName || user?.name || agenda.pic
-    ).find((s) => s.name.trim().toLowerCase() === trimmed.toLowerCase());
-    if (!exactMaster) return;
+  const handleManualStoreNameBlur = useCallback(
+    (rawValue: string) => {
+      const trimmed = rawValue.trim();
+      userEditedStoreNameRef.current = false;
+      if (!trimmed) return;
 
-    commitLocalFormMutation((prev) => {
-      if (prev.storeCode === exactMaster.code) return null;
-      const updatedCrews = [...prev.crews];
-      if (updatedCrews[0] && !updatedCrews[0].name && exactMaster.storeHead) {
-        updatedCrews[0] = { ...updatedCrews[0], name: exactMaster.storeHead };
+      const exactMaster = getStoresWithOwnership(
+        formDataRef.current.visitorName || user?.name || agenda.pic
+      ).find((s) => s.name.trim().toLowerCase() === trimmed.toLowerCase());
+
+      if (exactMaster) {
+        commitLocalFormMutation((prev) => {
+          if (
+            prev.storeCode === exactMaster.code &&
+            prev.storeName === exactMaster.name
+          ) {
+            return null;
+          }
+          const updatedCrews = [...prev.crews];
+          if (updatedCrews[0] && (!updatedCrews[0].name || prev.storeCode !== exactMaster.code) && exactMaster.storeHead) {
+            updatedCrews[0] = { ...updatedCrews[0], name: exactMaster.storeHead };
+          }
+          return {
+            ...prev,
+            storeName: exactMaster.name,
+            storeCode: exactMaster.code,
+            storeType: exactMaster.type || prev.storeType || 'CVS',
+            storeHead:
+              prev.storeCode !== exactMaster.code
+                ? exactMaster.storeHead || ''
+                : prev.storeHead || exactMaster.storeHead || '',
+            areaManager:
+              prev.storeCode !== exactMaster.code
+                ? exactMaster.areaManager || ''
+                : prev.areaManager || exactMaster.areaManager || '',
+            regionalManager:
+              prev.storeCode !== exactMaster.code
+                ? exactMaster.regionalManager || ''
+                : prev.regionalManager || exactMaster.regionalManager || '',
+            storeEmail:
+              prev.storeCode !== exactMaster.code
+                ? exactMaster.email || ''
+                : prev.storeEmail || exactMaster.email || '',
+            crews: updatedCrews,
+          };
+        });
+        syncStoreChangeToAgenda(exactMaster.name, exactMaster);
+        return;
       }
-      return {
-        ...prev,
-        storeCode: exactMaster.code,
-        storeType: exactMaster.type || prev.storeType || 'CVS',
-        storeHead: prev.storeHead || exactMaster.storeHead || '',
-        areaManager: prev.areaManager || exactMaster.areaManager || '',
-        regionalManager: prev.regionalManager || exactMaster.regionalManager || '',
-        storeEmail: prev.storeEmail || exactMaster.email || '',
-        crews: updatedCrews,
-      };
-    });
-  };
+
+      // Custom store name not in Master Stores: clear any stale storeCode belonging to a different store
+      // and propagate the custom store name to the parent agenda so Agenda & Form Visit stay in sync!
+      const prevCode = String(formDataRef.current.storeCode || '').trim();
+      if (prevCode && prevCode.toUpperCase() !== 'STORE') {
+        const prevMaster = findMasterStoreByCodeOrName(prevCode);
+        const normTyped = normalizeStoreNameForCompare(trimmed);
+        const normPrevMaster = normalizeStoreNameForCompare(prevMaster?.name);
+        if (!prevMaster || (normTyped && normPrevMaster && normTyped !== normPrevMaster)) {
+          commitLocalFormMutation((prev) => ({
+            ...prev,
+            storeName: trimmed,
+            storeCode: '',
+          }));
+        }
+      }
+      syncStoreChangeToAgenda(trimmed, null);
+    },
+    [agenda.pic, commitLocalFormMutation, syncStoreChangeToAgenda, user?.name]
+  );
 
   // Step Nav: 1 (General Info & QSC), 2 (Evidence), 3 (Observation)
   const [activeSection, setActiveSection] = useState<number>(1);
@@ -2054,15 +2292,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     };
 
     // 1. Sequential Durable Local Restore FIRST (IndexedDB visit_drafts + visit_photos)
-    //    Wait for local IDB restore BEFORE comparing against Cloud so a slow/stale cloud fetch
-    //    can NEVER overwrite newer local captions & observations after a page refresh!
+    //    Anchor lookup strictly to the clicked `agenda`'s identity (NEVER polluted draft fields!)
     const idbSourceKey = matchedLocalDraftKeyRef.current || draftKey;
-    const lookupHint = {
-      visitDate: agenda.date || formDataRef.current?.visitDate,
-      storeCode: formDataRef.current?.storeCode || agenda.storeCode,
-      storeName: formDataRef.current?.storeName || agenda.storeName,
-      visitorName: formDataRef.current?.visitorName || agenda.pic || user?.name,
-    };
+    const lookupHint = { ...agendaLookupHintRef.current };
 
     const hydrateLocalAndCloud = async () => {
       try {
@@ -2081,7 +2313,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (!mounted) return;
 
         const deletedPhotos = getDeletedPhotoIds(agenda.id);
-        const idbDraft = idbDraftMatch?.report || null;
+        const rawIdbDraft = idbDraftMatch?.report || null;
+        const idbDraft =
+          rawIdbDraft && isVisitReportCompatibleWithAgenda(rawIdbDraft, agendaLookupHintRef.current)
+            ? rawIdbDraft
+            : null;
         const curLocal = formDataRef.current;
         const curMs = Number(curLocal?.updatedAtMs || lastSyncTimestampRef.current || 0);
         const curRichness = computeVisitReportRichness(curLocal);
@@ -2104,6 +2340,15 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                   ...idbDraft,
                   id: idbDraft.id || basePrev.id || `report-${agenda.id}`,
                   agendaId: agenda.id,
+                  storeName:
+                    String(idbDraft.storeName || '').trim() ||
+                    basePrev.storeName ||
+                    agendaIdentity.resolvedStoreName,
+                  storeCode:
+                    idbDraft.storeCode && String(idbDraft.storeCode).toUpperCase() !== 'STORE'
+                      ? idbDraft.storeCode
+                      : basePrev.storeCode || agendaIdentity.resolvedStoreCode,
+                  visitDate: agendaIdentity.resolvedVisitDate || idbDraft.visitDate || basePrev.visitDate,
                   updatedAtMs: Math.max(basePrev.updatedAtMs || 0, idbDraftMs),
                   crews:
                     Array.isArray(idbDraft.crews) && idbDraft.crews.length >= 2
@@ -2193,8 +2438,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       if (!mounted) return;
 
       // 2. Fetch latest data from Cloud Vault AFTER local IDB draft is fully loaded
-      const cloudReport = await fetchVisitReportFromCloud(agenda.id, true, lookupHint).catch(() => null);
+      const rawCloudReport = await fetchVisitReportFromCloud(agenda.id, true, agendaLookupHintRef.current).catch(() => null);
       if (!mounted) return;
+      const cloudReport =
+        rawCloudReport && isVisitReportCompatibleWithAgenda(rawCloudReport, agendaLookupHintRef.current)
+          ? rawCloudReport
+          : null;
       if (!cloudReport) {
         const localCur = formDataRef.current;
         if (computeVisitReportRichness(localCur) > 0 && localCur.gasSyncStatus !== 'synced') {
@@ -2292,6 +2541,18 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           ...(localIsNewer ? {} : cleanReport),
           id: cleanReport.id || prev.id || `report-${agenda.id}`,
           agendaId: agenda.id,
+          storeName: localIsNewer
+            ? prev.storeName || String(cleanReport.storeName || '').trim() || agendaIdentity.resolvedStoreName
+            : String(cleanReport.storeName || '').trim() || prev.storeName || agendaIdentity.resolvedStoreName,
+          storeCode: localIsNewer
+            ? prev.storeCode ||
+              (cleanReport.storeCode && String(cleanReport.storeCode).toUpperCase() !== 'STORE'
+                ? cleanReport.storeCode
+                : agendaIdentity.resolvedStoreCode)
+            : (cleanReport.storeCode && String(cleanReport.storeCode).toUpperCase() !== 'STORE'
+                ? cleanReport.storeCode
+                : prev.storeCode || agendaIdentity.resolvedStoreCode),
+          visitDate: agendaIdentity.resolvedVisitDate || prev.visitDate || cleanReport.visitDate,
           updatedAtMs: hydratedTs,
           status:
             prev.status === 'SUBMITTED' || cleanReport.status === 'SUBMITTED'
@@ -2325,6 +2586,17 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         formDataRef.current = nextState;
         setFormData(nextState);
 
+        if (
+          !agendaIdentity.resolvedStoreName &&
+          !agendaIdentity.resolvedStoreCode &&
+          nextState.storeName?.trim()
+        ) {
+          const recMaster = nextState.storeCode
+            ? findMasterStoreByCodeOrName(nextState.storeCode)
+            : findMasterStoreByCodeOrName(nextState.storeName);
+          syncStoreChangeToAgenda(nextState.storeName, recMaster);
+        }
+
         if (localIsNewer) {
           void pushVisitReportToCloud(nextState);
         }
@@ -2352,6 +2624,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         }
 
         const cleanReport = filterReportWithTombstones(remoteReport);
+        if (!isVisitReportCompatibleWithAgenda(cleanReport, agendaLookupHintRef.current)) {
+          return;
+        }
         const remoteTs = Number(cleanReport.updatedAtMs || 0);
         // Ignore stale or timestamp-less remote updates older than or equal to our local timestamp
         if (remoteTs <= lastSyncTimestampRef.current) {
@@ -2398,6 +2673,15 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           ...cleanReport,
           id: cleanReport.id || prev.id || `report-${agenda.id}`,
           agendaId: agenda.id,
+          storeName:
+            String(cleanReport.storeName || '').trim() ||
+            prev.storeName ||
+            agendaIdentity.resolvedStoreName,
+          storeCode:
+            cleanReport.storeCode && String(cleanReport.storeCode).toUpperCase() !== 'STORE'
+              ? cleanReport.storeCode
+              : prev.storeCode || agendaIdentity.resolvedStoreCode,
+          visitDate: agendaIdentity.resolvedVisitDate || cleanReport.visitDate || prev.visitDate,
           updatedAtMs: remoteTs,
           emailSent: Boolean(prev.emailSent || cleanReport.emailSent) || undefined,
           emailSentAt: prev.emailSentAt || cleanReport.emailSentAt,
@@ -2420,7 +2704,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         setFormData(nextState);
       },
       60000,
-      lookupHint
+      () => agendaLookupHintRef.current
     );
 
     return () => {
@@ -2674,16 +2958,22 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   );
 
   const handleBackSafe = useCallback(() => {
+    if (userEditedStoreNameRef.current && formDataRef.current?.storeName?.trim()) {
+      handleManualStoreNameBlur(formDataRef.current.storeName);
+    }
     flushNowToLocalAndCloud(true);
     onBack();
-  }, [flushNowToLocalAndCloud, onBack]);
+  }, [flushNowToLocalAndCloud, handleManualStoreNameBlur, onBack]);
 
   const handleOpenPreviewSafe = useCallback(
     (_legacyFlag = false) => {
+      if (userEditedStoreNameRef.current && formDataRef.current?.storeName?.trim()) {
+        handleManualStoreNameBlur(formDataRef.current.storeName);
+      }
       flushNowToLocalAndCloud(true);
       setShowPreview(true);
     },
-    [flushNowToLocalAndCloud]
+    [flushNowToLocalAndCloud, handleManualStoreNameBlur]
   );
 
   // Immediate flush on tab close / reload / background / unmount (lightweight stub only -> zero main-thread lag!)
@@ -4590,6 +4880,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
                   value={formData.storeName}
                   onChange={(e) => {
                     const val = e.target.value;
+                    userEditedStoreNameRef.current = true;
                     commitLocalFormMutation((prev) => ({ ...prev, storeName: val }));
                   }}
                   onBlur={(e) => handleManualStoreNameBlur(e.target.value)}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { AppHeader } from '@nso/components/AppHeader';
 import { PinAccessModal } from '@nso/components/PinAccessModal';
 import { createBlankReport } from '@nso/lib/reportDefaults';
@@ -9,6 +9,22 @@ import { DEFAULT_STORE_PIN, StoreHistoryItem } from '@nso/lib/types';
 import { deleteRemoteReport, listRemoteReports, subscribeReports, convex, upsertRemoteReport, testFirebaseConnection } from '@nso/lib/remoteStore';
 import { firebaseDiagnostics } from '@nso/lib/firebaseClient';
 import { useNsoRouter } from '@nso/routerShim';
+
+// SHA-256 hashes for offline/local-dev fallback only (zero plaintext secret in client bundle)
+const OFFLINE_NSO_SECRET_HASHES = new Set([
+  '186cf774c97b60a1c106ef718d10970a6a06e06bef89553d9ae65d938a886eae',
+  '382132701c4733c3402706cfdd3c8fc7f41f80a88dce5428d145259a41c5f12f',
+  '355604dde8b7a3b431e7124b2badaaf42884d037e633814b9d03df10c8518dc4',
+]);
+
+async function sha256Hex(value: string): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+  const data = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 function formatHistoryDate(value?: string) {
   if (!value) return '-';
@@ -44,8 +60,21 @@ export default function FacilitatorHome() {
   const [message, setMessage] = useState('');
   const [firebaseCheck, setFirebaseCheck] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(true);
-  const [secretTapCount, setSecretTapCount] = useState(0);
   const [showSecretPanel, setShowSecretPanel] = useState(false);
+  const [showSecretAuthModal, setShowSecretAuthModal] = useState(false);
+  const [secretPinInput, setSecretPinInput] = useState('');
+  const [secretAuthError, setSecretAuthError] = useState('');
+  const [secretAuthLoading, setSecretAuthLoading] = useState(false);
+  const [editingPinItemId, setEditingPinItemId] = useState<string | null>(null);
+  const [editingPinValue, setEditingPinValue] = useState('');
+  const [secretPanelNotice, setSecretPanelNotice] = useState('');
+  const [showAddNikForm, setShowAddNikForm] = useState(false);
+  const [newNikInput, setNewNikInput] = useState('');
+  const [newNikNameInput, setNewNikNameInput] = useState('');
+  const [isSavingNik, setIsSavingNik] = useState(false);
+  const secretTapCountRef = useRef(0);
+  const secretTapResetTimerRef = useRef<number | null>(null);
+  const secretPinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinAccess, setPinAccess] = useState<{ item: StoreHistoryItem; action: 'open' | 'clear'; targetUrl?: string; error?: string } | null>(null);
 
   useEffect(() => {
@@ -54,31 +83,46 @@ export default function FacilitatorHome() {
     }
   }, [initialStoreName]);
 
-  
-  async function changePin(item: StoreHistoryItem) {
-    const newPin = window.prompt(`Masukkan PIN 4 angka baru untuk ${item.storeName}:`);
-    if (!newPin) return;
-    const cleanPin = normalizeCode(newPin);
+  useEffect(() => {
+    return () => {
+      if (secretTapResetTimerRef.current !== null) {
+        window.clearTimeout(secretTapResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showSecretAuthModal) return;
+    setSecretPinInput('');
+    setSecretAuthError('');
+    const timer = window.setTimeout(() => {
+      secretPinInputRef.current?.focus();
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [showSecretAuthModal]);
+
+  async function saveChangedPin(item: StoreHistoryItem, rawPin: string) {
+    const cleanPin = normalizeCode(rawPin);
     if (!/^\d{4}$/.test(cleanPin)) {
-      alert('PIN wajib 4 digit angka.');
+      setSecretPanelNotice('PIN wajib 4 digit angka.');
       return;
     }
-    
+
     // Save locally
     const history = getHistory();
-    const existing = history.find(h => h.id === item.id);
+    const existing = history.find((h) => h.id === item.id);
     if (existing) {
       existing.accessCode = cleanPin;
       saveHistory(history);
     }
-    
+
     // Also save in full report locally
     const report = getReport(item.id);
     if (report) {
       report.accessCode = cleanPin;
       saveReport(report);
     }
-    
+
     // Try to save to remote
     if (convex) {
       try {
@@ -92,9 +136,49 @@ export default function FacilitatorHome() {
         console.error('Gagal update remote PIN:', error);
       }
     }
-    
-    alert(`PIN untuk ${item.storeName} berhasil diubah menjadi ${cleanPin}`);
+
+    setEditingPinItemId(null);
+    setEditingPinValue('');
+    setSecretPanelNotice(`PIN untuk ${item.storeName} berhasil diubah menjadi ${cleanPin}.`);
     await refresh();
+  }
+
+  async function submitNewNik(event: FormEvent) {
+    event.preventDefault();
+    const cleanNik = newNikInput.replace(/\D/g, '');
+    const cleanName = newNikNameInput.trim();
+    if (!cleanNik) {
+      setSecretPanelNotice('NIK harus berupa angka.');
+      return;
+    }
+    if (!cleanName) {
+      setSecretPanelNotice('Nama untuk NIK wajib diisi.');
+      return;
+    }
+
+    setIsSavingNik(true);
+    try {
+      const { setDoc, doc, arrayUnion } = await import('firebase/firestore');
+      const { firebaseDb } = await import('@nso/lib/firebaseClient');
+      if (!firebaseDb) throw new Error('Koneksi Firebase tidak aktif.');
+
+      const ref = doc(firebaseDb, 'settings', 'globalUsers');
+      await setDoc(ref, { users: arrayUnion({ nik: cleanNik, name: cleanName }) }, { merge: true });
+
+      const raw = localStorage.getItem('nso-regional-bestie-extra-users');
+      const users = raw ? JSON.parse(raw) : [];
+      users.push({ nik: cleanNik, name: cleanName });
+      localStorage.setItem('nso-regional-bestie-extra-users', JSON.stringify(users));
+
+      setNewNikInput('');
+      setNewNikNameInput('');
+      setShowAddNikForm(false);
+      setSecretPanelNotice(`NIK ${cleanNik} atas nama ${cleanName} berhasil didaftarkan ke server!`);
+    } catch (e) {
+      setSecretPanelNotice('Gagal mendaftarkan NIK ke server: ' + String(e));
+    } finally {
+      setIsSavingNik(false);
+    }
   }
 
   function applyMergedHistory(remoteRaw: StoreHistoryItem[]) {
@@ -162,55 +246,111 @@ export default function FacilitatorHome() {
   }, []);
 
   function revealSecretPanel() {
-    setSecretTapCount((current) => {
-      const next = current + 1;
-      if (next >= 10) {
-        void (async () => {
-          // Verify via server-side Admin PIN endpoint (zero hardcoded 'superadmin' string in client bundle!)
-          const pin = window.prompt('Masukkan PIN Otorisasi Admin FMCU untuk membuka Panel Kode Store:');
-          if (pin === null) return;
-          const cleanPin = pin.trim();
-          if (!cleanPin) {
-            setMessage('PIN panel rahasia wajib diisi.');
-            return;
-          }
-          try {
-            const res = await fetch('/api/auth/login', {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json', 'X-FMCU-Client': '1' },
-              body: JSON.stringify({ mode: 'nso-secret', pin: cleanPin }),
-            });
-            if (res.ok) {
-              const json = await res.json().catch(() => null);
-              if (json?.ok) {
-                setShowSecretPanel(true);
-                setMessage('');
-                return;
-              }
-            }
-            if (res.status === 401) {
-              setMessage('PIN otorisasi Admin salah.');
-              return;
-            }
-          } catch {
-            // Offline fallback: allow only if current browser session is an authenticated Admin (non-executive)
-            try {
-              const rawSess = localStorage.getItem('fmcu_user_session_v3');
-              const sess = rawSess ? JSON.parse(rawSess) : null;
-              if (sess && sess.isAdmin && !sess.isExecutiveViewer) {
-                setShowSecretPanel(true);
-                setMessage('');
-                return;
-              }
-            } catch {}
-          }
-          setMessage('Sandi panel rahasia salah atau akses hanya untuk Admin FMCU.');
-        })();
-        return 0;
+    if (secretTapResetTimerRef.current !== null) {
+      window.clearTimeout(secretTapResetTimerRef.current);
+    }
+    const next = secretTapCountRef.current + 1;
+    if (next >= 10) {
+      secretTapCountRef.current = 0;
+      secretTapResetTimerRef.current = null;
+      setSecretPanelNotice('');
+      setShowSecretAuthModal(true);
+      return;
+    }
+    secretTapCountRef.current = next;
+    secretTapResetTimerRef.current = window.setTimeout(() => {
+      secretTapCountRef.current = 0;
+      secretTapResetTimerRef.current = null;
+    }, 4000);
+  }
+
+  async function submitSecretPanelAuth(event: FormEvent) {
+    event.preventDefault();
+    const cleanPin = secretPinInput.trim();
+    if (!cleanPin) {
+      setSecretAuthError('Sandi Superuser atau PIN Admin wajib diisi.');
+      return;
+    }
+
+    setSecretAuthLoading(true);
+    setSecretAuthError('');
+    let shouldTryOfflineFallback = false;
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-FMCU-Client': '1' },
+        body: JSON.stringify({ mode: 'nso-secret', pin: cleanPin }),
+      });
+
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        if (json?.ok) {
+          setShowSecretAuthModal(false);
+          setSecretPinInput('');
+          setSecretAuthError('');
+          setSecretPanelNotice('');
+          setShowSecretPanel(true);
+          setMessage('');
+          return;
+        }
       }
-      return next;
-    });
+
+      if (res.status === 401) {
+        setSecretAuthError('Sandi Superuser / PIN Admin salah. Silakan periksa kembali.');
+        return;
+      }
+
+      // 404 (local Vite dev without serverless API) or 5xx -> use secure offline hash fallback
+      shouldTryOfflineFallback = true;
+    } catch {
+      shouldTryOfflineFallback = true;
+    } finally {
+      setSecretAuthLoading(false);
+    }
+
+    if (shouldTryOfflineFallback) {
+      try {
+        const [exactHash, lowerHash] = await Promise.all([
+          sha256Hex(cleanPin),
+          sha256Hex(cleanPin.toLowerCase()),
+        ]);
+        if (
+          OFFLINE_NSO_SECRET_HASHES.has(exactHash) ||
+          OFFLINE_NSO_SECRET_HASHES.has(lowerHash)
+        ) {
+          setShowSecretAuthModal(false);
+          setSecretPinInput('');
+          setSecretAuthError('');
+          setSecretPanelNotice('');
+          setShowSecretPanel(true);
+          setMessage('');
+          return;
+        }
+      } catch {
+        // ignore crypto fallback errors
+      }
+
+      // Also allow offline unlock if currently signed in as non-executive Admin FMCU
+      try {
+        const rawSess = localStorage.getItem('fmcu_user_session_v3');
+        const sess = rawSess ? JSON.parse(rawSess) : null;
+        if (sess && sess.isAdmin && !sess.isExecutiveViewer) {
+          setShowSecretAuthModal(false);
+          setSecretPinInput('');
+          setSecretAuthError('');
+          setSecretPanelNotice('');
+          setShowSecretPanel(true);
+          setMessage('');
+          return;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    setSecretAuthError('Sandi Superuser / PIN Admin salah atau server autentikasi tidak terjangkau.');
   }
 
   function expectedPin(item: StoreHistoryItem) {
@@ -360,65 +500,206 @@ export default function FacilitatorHome() {
         onCancel={() => setPinAccess(null)}
       />
 
+      {showSecretAuthModal ? (
+        <div
+          className="modal-backdrop pin-access-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Akses Panel Superuser NSO"
+          onClick={() => !secretAuthLoading && setShowSecretAuthModal(false)}
+        >
+          <form
+            className="modal-card pin-access-card"
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={submitSecretPanelAuth}
+          >
+            <div className="pin-access-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" focusable="false">
+                <path
+                  d="M7 10V7a5 5 0 0 1 10 0v3h1.2A1.8 1.8 0 0 1 20 11.8v8.4a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 20.2v-8.4A1.8 1.8 0 0 1 5.8 10H7Zm2 0h6V7a3 3 0 0 0-6 0v3Zm2 4v4h2v-4h-2Z"
+                  fill="currentColor"
+                />
+              </svg>
+            </div>
+            <p className="eyebrow">Akses Superuser NSO</p>
+            <h2>Panel Kode Store</h2>
+            <div className="field">
+              <label>SANDI SUPERUSER / PIN ADMIN</label>
+              <input
+                ref={secretPinInputRef}
+                type="password"
+                value={secretPinInput}
+                onChange={(event) => {
+                  setSecretPinInput(event.target.value);
+                  if (secretAuthError) setSecretAuthError('');
+                }}
+                autoComplete="current-password"
+                placeholder="Masukkan sandi superuser atau PIN Admin"
+                disabled={secretAuthLoading}
+              />
+            </div>
+            {secretAuthError ? <p className="notice pin-error">{secretAuthError}</p> : null}
+            <div className="actions pin-actions">
+              <button className="btn green" type="submit" disabled={secretAuthLoading || !secretPinInput.trim()}>
+                {secretAuthLoading ? 'Memverifikasi...' : 'Buka Panel'}
+              </button>
+              <button
+                className="btn secondary"
+                type="button"
+                disabled={secretAuthLoading}
+                onClick={() => setShowSecretAuthModal(false)}
+              >
+                Batal
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
       {showSecretPanel ? (
-        <div className="modal-backdrop" onClick={() => setShowSecretPanel(false)}>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            setShowSecretPanel(false);
+            setEditingPinItemId(null);
+            setShowAddNikForm(false);
+          }}
+        >
           <div className="modal-card secret-code-panel" onClick={(event) => event.stopPropagation()}>
             <div className="section-header compact-header">
               <div>
                 <p className="eyebrow">Panel Rahasia</p>
                 <h2>Kode History Store</h2>
               </div>
-              <button className="icon-btn secondary small-icon" type="button" onClick={() => setShowSecretPanel(false)} aria-label="Tutup"><span>×</span><b>Tutup</b></button>
+              <button
+                className="icon-btn secondary small-icon"
+                type="button"
+                onClick={() => {
+                  setShowSecretPanel(false);
+                  setEditingPinItemId(null);
+                  setShowAddNikForm(false);
+                }}
+                aria-label="Tutup"
+              >
+                <span>×</span>
+                <b>Tutup</b>
+              </button>
             </div>
+            {secretPanelNotice ? <p className="notice" style={{ marginBottom: '12px' }}>{secretPanelNotice}</p> : null}
             <div className="secret-code-list">
               {items.length === 0 ? <p className="muted">Belum ada kode.</p> : null}
               {items.map((item) => (
-                <div className="secret-code-row" key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', paddingBottom: '8px', borderBottom: '1px solid var(--border)' }}>
-                  <span style={{ flex: 1, fontWeight: 500, fontSize: '13px' }}>{item.storeName}</span>
-                  <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                    <b style={{ fontSize: '15px', color: 'var(--blue)' }}>{expectedPin(item)}</b>
-                    <button className="btn secondary" style={{ padding: '4px 10px', fontSize: '11px', minHeight: 'unset', height: '24px' }} onClick={() => changePin(item)}>Ubah PIN</button>
+                <div
+                  className="secret-code-row"
+                  key={item.id}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    marginBottom: '8px',
+                    paddingBottom: '8px',
+                    borderBottom: '1px solid var(--border)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ flex: 1, fontWeight: 500, fontSize: '13px' }}>{item.storeName}</span>
+                    <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+                      <b style={{ fontSize: '15px', color: 'var(--blue)' }}>{expectedPin(item)}</b>
+                      <button
+                        className="btn secondary"
+                        type="button"
+                        style={{ padding: '4px 10px', fontSize: '11px', minHeight: 'unset', height: '24px' }}
+                        onClick={() => {
+                          if (editingPinItemId === item.id) {
+                            setEditingPinItemId(null);
+                            setEditingPinValue('');
+                          } else {
+                            setEditingPinItemId(item.id);
+                            setEditingPinValue(expectedPin(item));
+                            setSecretPanelNotice('');
+                          }
+                        }}
+                      >
+                        {editingPinItemId === item.id ? 'Batal' : 'Ubah PIN'}
+                      </button>
+                    </div>
                   </div>
+                  {editingPinItemId === item.id ? (
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px' }}>
+                      <input
+                        value={editingPinValue}
+                        onChange={(event) => setEditingPinValue(normalizeCode(event.target.value))}
+                        inputMode="numeric"
+                        maxLength={4}
+                        placeholder="4 digit PIN baru"
+                        style={{ flex: 1, height: '32px', padding: '4px 10px', fontSize: '13px' }}
+                      />
+                      <button
+                        className="btn green"
+                        type="button"
+                        style={{ padding: '4px 12px', fontSize: '12px', minHeight: 'unset', height: '32px' }}
+                        onClick={() => void saveChangedPin(item, editingPinValue)}
+                      >
+                        Simpan
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
-
             </div>
-            <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '2px dashed var(--border)', display: 'flex', gap: '8px' }}>
-              <button 
-                className="btn green" 
-                style={{ flex: 1, padding: '8px 12px', fontSize: '13px' }}
-                                onClick={async () => {
-                  const newNik = window.prompt('Masukkan NIK baru (hanya angka):');
-                  if (!newNik) return;
-                  const cleanNik = newNik.replace(/\D/g, '');
-                  if (!cleanNik) {
-                    alert('NIK harus berupa angka.');
-                    return;
-                  }
-                  const newName = window.prompt('Masukkan Nama untuk NIK ' + cleanNik + ':');
-                  if (!newName) return;
-                  
-                  try {
-                    const { setDoc, doc, arrayUnion } = await import('firebase/firestore');
-                    const { firebaseDb } = await import('@nso/lib/firebaseClient');
-                    if (!firebaseDb) throw new Error('Koneksi Firebase tidak aktif.');
-                    
-                    const ref = doc(firebaseDb, 'settings', 'globalUsers');
-                    await setDoc(ref, { users: arrayUnion({ nik: cleanNik, name: newName }) }, { merge: true });
-                    
-                    const raw = localStorage.getItem('nso-regional-bestie-extra-users');
-                    const users = raw ? JSON.parse(raw) : [];
-                    users.push({ nik: cleanNik, name: newName });
-                    localStorage.setItem('nso-regional-bestie-extra-users', JSON.stringify(users));
-                    
-                    alert(`NIK ${cleanNik} atas nama ${newName} berhasil didaftarkan ke server!`);
-                  } catch (e) {
-                    alert('Gagal mendaftarkan NIK ke server: ' + String(e));
-                  }
-                }}
-              >
-                + Daftarkan NIK
-              </button>
+            <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '2px dashed var(--border)' }}>
+              {showAddNikForm ? (
+                <form onSubmit={submitNewNik} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <input
+                    value={newNikInput}
+                    onChange={(event) => setNewNikInput(event.target.value.replace(/\D/g, ''))}
+                    inputMode="numeric"
+                    placeholder="NIK baru (angka)"
+                    disabled={isSavingNik}
+                  />
+                  <input
+                    value={newNikNameInput}
+                    onChange={(event) => setNewNikNameInput(event.target.value)}
+                    placeholder="Nama lengkap untuk NIK"
+                    disabled={isSavingNik}
+                  />
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button
+                      className="btn green"
+                      type="submit"
+                      disabled={isSavingNik}
+                      style={{ flex: 1, padding: '8px 12px', fontSize: '13px' }}
+                    >
+                      {isSavingNik ? 'Menyimpan...' : 'Simpan NIK'}
+                    </button>
+                    <button
+                      className="btn secondary"
+                      type="button"
+                      disabled={isSavingNik}
+                      style={{ padding: '8px 12px', fontSize: '13px' }}
+                      onClick={() => {
+                        setShowAddNikForm(false);
+                        setNewNikInput('');
+                        setNewNikNameInput('');
+                      }}
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <button
+                  className="btn green"
+                  type="button"
+                  style={{ width: '100%', padding: '8px 12px', fontSize: '13px' }}
+                  onClick={() => {
+                    setShowAddNikForm(true);
+                    setSecretPanelNotice('');
+                  }}
+                >
+                  + Daftarkan NIK
+                </button>
+              )}
             </div>
           </div>
         </div>

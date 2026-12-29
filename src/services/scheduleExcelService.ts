@@ -5,6 +5,7 @@ import {
   getMasterStores,
   getBestieInChargeAssignments,
   getBestieByStoreCode,
+  extractTrailingBranchNumber,
 } from '../data/masterStoresData';
 
 // ============================================================================
@@ -71,8 +72,40 @@ const EXCEL_STORE_ALIAS_MAP: Record<string, string> = {
   'BUAH BATU': '3016', // BDG BUAH BATU
   'BDG BUAH BATU': '3016',
   'DUREN TIGA': '0410', // DUREN TIGA RAYA
-  'BULUNGAN': 'BULUNGAN 2',
 };
+
+function stableExcelHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function makeStableExcelAgendaId(
+  usedCounts: Map<string, number>,
+  sheetSlug: string,
+  dateStr: string,
+  picName: string,
+  category: string,
+  identityPart: string
+): string {
+  const normPic = String(picName || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const normIdentity = String(identityPart || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const baseKey = `${sheetSlug}|${dateStr}|${normPic}|${category.toUpperCase()}|${normIdentity}`;
+  const occ = usedCounts.get(baseKey) || 0;
+  usedCounts.set(baseKey, occ + 1);
+  const hash = stableExcelHash(baseKey);
+  return `xl-${sheetSlug}-${dateStr.replace(/-/g, '')}-${hash}-${occ}`;
+}
 
 /**
  * Snap date input to Monday of its week (matching corporate rules from FMCUVISITREPORT)
@@ -330,10 +363,13 @@ export function matchStoreFromLocationPart(
 
   if (
     NON_STORE_LOCATION_KEYWORDS.has(upper) ||
-    /^(OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY|WFH)(\s*[\/\-]\s*|$)/i.test(upper)
+    /^(OFF|LIBUR|CUTI|SAKIT|IZIN|WEEKEND|STANDBY|WFH)(\s*[\/\-]\s*|$)/i.test(upper) ||
+    /\b(TOWN\s*HALL|TOWNHALL|FMCU)\b/i.test(upper)
   ) {
     return { store: null, cleanName: '' };
   }
+
+  const queryBranchNum = extractTrailingBranchNumber(upper);
 
   // 0a. Exact alias match first (so BDG PASKAL [3010] and BDG 23 PASKAL [3005] stay distinct)
   if (EXCEL_STORE_ALIAS_MAP[upper]) {
@@ -349,81 +385,116 @@ export function matchStoreFromLocationPart(
   // 1. Exact Name or Code Match
   let exact = allStores.find(
     (s) =>
-      String(s.name || '').toUpperCase() === upper ||
+      String(s.name || '').toUpperCase().replace(/\s+/g, ' ').trim() === upper ||
       String(s.code || '').toUpperCase() === upper
   );
   if (exact) return { store: exact, cleanName: exact.name };
 
   // 2. Match with 'BDG ' prefix
-  exact = allStores.find((s) => String(s.name || '').toUpperCase() === 'BDG ' + upper);
+  exact = allStores.find(
+    (s) => String(s.name || '').toUpperCase().replace(/\s+/g, ' ').trim() === 'BDG ' + upper
+  );
   if (exact) return { store: exact, cleanName: exact.name };
 
-  // 2b. Alias substring check (sorted longest key first)
+  // 2b. Alias whole-word check (sorted longest key first, enforcing branch-number parity)
   const aliasEntries = Object.entries(EXCEL_STORE_ALIAS_MAP).sort(
     (a, b) => b[0].length - a[0].length
   );
   for (const [aliasKey, targetVal] of aliasEntries) {
-    if (upper.includes(aliasKey.trim())) {
+    const keyTrim = aliasKey.trim();
+    const aliasRe = new RegExp(`\\b${keyTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    if (aliasRe.test(upper)) {
       const aliasStore = allStores.find(
         (s) =>
           String(s.code).toUpperCase() === targetVal ||
           String(s.name).toUpperCase() === targetVal
       );
-      if (aliasStore) return { store: aliasStore, cleanName: aliasStore.name };
+      if (
+        aliasStore &&
+        extractTrailingBranchNumber(aliasStore.name) === queryBranchNum
+      ) {
+        return { store: aliasStore, cleanName: aliasStore.name };
+      }
     }
   }
 
-  // 3. Substring / Word Match (sort by longest store name first to avoid partial short matches)
+  // 3. Substring / Word Match (sort by longest store name first + strict branch-number parity)
   const sortedStores = [...allStores].sort(
     (a, b) => (b.name || '').length - (a.name || '').length
   );
   for (const st of sortedStores) {
     const stName = String(st.name || '')
       .toUpperCase()
+      .replace(/\s+/g, ' ')
       .trim();
     if (!stName || stName.length < 3) continue;
-    const stNameNoBdg = stName.replace(/^BDG\s+/, '');
+    const stBranchNum = extractTrailingBranchNumber(stName);
+    // CRITICAL: Never collapse "KEMANG 2" -> "KEMANG", "CONDET 2" -> "CONDET", or "JAGAKARSA" -> "JAGAKARSA RAYA 2"
+    if (queryBranchNum !== stBranchNum) continue;
 
-    // Whole word match jika query berada di dalam nama toko (hindari "OFF" mencocokkan "OFFICE")
-    const isWholeWordInStoreName =
-      upper.length >= 5 &&
-      new RegExp(`\\b${upper.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(stName);
+    const stNameNoBdg = stName.replace(/^BDG\s+/, '');
+    const stCity = String(st.city || '').toUpperCase().replace(/\s+/g, ' ').trim();
 
     if (
       upper === stName ||
       upper === stNameNoBdg ||
-      (stName.length >= 4 && upper.includes(stName)) ||
-      isWholeWordInStoreName
+      (stCity && upper === `${stName} ${stCity}`) ||
+      upper.startsWith(`${stName} (`) ||
+      upper.startsWith(`${stName} - `)
     ) {
       return { store: st, cleanName: st.name };
     }
   }
 
-  // 4. Token overlap match
+  // 3b. Unambiguous whole-word shorthand inside store name (e.g. "JAGAKARSA" -> "JAGAKARSA RAYA" since branch 2 is excluded)
+  if (upper.length >= 5) {
+    const wholeWordRe = new RegExp(`\\b${upper.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    const wholeWordHits = sortedStores.filter((st) => {
+      const stName = String(st.name || '').toUpperCase().replace(/\s+/g, ' ').trim();
+      if (extractTrailingBranchNumber(stName) !== queryBranchNum) return false;
+      return wholeWordRe.test(stName);
+    });
+    if (wholeWordHits.length === 1) {
+      return { store: wholeWordHits[0], cleanName: wholeWordHits[0].name };
+    }
+  }
+
+  // 4. High-confidence multi-token overlap match (require >= 2 distinct non-stopword tokens OR 100% unique token match + branch parity)
   const STOP_WORDS = new Set([
     'BDG', 'BANDUNG', 'JAKARTA', 'SURABAYA', 'MALANG', 'BOGOR', 'DEPOK', 'TANGERANG', 'BEKASI',
+    'SELATAN', 'UTARA', 'BARAT', 'TIMUR', 'PUSAT', 'TENGAH',
     'OFF', 'LIBUR', 'CUTI', 'SAKIT', 'IZIN', 'WEEKEND', 'STANDBY', 'OFFICE', 'STORE', 'TOKO',
-    'CABANG', 'VISIT', 'AUDIT', 'DAN', 'AND', 'THE', 'PARK', 'JALAN', 'RAYA', 'KAV'
+    'CABANG', 'VISIT', 'AUDIT', 'DAN', 'AND', 'THE', 'PARK', 'JALAN', 'RAYA', 'KAV',
+    'PLAZA', 'TOWER', 'MENARA', 'GEDUNG', 'SQUARE', 'MALL', 'RESIDENCE', 'APARTEMEN', 'GRAND',
+    'TAMAN', 'KOTA', 'PONDOK', 'PASAR', 'KEBON', 'TANJUNG', 'KELAPA', 'GADING', 'WISMA', 'GRAHA',
+    'SPBU', 'POM', 'BENSIN', 'RS', 'RSUD', 'TOWN', 'HALL'
   ]);
   const partTokens = upper
     .split(/[\s\-/,()]+/)
     .filter((t) => t.length >= 4 && !STOP_WORDS.has(t));
-  if (partTokens.length > 0) {
+  if (partTokens.length >= 2) {
     let bestStore: MasterStore | null = null;
     let bestScore = 0;
+    let tiedBest = false;
     for (const st of allStores) {
       const stName = String(st.name || '').toUpperCase();
+      if (extractTrailingBranchNumber(stName) !== queryBranchNum) continue;
       let matchedTokens = 0;
       for (const tok of partTokens) {
         if (stName.includes(tok)) matchedTokens++;
       }
-      const score = matchedTokens / Math.max(partTokens.length, 1);
-      if (score > bestScore && score >= 0.5 && matchedTokens >= 1) {
-        bestScore = score;
-        bestStore = st;
+      const score = matchedTokens / partTokens.length;
+      if (matchedTokens >= 2 && score >= 0.75) {
+        if (score > bestScore) {
+          bestScore = score;
+          bestStore = st;
+          tiedBest = false;
+        } else if (score === bestScore) {
+          tiedBest = true;
+        }
       }
     }
-    if (bestStore) return { store: bestStore, cleanName: bestStore.name };
+    if (bestStore && !tiedBest) return { store: bestStore, cleanName: bestStore.name };
   }
 
   return { store: null, cleanName: cleaned };
@@ -750,6 +821,7 @@ function parseScheduleExcelSheetSync(
   let lastValidRawName = '';
   let lastValidJobTitle = '';
   const safeSheetSlug = sheetName.replace(/[^a-zA-Z0-9_-]/g, '') || 'Sheet';
+  const usedExcelIdCounts = new Map<string, number>();
 
   for (let r = startRow; r < rows.length; r++) {
     const row = rows[r];
@@ -827,7 +899,7 @@ function parseScheduleExcelSheetSync(
     if (descLower === 'cuti' || /^cuti\b/i.test(descClean)) {
       cutiCount++;
       agendas.push({
-        id: `xl-${safeSheetSlug}-${r}-cuti`,
+        id: makeStableExcelAgendaId(usedExcelIdCounts, safeSheetSlug, dateStr, matchedUser.name, 'CUTI', descClean || 'cuti'),
         title: 'CUTI',
         date: dateStr,
         endDate: endDateStr,
@@ -856,7 +928,7 @@ function parseScheduleExcelSheetSync(
       offCount++;
       const isGantiOff = /ganti\s+off/i.test(descClean);
       agendas.push({
-        id: `xl-${safeSheetSlug}-${r}-off`,
+        id: makeStableExcelAgendaId(usedExcelIdCounts, safeSheetSlug, dateStr, matchedUser.name, 'OFF', descClean || 'off'),
         title: isGantiOff ? `GANTI OFF (${descClean})` : 'HARI LIBUR / OFF',
         date: dateStr,
         endDate: endDateStr,
@@ -1011,12 +1083,19 @@ function parseScheduleExcelSheetSync(
         const visitPrefix = isRefreshmentQsc ? 'Refreshment QSC' : 'Visit Store';
 
         if (storeSubParts.length > 0) {
-          storeSubParts.forEach((subLoc, subIdx) => {
+          storeSubParts.forEach((subLoc) => {
             if (/^(fmcu|online|zoom|teams|ho|head\s*office)$/i.test(subLoc)) {
               nonStoreAgendaCount++;
               const cat = classifyNonVisitCategory(cleanPointTitle, subLoc);
               agendas.push({
-                id: `xl-${safeSheetSlug}-${r}-${idx}-${subIdx}`,
+                id: makeStableExcelAgendaId(
+                  usedExcelIdCounts,
+                  safeSheetSlug,
+                  dateStr,
+                  matchedUser.name,
+                  cat,
+                  `${cleanPointTitle}|${subLoc}`
+                ),
                 title: cleanPointTitle,
                 date: dateStr,
                 endDate: endDateStr,
@@ -1050,7 +1129,14 @@ function parseScheduleExcelSheetSync(
             visitCount++;
 
             agendas.push({
-              id: `xl-${safeSheetSlug}-${r}-${idx}-${subIdx}`,
+              id: makeStableExcelAgendaId(
+                usedExcelIdCounts,
+                safeSheetSlug,
+                dateStr,
+                matchedUser.name,
+                'VISIT',
+                matchedStore ? matchedStore.code : storeName
+              ),
               title: `${visitPrefix} - ${storeName}`,
               date: dateStr,
               endDate: endDateStr,
@@ -1094,7 +1180,14 @@ function parseScheduleExcelSheetSync(
           visitCount++;
 
           agendas.push({
-            id: `xl-${safeSheetSlug}-${r}-${idx}`,
+            id: makeStableExcelAgendaId(
+              usedExcelIdCounts,
+              safeSheetSlug,
+              dateStr,
+              matchedUser.name,
+              'VISIT',
+              matchedStore ? matchedStore.code : storeName || `${visitPrefix}-unspecified`
+            ),
             title: storeName ? `${visitPrefix} - ${storeName}` : `${visitPrefix} (Toko Belum Ditentukan)`,
             date: dateStr,
             endDate: endDateStr,
@@ -1142,7 +1235,14 @@ function parseScheduleExcelSheetSync(
         const { store: refStore } = matchStoreFromLocationPart(locPart || cleanPointTitle, allStores);
 
         agendas.push({
-          id: `xl-${safeSheetSlug}-${r}-${idx}`,
+          id: makeStableExcelAgendaId(
+            usedExcelIdCounts,
+            safeSheetSlug,
+            dateStr,
+            matchedUser.name,
+            category,
+            `${agendaTitle}|${refStore?.code || locPart || ''}`
+          ),
           title: agendaTitle,
           date: dateStr,
           endDate: endDateStr,

@@ -75,6 +75,7 @@ export default async function handler(req: any, res: any) {
 
       const adminPin = String(process.env.ADMIN_PIN || '01012026').trim();
       const execPin = String(process.env.EXECUTIVE_PIN || '20260101').trim();
+      const nsoSecretPin = String(process.env.NSO_SECRET_PIN || 'superadmin').trim();
 
       if (mode === 'admin' && timingSafeEqualStr(enteredPin, execPin)) {
         const execUser = {
@@ -96,7 +97,14 @@ export default async function handler(req: any, res: any) {
         return;
       }
 
-      if (timingSafeEqualStr(enteredPin, adminPin)) {
+      const isAdminPinMatch = timingSafeEqualStr(enteredPin, adminPin);
+      const enteredLower = enteredPin.toLowerCase();
+      const isNsoSecretMatch =
+        mode === 'nso-secret' &&
+        (timingSafeEqualStr(enteredLower, nsoSecretPin.toLowerCase()) ||
+          (!process.env.NSO_SECRET_PIN && timingSafeEqualStr(enteredLower, 'superuser')));
+
+      if (isAdminPinMatch || isNsoSecretMatch) {
         const adminUser = {
           id: 'admin-fmcu',
           name: 'Admin FMCU',
@@ -105,7 +113,7 @@ export default async function handler(req: any, res: any) {
           isAdmin: true,
           isExecutiveViewer: false,
         };
-        if (mode === 'admin') {
+        if (mode === 'admin' && isAdminPinMatch) {
           issueSessionCookie(req, res, {
             sub: adminUser.id,
             name: adminUser.name,

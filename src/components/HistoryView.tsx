@@ -23,11 +23,13 @@ import { VisitReportData } from '../types/visitReport';
 import {
   fetchAllVisitReportsFromCloud,
   cacheVisitReportSafelyToLocal,
+  isVisitReportCompatibleWithAgenda,
 } from '../services/crossDeviceVisitSyncService';
 import {
   getStoresWithOwnership,
   isSamePersonName,
   findMasterStoreByCodeOrName,
+  normalizeStoreNameForCompare,
 } from '../data/masterStoresData';
 import { resolveAgendaGeoPoints } from '../utils/mapGeoUtils';
 import {
@@ -73,8 +75,12 @@ export function resolveVisitedStoreReportData(params: {
     findMasterStoreByCodeOrName(agenda?.storeName) ||
     findMasterStoreByCodeOrName(agenda?.location);
 
-  const resolvedCode =
-    storeCode || agenda?.storeCode || matchedMaster?.code || '3013';
+  const rawStoreCodeCandidate =
+    (storeCode && storeCode !== 'STORE' ? storeCode : '') ||
+    (agenda?.storeCode && agenda.storeCode !== 'STORE' ? agenda.storeCode : '') ||
+    matchedMaster?.code ||
+    '';
+  const resolvedCode = rawStoreCodeCandidate || '';
   const resolvedName =
     storeName ||
     agenda?.storeName ||
@@ -98,14 +104,21 @@ export function resolveVisitedStoreReportData(params: {
     agendaId: agenda?.id,
   });
 
-  // 1. Check localStorage for saved VisitReportData by agenda.id or matching storeCode
+  const compatHint = {
+    visitDate: agenda?.date || undefined,
+    storeCode: resolvedCode || undefined,
+    storeName: resolvedName !== 'Toko FMCU' ? resolvedName : undefined,
+    visitorName: agenda?.pic || undefined,
+  };
+
+  // 1. Check localStorage for saved VisitReportData by agenda.id or strictly matching storeCode/storeName + date
   if (typeof window !== 'undefined') {
     try {
       if (agenda?.id) {
         const directRaw = localStorage.getItem(`fmcu_visit_report_${agenda.id}`);
         if (directRaw) {
           const parsed = JSON.parse(directRaw);
-          if (parsed && parsed.storeName) {
+          if (parsed && parsed.storeName && isVisitReportCompatibleWithAgenda(parsed, compatHint)) {
             return {
               reportData: parsed,
               gdrivePdfUrl:
@@ -118,6 +131,7 @@ export function resolveVisitedStoreReportData(params: {
         }
       }
 
+      const normTargetName = normalizeStoreNameForCompare(resolvedName);
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (
@@ -128,16 +142,26 @@ export function resolveVisitedStoreReportData(params: {
           const raw = localStorage.getItem(key);
           if (raw) {
             const parsed = JSON.parse(raw);
-            const codeMatch =
-              String(parsed?.storeCode || '').toUpperCase() ===
-              String(resolvedCode).toUpperCase();
-            const nameMatch =
-              String(parsed?.storeName || '').toUpperCase() ===
-              String(resolvedName).toUpperCase();
-            // CRUCIAL STORE & DATE ISOLATION:
-            // Only match if the visitDate matches resolvedDate (or agenda.id matches)!
+            const parsedCode =
+              parsed?.storeCode && String(parsed.storeCode).toUpperCase() !== 'STORE'
+                ? String(parsed.storeCode).toUpperCase()
+                : '';
+            const codeMatch = Boolean(
+              resolvedCode && parsedCode && parsedCode === String(resolvedCode).toUpperCase()
+            );
+            const parsedNormName = normalizeStoreNameForCompare(parsed?.storeName);
+            const nameMatch = Boolean(
+              !codeMatch &&
+                (!resolvedCode || !parsedCode) &&
+                normTargetName &&
+                parsedNormName &&
+                parsedNormName === normTargetName
+            );
+            const picMatch =
+              !agenda?.pic || !parsed?.visitorName || isSamePersonName(agenda.pic, parsed.visitorName);
+            // CRUCIAL STORE, PIC & DATE ISOLATION:
             const dateMatch = !agenda?.date || parsed?.visitDate === resolvedDate;
-            if ((codeMatch || nameMatch) && dateMatch) {
+            if ((codeMatch || nameMatch) && dateMatch && picMatch) {
               return {
                 reportData: parsed,
                 gdrivePdfUrl:
