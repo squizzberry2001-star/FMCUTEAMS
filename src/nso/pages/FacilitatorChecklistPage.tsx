@@ -1,9 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { NsoLink as Link } from '@nso/routerShim';
-import { useParams } from '@nso/routerShim';
-import { AppHeader } from '@nso/components/AppHeader';
+import { NsoLink as Link, useParams } from '@nso/routerShim';
 import { Field } from '@nso/components/Field';
 import { getReport, saveReport } from '@nso/lib/localStore';
 import { convex, loadRemoteReport, subscribeReport, upsertRemoteReport } from '@nso/lib/remoteStore';
@@ -15,10 +13,8 @@ import { uid } from '@nso/lib/normalize';
 const AREA_OPTIONS = ['Equipment', 'Beverage', 'Kitchen', 'Tools', 'Raw Material', 'Other'];
 const SECTION_OPTIONS = ['Cashier', 'Beverage', 'Kitchen', 'Rawmat', 'Supplies', 'Tools', 'Layout', 'Cleaning'];
 
-function countByArea(items: ReadinessItem[]) {
-  const map = new Map<string, number>();
-  items.forEach((item) => map.set(item.area || 'Other', (map.get(item.area || 'Other') ?? 0) + 1));
-  return Array.from(map.entries()).map(([area, count]) => ({ area, count }));
+function isReady(item: ReadinessItem) {
+  return item.checked || item.status === 'OK';
 }
 
 function makeChecklistItem(area = 'Kitchen', section = 'Rawmat'): ReadinessItem {
@@ -39,8 +35,13 @@ export default function FacilitatorChecklistSettingsPage() {
   const params = useParams<{ id: string }>();
   const id = params.id;
   const [report, setReport] = useState<ReportData | null>(null);
-  const [status, setStatus] = useState('Loading setting checklist...');
+  const [status, setStatus] = useState('Memuat checklist...');
+  const [syncing, setSyncing] = useState(false);
   const [activeArea, setActiveArea] = useState('Equipment');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [onlyPending, setOnlyPending] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
   const lastSnapshotRef = useRef('');
   const dirtyUntilRef = useRef(0);
   const skipAutosaveRef = useRef(false);
@@ -58,7 +59,7 @@ export default function FacilitatorChecklistSettingsPage() {
     skipAutosaveRef.current = true;
     lastSnapshotRef.current = JSON.stringify(synced);
     setReport(synced);
-    setStatus(fromRealtime ? 'Data checklist realtime terupdate.' : 'Setting checklist siap.');
+    setStatus(fromRealtime ? 'Realtime update' : 'Siap');
   }
 
   useEffect(() => {
@@ -71,7 +72,7 @@ export default function FacilitatorChecklistSettingsPage() {
       skipAutosaveRef.current = true;
       lastSnapshotRef.current = JSON.stringify(synced);
       setReport(synced);
-      setStatus(isInitial ? 'Setting checklist siap.' : 'Data checklist realtime terupdate.');
+      setStatus(isInitial ? 'Siap' : 'Realtime update');
     });
     const fallbackTimer = window.setTimeout(() => {
       if (!receivedSnapshot) void load(false);
@@ -91,15 +92,18 @@ export default function FacilitatorChecklistSettingsPage() {
       return;
     }
     if (snapshot === lastSnapshotRef.current) return;
+    setSyncing(true);
     const timeout = window.setTimeout(async () => {
       const synced = syncCrewDependentRows({ ...report, updatedAt: new Date().toISOString() });
       try {
         if (convex) await upsertRemoteReport(synced);
         else saveReport(synced);
-        setStatus(convex ? 'Autosaved ke Firebase.' : 'Autosaved lokal.');
+        setStatus(convex ? 'Tersimpan' : 'Tersimpan lokal');
       } catch {
         saveReport(synced);
-        setStatus('Autosaved lokal. Database belum aktif / tidak bisa diakses.');
+        setStatus('Tersimpan lokal');
+      } finally {
+        setSyncing(false);
       }
       lastSnapshotRef.current = JSON.stringify(synced);
       dirtyUntilRef.current = Date.now() + 700;
@@ -109,7 +113,7 @@ export default function FacilitatorChecklistSettingsPage() {
 
   function patch(next: (current: ReportData) => ReportData) {
     dirtyUntilRef.current = Date.now() + 2200;
-    setReport((current) => current ? syncCrewDependentRows(next(current)) : current);
+    setReport((current) => (current ? syncCrewDependentRows(next(current)) : current));
   }
 
   function updateItem(itemId: string, patchItem: Partial<ReadinessItem>) {
@@ -132,77 +136,261 @@ export default function FacilitatorChecklistSettingsPage() {
   }
 
   function addItem() {
+    const created = makeChecklistItem(activeArea, SECTION_OPTIONS[0]);
     patch((current) => ({
       ...current,
-      readinessChecklist: [...(current.readinessChecklist ?? []), makeChecklistItem(activeArea, SECTION_OPTIONS[0])]
+      readinessChecklist: [created, ...(current.readinessChecklist ?? [])]
+    }));
+    setExpandedIds((prev) => ({ ...prev, [created.id]: true }));
+  }
+
+  function setAreaAllOk(markOk: boolean) {
+    if (!markOk && !confirm(`Reset status OK semua item di area ${activeArea}?`)) return;
+    window.navigator?.vibrate?.(40);
+    const nowIso = new Date().toISOString();
+    patch((current) => ({
+      ...current,
+      readinessChecklist: (current.readinessChecklist ?? []).map((item) => {
+        if (item.area !== activeArea) return item;
+        return {
+          ...item,
+          checked: markOk,
+          status: markOk ? 'OK' : 'Pending',
+          updatedAt: nowIso
+        };
+      })
     }));
   }
 
-  const areaCounts = useMemo(() => countByArea(report?.readinessChecklist ?? []), [report?.readinessChecklist]);
-  const visibleItems = useMemo(() => (report?.readinessChecklist ?? []).filter((item) => item.area === activeArea), [report?.readinessChecklist, activeArea]);
+  const allItems = report?.readinessChecklist ?? [];
+
+  const areaStats = useMemo(() => {
+    const map = new Map<string, { total: number; done: number }>();
+    allItems.forEach((item) => {
+      const key = item.area || 'Other';
+      const cur = map.get(key) ?? { total: 0, done: 0 };
+      map.set(key, { total: cur.total + 1, done: cur.done + (isReady(item) ? 1 : 0) });
+    });
+    return map;
+  }, [allItems]);
+
+  const areaItems = useMemo(
+    () => allItems.filter((item) => item.area === activeArea),
+    [allItems, activeArea]
+  );
+
+  const areaAllOk = areaItems.length > 0 && areaItems.every(isReady);
+  const areaPendingCount = areaItems.filter((item) => !isReady(item)).length;
+
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return areaItems.filter((item) => {
+      if (onlyPending && isReady(item)) return false;
+      if (!q) return true;
+      return item.name.toLowerCase().includes(q) || item.section.toLowerCase().includes(q);
+    });
+  }, [areaItems, searchQuery, onlyPending]);
 
   if (!report) {
-    return <main className="app-shell"><AppHeader /><div className="container"><section className="card"><p>{status}</p><Link href="/facilitator">Kembali</Link></section></div></main>;
+    return (
+      <main className="app-shell nso-v3-page">
+        <header className="nso-v3-topbar no-print">
+          <div className="nso-v3-topbar-left">
+            <Link className="nso-v3-icon-btn" href="/facilitator">← NSO</Link>
+            <div className="nso-v3-topbar-title"><b>Setting Checklist</b></div>
+          </div>
+        </header>
+        <div className="nso-v3-container">
+          <section className="card" style={{ padding: 20 }}>
+            <p style={{ margin: '0 0 12px', color: '#475569' }}>{status}</p>
+            <Link className="nso-v3-icon-btn" href="/facilitator">← Kembali</Link>
+          </section>
+        </div>
+      </main>
+    );
   }
 
   return (
-    <main className="app-shell checklist-admin-page">
-      <AppHeader title={`Setting Checklist - ${report.storeName}`} />
-      <div className="container">
-        <section className="card section-card">
-          <div className="section-header">
-            <div>
-              <p className="eyebrow">Halaman Khusus Fasilitator</p>
-              <h1>Tambah Item / Set Qty Produk Checklist NSO</h1>
-              <p className="muted">{status}</p>
-            </div>
-            <div className="actions icon-action-row">
-              <Link className="icon-btn secondary" href={`/facilitator/${report.id}?section=summary`}><span>←</span><b>Back Summary</b></Link>
-              <button className="icon-btn green" type="button" onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}>
-                <span>{report.readinessChecklistEnabled ? '✓' : '○'}</span><b>{report.readinessChecklistEnabled ? 'Link Aktif' : 'Aktifkan Link'}</b>
-              </button>
+    <main className="app-shell nso-v3-page">
+      <header className="nso-v3-topbar no-print">
+        <div className="nso-v3-topbar-left">
+          <Link className="nso-v3-icon-btn" href={`/facilitator/${report.id}?section=summary`}>← Summary</Link>
+          <div className="nso-v3-topbar-title">
+            <b>Setting Checklist — {report.storeName}</b>
+            <div className="nso-v3-topbar-sub">
+              <span className={`nso-v3-dot ${syncing ? 'saving' : 'saved'}`} />
+              <span>{syncing ? 'Menyimpan...' : status} • {allItems.filter(isReady).length}/{allItems.length} OK</span>
             </div>
           </div>
-          <div className="checklist-admin-area-tabs">
+        </div>
+        <div className="nso-v3-topbar-actions">
+          <button
+            className={`nso-v3-icon-btn ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
+            type="button"
+            onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
+          >
+            {report.readinessChecklistEnabled ? 'Link ON' : 'Link OFF'}
+          </button>
+          <button className="nso-v3-icon-btn primary" type="button" onClick={addItem}>+ Item</button>
+        </div>
+      </header>
+
+      <div className="nso-v3-container">
+        <section className="card" style={{ padding: 14, display: 'grid', gap: 12 }}>
+          {/* Area Tabs */}
+          <div className="nso-v3-checklist-areas" role="tablist" aria-label="Area Checklist">
             {AREA_OPTIONS.map((area) => {
-              const count = areaCounts.find((item) => item.area === area)?.count ?? 0;
-              return <button key={area} type="button" className={activeArea === area ? 'active' : ''} onClick={() => setActiveArea(area)}><b>{area}</b><span>{count} item</span></button>;
+              const st = areaStats.get(area) ?? { total: 0, done: 0 };
+              return (
+                <button
+                  key={area}
+                  type="button"
+                  className={`nso-v3-area-pill ${activeArea === area ? 'active' : ''}`}
+                  onClick={() => setActiveArea(area)}
+                >
+                  <b>{area}</b>
+                  <span>{st.done}/{st.total}</span>
+                </button>
+              );
             })}
           </div>
-          <div className="actions" style={{ margin: '12px 0' }}>
-            <button className="btn green" type="button" onClick={addItem}>+ Tambah Item Area {activeArea}</button>
+
+          {/* Search + Filter + Facilitator-Only Batch OK */}
+          <div className="nso-v3-checklist-bar">
+            <div className="nso-v3-checklist-search">
+              <span aria-hidden="true" style={{ color: '#64748b' }}>⌕</span>
+              <input
+                type="search"
+                value={searchQuery}
+                placeholder={`Cari item di ${activeArea}...`}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery ? (
+                <button type="button" className="nso-v3-icon-btn" style={{ height: 24, padding: '0 6px', fontSize: 11 }} onClick={() => setSearchQuery('')}>✕</button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className={`nso-v3-icon-btn ${onlyPending ? 'blue' : ''}`}
+              onClick={() => setOnlyPending((v) => !v)}
+            >
+              Belum OK ({areaPendingCount})
+            </button>
+            {areaItems.length > 0 ? (
+              <button
+                type="button"
+                className={`nso-v3-icon-btn ${areaAllOk ? '' : 'primary'}`}
+                onClick={() => setAreaAllOk(!areaAllOk)}
+              >
+                {areaAllOk ? `Reset ${activeArea}` : `✓ ${activeArea} OK Semua`}
+              </button>
+            ) : null}
           </div>
-          <div className="checklist-admin-list">
-            {visibleItems.length === 0 ? <p className="notice">Belum ada item di area ini. Klik Tambah Item untuk membuat data.</p> : null}
-            {visibleItems.map((item, index) => (
-              <div className="checklist-admin-row" key={item.id}>
-                <div className="row-number">{index + 1}</div>
-                <Field label="Area">
-                  <select value={item.area} onChange={(event) => updateItem(item.id, { area: event.target.value })}>
-                    {AREA_OPTIONS.map((area) => <option key={area}>{area}</option>)}
-                  </select>
-                </Field>
-                <Field label="Section">
-                  <select value={item.section} onChange={(event) => updateItem(item.id, { section: event.target.value })}>
-                    {SECTION_OPTIONS.map((section) => <option key={section}>{section}</option>)}
-                  </select>
-                </Field>
-                <Field label="Nama Produk / Item"><input value={item.name} onChange={(event) => updateItem(item.id, { name: event.target.value })} /></Field>
-                <Field label="Qty"><input value={item.qty} onChange={(event) => updateItem(item.id, { qty: event.target.value })} /></Field>
-                <Field label="Status Mesin / Item">
-                  <select value={item.status} onChange={(event) => updateItem(item.id, { status: event.target.value as ReadinessItem['status'] })}>
-                    {MACHINE_STATUSES.map((status) => <option key={status}>{status}</option>)}
-                  </select>
-                </Field>
-                <Field label="Default Action">
-                  <select value={item.action} onChange={(event) => updateItem(item.id, { action: event.target.value })}>
-                    <option value="">-</option>
-                    {READINESS_ACTIONS.map((action) => <option key={action}>{action}</option>)}
-                  </select>
-                </Field>
-                <button className="icon-btn danger small-icon" type="button" onClick={() => deleteItem(item.id)}><span>DEL</span><b>Hapus</b></button>
-              </div>
-            ))}
+
+          {/* Clean Compact Rows */}
+          <div style={{ display: 'grid', gap: 8 }}>
+            {visibleItems.length === 0 ? (
+              <p className="muted" style={{ margin: '8px 0', fontSize: 13 }}>
+                {areaItems.length === 0 ? 'Belum ada item di area ini. Klik "+ Item" untuk menambahkan.' : 'Tidak ada item yang cocok.'}
+              </p>
+            ) : null}
+
+            {visibleItems.map((item, index) => {
+              const ready = isReady(item);
+              const isExpanded = Boolean(expandedIds[item.id]);
+              return (
+                <div className={`nso-v3-checklist-row ${ready ? '' : 'pending'}`} key={item.id}>
+                  <div className="nso-v3-checklist-top" style={{ flexWrap: 'wrap' }}>
+                    <label className="nso-v3-checklist-check" style={{ minWidth: 200 }}>
+                      <input
+                        type="checkbox"
+                        checked={ready}
+                        onChange={(e) => {
+                          const nextOk = e.target.checked;
+                          updateItem(item.id, {
+                            checked: nextOk,
+                            status: nextOk ? 'OK' : (item.status === 'OK' ? 'Pending' : item.status)
+                          });
+                        }}
+                      />
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: '#94a3b8', width: 22, flexShrink: 0 }}>{index + 1}.</span>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <b style={{ display: 'block', fontSize: 13, color: '#0f172a' }}>{item.name || 'Item Baru (Klik Edit)'}</b>
+                        <span style={{ fontSize: 11.5, color: '#64748b' }}>
+                          {item.section} • Qty: {item.qty || '-'} • {ready ? 'OK' : item.status}
+                          {!ready && item.action ? ` • ${item.action}` : ''}
+                        </span>
+                      </div>
+                    </label>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="nso-v3-icon-btn"
+                        style={{ height: 30, fontSize: 11.5 }}
+                        onClick={() => setExpandedIds((prev) => ({ ...prev, [item.id]: !isExpanded }))}
+                      >
+                        {isExpanded ? 'Tutup ▲' : 'Edit ▾'}
+                      </button>
+                      <button
+                        type="button"
+                        className="nso-v3-icon-btn danger"
+                        style={{ height: 30, padding: '0 9px', fontSize: 11.5 }}
+                        onClick={() => deleteItem(item.id)}
+                        title="Hapus item"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded ? (
+                    <div style={{ paddingTop: 10, borderTop: '1px solid #f1f5f9', display: 'grid', gap: 10 }}>
+                      <div className="grid grid-3 compact-fields">
+                        <Field label="Nama Item">
+                          <input value={item.name} placeholder="Nama item / produk" onChange={(event) => updateItem(item.id, { name: event.target.value })} />
+                        </Field>
+                        <Field label="Qty">
+                          <input value={item.qty} placeholder="Contoh: 1 Unit" onChange={(event) => updateItem(item.id, { qty: event.target.value })} />
+                        </Field>
+                        <Field label="Status">
+                          <select
+                            value={item.status}
+                            onChange={(event) =>
+                              updateItem(item.id, {
+                                status: event.target.value as ReadinessItem['status'],
+                                checked: event.target.value === 'OK'
+                              })
+                            }
+                          >
+                            {MACHINE_STATUSES.map((st) => <option key={st}>{st}</option>)}
+                          </select>
+                        </Field>
+                        <Field label="Area">
+                          <select value={item.area} onChange={(event) => updateItem(item.id, { area: event.target.value })}>
+                            {AREA_OPTIONS.map((area) => <option key={area}>{area}</option>)}
+                          </select>
+                        </Field>
+                        <Field label="Section">
+                          <select value={item.section} onChange={(event) => updateItem(item.id, { section: event.target.value })}>
+                            {SECTION_OPTIONS.map((section) => <option key={section}>{section}</option>)}
+                          </select>
+                        </Field>
+                        <Field label="Tindak Lanjut">
+                          <select value={item.action} onChange={(event) => updateItem(item.id, { action: event.target.value })}>
+                            <option value="">-</option>
+                            {READINESS_ACTIONS.map((action) => <option key={action}>{action}</option>)}
+                          </select>
+                        </Field>
+                      </div>
+                      <Field label="Catatan">
+                        <input value={item.note} placeholder="Catatan opsional" onChange={(event) => updateItem(item.id, { note: event.target.value })} />
+                      </Field>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>

@@ -1,14 +1,14 @@
 'use client';
 
-import { FormEvent, useEffect, useRef, useState } from 'react';
-import { AppHeader } from '@nso/components/AppHeader';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { PinAccessModal } from '@nso/components/PinAccessModal';
 import { createBlankReport } from '@nso/lib/reportDefaults';
 import { deleteReport, getHistory, saveReport, saveHistory, getReport } from '@nso/lib/localStore';
 import { DEFAULT_STORE_PIN, StoreHistoryItem } from '@nso/lib/types';
 import { deleteRemoteReport, listRemoteReports, subscribeReports, convex, upsertRemoteReport, testFirebaseConnection } from '@nso/lib/remoteStore';
-import { firebaseDiagnostics } from '@nso/lib/firebaseClient';
+import { normalizeStoreName } from '@nso/lib/normalize';
 import { useNsoRouter } from '@nso/routerShim';
+import { getMasterStores, MasterStore } from '../../data/masterStoresData';
 
 // SHA-256 hashes for offline/local-dev fallback only (zero plaintext secret in client bundle)
 const OFFLINE_NSO_SECRET_HASHES = new Set([
@@ -30,7 +30,12 @@ function formatHistoryDate(value?: string) {
   if (!value) return '-';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '-';
-  return date.toLocaleString('id-ID');
+  return date.toLocaleString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function validHistoryItem(item: StoreHistoryItem | null | undefined): item is StoreHistoryItem {
@@ -51,12 +56,35 @@ function pinMatches(input: string, expected: string) {
   return cleanInput === cleanExpected || (cleanInput.length === 4 && cleanExpected.length > 4 && cleanExpected.startsWith(cleanInput));
 }
 
+function generateUniquePin(usedPins: Set<string>): string {
+  for (let i = 0; i < 40; i++) {
+    const candidate = String(1000 + Math.floor(Math.random() * 9000));
+    if (!usedPins.has(candidate)) return candidate;
+  }
+  return String(1000 + (Date.now() % 9000));
+}
+
+function getLoggedInFacilitatorName(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const fromNso = sessionStorage.getItem('nso-regional-bestie-name');
+    if (fromNso && fromNso.trim()) return fromNso.trim().toUpperCase();
+    const rawSess = localStorage.getItem('fmcu_user_session_v3');
+    const sess = rawSess ? JSON.parse(rawSess) : null;
+    if (sess?.name && !sess.isAdmin) return String(sess.name).trim().toUpperCase();
+  } catch {
+    // ignore
+  }
+  return '';
+}
 
 export default function FacilitatorHome() {
-  const { navigate, initialStoreName } = useNsoRouter();
+  const { navigate, initialStoreName, onExitNso } = useNsoRouter();
   const [items, setItems] = useState<StoreHistoryItem[]>([]);
   const [storeName, setStoreName] = useState(() => (initialStoreName || '').trim().toUpperCase());
-  const [storePin, setStorePin] = useState('');
+  const [selectedMaster, setSelectedMaster] = useState<MasterStore | null>(null);
+  const [storePin, setStorePin] = useState(() => generateUniquePin(new Set()));
+  const [historySearch, setHistorySearch] = useState('');
   const [message, setMessage] = useState('');
   const [firebaseCheck, setFirebaseCheck] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -76,6 +104,32 @@ export default function FacilitatorHome() {
   const secretTapResetTimerRef = useRef<number | null>(null);
   const secretPinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinAccess, setPinAccess] = useState<{ item: StoreHistoryItem; action: 'open' | 'clear'; targetUrl?: string; error?: string } | null>(null);
+
+  const masterStores = useMemo(() => {
+    try { return getMasterStores(); } catch { return [] as MasterStore[]; }
+  }, []);
+
+  const storeSuggestions = useMemo(() => {
+    const q = storeName.trim().toLowerCase();
+    if (!q || (selectedMaster && selectedMaster.name.toLowerCase() === q)) return [];
+    return masterStores
+      .filter((s) =>
+        s.code.toLowerCase().includes(q) ||
+        s.name.toLowerCase().includes(q) ||
+        (s.city || '').toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [masterStores, storeName, selectedMaster]);
+
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.storeName.toLowerCase().includes(q) ||
+        (item.storeKey || '').toLowerCase().includes(q)
+    );
+  }, [items, historySearch]);
 
   useEffect(() => {
     if (initialStoreName && !storeName) {
@@ -101,6 +155,19 @@ export default function FacilitatorHome() {
     return () => window.clearTimeout(timer);
   }, [showSecretAuthModal]);
 
+  function expectedPin(item: StoreHistoryItem) {
+    return normalizePin(item.accessCode || DEFAULT_STORE_PIN) || DEFAULT_STORE_PIN;
+  }
+
+  // Ensure auto-suggested PIN never collides with existing stores
+  useEffect(() => {
+    if (!items.length) return;
+    const used = new Set(items.map((item) => expectedPin(item)));
+    if (!storePin || used.has(storePin)) {
+      setStorePin(generateUniquePin(used));
+    }
+  }, [items]);
+
   async function saveChangedPin(item: StoreHistoryItem, rawPin: string) {
     const cleanPin = normalizeCode(rawPin);
     if (!/^\d{4}$/.test(cleanPin)) {
@@ -108,7 +175,6 @@ export default function FacilitatorHome() {
       return;
     }
 
-    // Save locally
     const history = getHistory();
     const existing = history.find((h) => h.id === item.id);
     if (existing) {
@@ -116,14 +182,12 @@ export default function FacilitatorHome() {
       saveHistory(history);
     }
 
-    // Also save in full report locally
     const report = getReport(item.id);
     if (report) {
       report.accessCode = cleanPin;
       saveReport(report);
     }
 
-    // Try to save to remote
     if (convex) {
       try {
         const { doc, updateDoc } = await import('firebase/firestore');
@@ -190,7 +254,6 @@ export default function FacilitatorHome() {
     const remote = remoteRaw.filter(validHistoryItem);
     const merged = [...remote, ...local.filter((l) => !remote.some((r) => r.id === l.id))];
 
-    // Cleanup leftover PIN flags for deleted stores
     try {
       const validIds = new Set(merged.map((x) => x.id));
       const toRemove: string[] = [];
@@ -220,13 +283,12 @@ export default function FacilitatorHome() {
     } catch (error: any) {
       setItems(local);
       const errMsg = error?.message || String(error);
-      setMessage(`Firebase belum bisa dimuat: ${errMsg}`);
+      setMessage(`Mode offline lokal (${errMsg})`);
       setLoadingHistory(false);
     }
   }
 
   useEffect(() => {
-    // Use single live onSnapshot subscription (zero triple-read amplification on mount/edits!)
     if (!convex) {
       applyMergedHistory([]);
       return;
@@ -237,7 +299,6 @@ export default function FacilitatorHome() {
       receivedSnapshot = true;
       applyMergedHistory(remoteItems);
     });
-    // Fallback timeout only if snapshot fails to arrive within 6s (e.g. offline)
     const fallbackTimer = window.setTimeout(() => {
       if (!receivedSnapshot) {
         applyMergedHistory([]);
@@ -302,11 +363,10 @@ export default function FacilitatorHome() {
       }
 
       if (res.status === 401) {
-        setSecretAuthError('Sandi Superuser / PIN Admin salah. Silakan periksa kembali.');
+        setSecretAuthError('Sandi Superuser / PIN Admin salah.');
         return;
       }
 
-      // 404 (local Vite dev without serverless API) or 5xx -> use secure offline hash fallback
       shouldTryOfflineFallback = true;
     } catch {
       shouldTryOfflineFallback = true;
@@ -320,10 +380,7 @@ export default function FacilitatorHome() {
           sha256Hex(cleanPin),
           sha256Hex(cleanPin.toLowerCase()),
         ]);
-        if (
-          OFFLINE_NSO_SECRET_HASHES.has(exactHash) ||
-          OFFLINE_NSO_SECRET_HASHES.has(lowerHash)
-        ) {
+        if (OFFLINE_NSO_SECRET_HASHES.has(exactHash) || OFFLINE_NSO_SECRET_HASHES.has(lowerHash)) {
           setShowSecretAuthModal(false);
           setSecretPinInput('');
           setSecretAuthError('');
@@ -333,10 +390,9 @@ export default function FacilitatorHome() {
           return;
         }
       } catch {
-        // ignore crypto fallback errors
+        // ignore
       }
 
-      // Also allow offline unlock if currently signed in as non-executive Admin FMCU
       try {
         const rawSess = localStorage.getItem('fmcu_user_session_v3');
         const sess = rawSess ? JSON.parse(rawSess) : null;
@@ -350,15 +406,11 @@ export default function FacilitatorHome() {
           return;
         }
       } catch {
-        // ignore storage errors
+        // ignore
       }
     }
 
-    setSecretAuthError('Sandi Superuser / PIN Admin salah atau server autentikasi tidak terjangkau.');
-  }
-
-  function expectedPin(item: StoreHistoryItem) {
-    return normalizePin(item.accessCode || DEFAULT_STORE_PIN) || DEFAULT_STORE_PIN;
+    setSecretAuthError('Sandi salah atau server tidak terjangkau.');
   }
 
   function openProtected(item: StoreHistoryItem, targetUrl: string) {
@@ -372,19 +424,19 @@ export default function FacilitatorHome() {
   async function submitHistoryPin(pin: string) {
     if (!pinAccess) return;
     if (!pinMatches(pin, expectedPin(pinAccess.item))) {
-      setPinAccess({ ...pinAccess, error: 'PIN salah. Pastikan PIN akses 4 digit sesuai store.' });
+      setPinAccess({ ...pinAccess, error: 'PIN 4 digit tidak sesuai.' });
       return;
     }
 
     if (pinAccess.action === 'clear') {
       const item = pinAccess.item;
       setPinAccess(null);
-      setMessage(`Menghapus data ${item.storeName}...`);
+      setMessage(`Menghapus ${item.storeName}...`);
       deleteReport(item.id);
       try { localStorage.removeItem(`nso-store-pin-ok:${item.id}`); } catch { /* ignore */ }
       try { await deleteRemoteReport(item.id); } catch { /* local mode fallback */ }
       await refresh();
-      setMessage(`Data ${item.storeName} berhasil di-clear.`);
+      setMessage(`${item.storeName} dihapus.`);
       return;
     }
 
@@ -393,21 +445,22 @@ export default function FacilitatorHome() {
   }
 
   async function runFirebaseCheck() {
-    setFirebaseCheck('Mengecek koneksi Firebase...');
+    setFirebaseCheck('Mengecek...');
     const result = await testFirebaseConnection();
-    setFirebaseCheck(result.message);
+    setFirebaseCheck(result.ok ? 'Cloud OK' : 'Offline');
+    window.setTimeout(() => setFirebaseCheck(''), 3500);
   }
 
   async function createNew() {
     const cleanStoreName = storeName.trim().toUpperCase();
     if (!cleanStoreName) {
-      setMessage('Isi nama store terlebih dahulu.');
+      setMessage('Pilih atau ketik nama store terlebih dahulu.');
       return;
     }
 
     const enteredCode = normalizeCode(storePin);
     if (!/^\d{4}$/.test(enteredCode)) {
-      setMessage('PIN wajib diisi 4 digit angka.');
+      setMessage('PIN wajib 4 digit angka.');
       return;
     }
     if (items.some((item) => expectedPin(item) === enteredCode)) {
@@ -415,13 +468,34 @@ export default function FacilitatorHome() {
       return;
     }
 
-    const report = { ...createBlankReport(cleanStoreName), accessCode: enteredCode };
+    const base = createBlankReport(cleanStoreName);
+    const loggedInFac = getLoggedInFacilitatorName();
+    const matched =
+      selectedMaster ||
+      masterStores.find((s) => s.name.toUpperCase() === cleanStoreName) ||
+      null;
+
+    const report = {
+      ...base,
+      storeKey: matched?.code ? matched.code.toUpperCase() : normalizeStoreName(cleanStoreName),
+      accessCode: enteredCode,
+      general: {
+        ...base.general,
+        storeCode: matched?.code ? matched.code.toUpperCase() : base.general.storeCode,
+        storeLeader: matched?.storeHead ? matched.storeHead.toUpperCase() : base.general.storeLeader,
+        areaManager: matched?.areaManager ? matched.areaManager.toUpperCase() : base.general.areaManager,
+        regionalManager: matched?.regionalManager ? matched.regionalManager.toUpperCase() : base.general.regionalManager,
+        storeType: matched?.type ? matched.type.toUpperCase() : base.general.storeType,
+        facilitator: loggedInFac || base.general.facilitator,
+      },
+    };
+
     saveReport(report);
     if (convex) {
-      try { 
-        await upsertRemoteReport(report); 
-      } catch (e: any) { 
-        alert(`Gagal membuat ke server Firebase: ${e.message || String(e)}`);
+      try {
+        await upsertRemoteReport(report);
+      } catch (e: any) {
+        alert(`Gagal membuat ke server: ${e.message || String(e)}`);
       }
     }
     try { localStorage.setItem(`nso-store-pin-ok:${report.id}`, '1'); } catch { /* ignore */ }
@@ -429,64 +503,201 @@ export default function FacilitatorHome() {
   }
 
   return (
-    <main className="app-shell">
-      <AppHeader />
-      <div className="container grid dashboard-home pb-16">
-        <section className="card hero-card dashboard-create-card">
-          <h1 className="dashboard-secret-title" onClick={revealSecretPanel}>Dashboard Fasilitator</h1>
-          <div className="notice firebase-diagnostic-notice">
-            <button className="btn secondary mini-btn" type="button" onClick={runFirebaseCheck}>Cek Status Firebase</button>
-            {firebaseCheck ? <small style={{ display: 'block', marginTop: '8px' }}>{firebaseCheck}</small> : null}
+    <main className="app-shell nso-v3-page">
+      {/* Single Clean White Header */}
+      <header className="nso-v3-topbar">
+        <div className="nso-v3-topbar-left">
+          {onExitNso ? (
+            <button type="button" className="nso-v3-icon-btn" onClick={onExitNso}>
+              ← FMCU
+            </button>
+          ) : null}
+          <div className="nso-v3-topbar-title" onClick={revealSecretPanel} style={{ cursor: 'default' }}>
+            <b>Form NSO</b>
+            <span className="nso-v3-topbar-sub">Regional Bestie • FamilyMart</span>
           </div>
-          {message ? <p className="notice">{message}</p> : null}
-          <div className="grid grid-2 align-end">
-            <div className="field">
-              <label>Nama Store Baru</label>
+        </div>
+        <div className="nso-v3-topbar-actions">
+          <button
+            type="button"
+            className="nso-v3-icon-btn soft-green"
+            onClick={runFirebaseCheck}
+            title="Cek koneksi Cloud"
+          >
+            <span className={`nso-v3-dot ${convex ? 'saved' : ''}`} />
+            <span>{firebaseCheck || (convex ? 'Cloud Aktif' : 'Lokal')}</span>
+          </button>
+          <button type="button" className="nso-v3-icon-btn" onClick={refresh} title="Muat ulang daftar">
+            ↻
+          </button>
+        </div>
+      </header>
+
+      <div className="nso-v3-container">
+        {message ? (
+          <div style={{ padding: '10px 12px', borderRadius: 12, border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1e40af', fontSize: 12.5, fontWeight: 700 }}>
+            {message}
+          </div>
+        ) : null}
+
+        {/* Create New NSO Store Card — Clean White with Master Store Quick-Pick & Auto-PIN */}
+        <section className="card" style={{ padding: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0f172a' }}>Buat Laporan Baru</h2>
+            {selectedMaster ? (
+              <span className="nso-v2-code-chip" style={{ background: '#ecfdf5', color: '#047857', borderColor: '#a7f3d0' }}>
+                Auto-fill {selectedMaster.code}
+              </span>
+            ) : null}
+          </div>
+
+          <div style={{ display: 'grid', gap: 10 }}>
+            <div className="field" style={{ gap: 5 }}>
+              <label>Pilih / Ketik Nama Store</label>
               <input
                 value={storeName}
-                onChange={(event) => setStoreName(event.target.value.toUpperCase())}
+                onChange={(event) => {
+                  setStoreName(event.target.value.toUpperCase());
+                  setSelectedMaster(null);
+                }}
                 autoCapitalize="characters"
                 style={{ textTransform: 'uppercase' }}
-                placeholder="CONTOH: FAMILYMART BRAGA BDG 3004"
+                placeholder="Cari kode atau nama toko (contoh: 3004, Braga)..."
               />
+              {storeSuggestions.length > 0 ? (
+                <div className="nso-v2-suggestions" style={{ marginTop: 4 }}>
+                  {storeSuggestions.map((st) => (
+                    <button
+                      type="button"
+                      key={st.code}
+                      className="nso-v2-suggestion-item"
+                      onClick={() => {
+                        setSelectedMaster(st);
+                        setStoreName(st.name.toUpperCase());
+                      }}
+                    >
+                      <div>
+                        <b>{st.code} — {st.name}</b>
+                        <small>{st.city || '-'} • SH: {st.storeHead || '-'}</small>
+                      </div>
+                      <span className="nso-v3-icon-btn soft-green" style={{ height: 26, fontSize: 11 }}>Pilih</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
-            <div className="field store-pin-field">
-              <label>PIN AKSES 4 DIGIT</label>
-              <input
-                value={storePin}
-                onChange={(event) => setStorePin(normalizeCode(event.target.value))}
-                inputMode="numeric"
-                maxLength={4}
-                placeholder="1234"
-              />
-            </div>
-            <div className="actions">
-              <button className="btn green icon-home-btn" onClick={createNew}>＋ Create</button>
-              <button className="btn secondary icon-home-btn" onClick={refresh}>↻ Refresh</button>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 }}>
+              <div className="field" style={{ gap: 5, width: 155 }}>
+                <label>PIN Akses (4 Digit)</label>
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <input
+                    value={storePin}
+                    onChange={(event) => setStorePin(normalizeCode(event.target.value))}
+                    inputMode="numeric"
+                    maxLength={4}
+                    placeholder="1234"
+                    style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontWeight: 800, letterSpacing: '0.1em', textAlign: 'center' }}
+                  />
+                  <button
+                    type="button"
+                    className="nso-v3-icon-btn"
+                    style={{ height: 38, padding: '0 9px' }}
+                    title="Buat PIN acak baru"
+                    onClick={() => {
+                      const used = new Set(items.map((item) => expectedPin(item)));
+                      setStorePin(generateUniquePin(used));
+                    }}
+                  >
+                    ↻
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="nso-v3-icon-btn primary"
+                style={{ height: 38, padding: '0 18px', flex: '1 1 160px', fontSize: 13 }}
+                onClick={createNew}
+              >
+                + Buat &amp; Mulai
+              </button>
             </div>
           </div>
         </section>
 
-        <section className="card history-card">
-          <div className="section-header compact-header history-header">
-            <h2>History Store</h2>
-            {loadingHistory ? <span className="history-loading-pill"><span className="spinner" /> Load</span> : null}
+        {/* Searchable History Store List */}
+        <section className="card" style={{ padding: 16 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0f172a' }}>History Store</h2>
+              <span className="nso-v2-code-chip">{items.length}</span>
+            </div>
+            <input
+              type="search"
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+              placeholder="Cari store..."
+              style={{ width: 'min(220px, 100%)', minHeight: 34, padding: '6px 10px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 12.5, background: '#f8fafc' }}
+            />
           </div>
-          <div className="history-list">
+
+          <div style={{ display: 'grid', gap: 8 }}>
             {loadingHistory ? (
-              Array.from({ length: 4 }).map((_, index) => <div className="history-skeleton" key={index}><i /><b /><span /></div>)
+              Array.from({ length: 3 }).map((_, index) => (
+                <div className="history-skeleton" key={index}><i /><b /><span /></div>
+              ))
             ) : null}
-            {!loadingHistory && items.length === 0 ? <div className="empty-state-card"><div className="empty-state-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path><line x1="3" y1="6" x2="21" y2="6"></line><path d="M16 10a4 4 0 0 1-8 0"></path></svg></div><div><h3>Belum Ada Evaluasi</h3><p>Yuk mulai kunjungan store pertamamu hari ini! Ketik nama store di atas.</p></div></div> : null}
-            {!loadingHistory && items.map((item) => (
-              <div className="history-item" key={item.id}>
-                <div>
-                  <b>{item.storeName}</b><br />
-                  <span className="muted">Updated: {formatHistoryDate(item.updatedAt)}</span>
+
+            {!loadingHistory && filteredHistory.length === 0 ? (
+              <div style={{ padding: '24px 12px', textAlign: 'center', color: '#64748b', fontSize: 13 }}>
+                {items.length === 0 ? 'Belum ada laporan NSO. Buat laporan baru di atas.' : 'Store tidak ditemukan.'}
+              </div>
+            ) : null}
+
+            {!loadingHistory && filteredHistory.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '11px 13px',
+                  borderRadius: 12,
+                  border: '1px solid #e2e8f0',
+                  background: '#ffffff',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: '1 1 180px' }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a' }}>{item.storeName}</div>
+                  <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+                    Update: {formatHistoryDate(item.updatedAt)}
+                  </div>
                 </div>
-                <div className="actions">
-                  <button className="btn blue icon-home-btn" type="button" onClick={() => openProtected(item, `/facilitator/${item.id}`)}>✎ Buka</button>
-                  <button className="btn secondary icon-home-btn" type="button" onClick={() => openProtected(item, `/report/${item.id}`)}>PDF</button>
-                  <button className="btn danger icon-home-btn" type="button" onClick={() => requestClearStore(item)}>Clear</button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="nso-v3-icon-btn primary"
+                    onClick={() => openProtected(item, `/facilitator/${item.id}`)}
+                  >
+                    Buka
+                  </button>
+                  <button
+                    type="button"
+                    className="nso-v3-icon-btn blue"
+                    onClick={() => openProtected(item, `/report/${item.id}`)}
+                  >
+                    PDF
+                  </button>
+                  <button
+                    type="button"
+                    className="nso-v3-icon-btn danger"
+                    onClick={() => requestClearStore(item)}
+                  >
+                    Hapus
+                  </button>
                 </div>
               </div>
             ))}
@@ -498,8 +709,8 @@ export default function FacilitatorHome() {
         open={Boolean(pinAccess)}
         storeName={pinAccess?.item.storeName}
         error={pinAccess?.error}
-        eyebrow={pinAccess?.action === 'clear' ? 'Konfirmasi Clear Store' : 'Akses Store'}
-        submitLabel={pinAccess?.action === 'clear' ? 'Hapus / Clear' : 'Buka'}
+        eyebrow={pinAccess?.action === 'clear' ? 'Konfirmasi Hapus Store' : 'Akses Store'}
+        submitLabel={pinAccess?.action === 'clear' ? 'Hapus' : 'Buka'}
         onSubmit={submitHistoryPin}
         onCancel={() => setPinAccess(null)}
       />
@@ -517,18 +728,10 @@ export default function FacilitatorHome() {
             onClick={(event) => event.stopPropagation()}
             onSubmit={submitSecretPanelAuth}
           >
-            <div className="pin-access-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" focusable="false">
-                <path
-                  d="M7 10V7a5 5 0 0 1 10 0v3h1.2A1.8 1.8 0 0 1 20 11.8v8.4a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 20.2v-8.4A1.8 1.8 0 0 1 5.8 10H7Zm2 0h6V7a3 3 0 0 0-6 0v3Zm2 4v4h2v-4h-2Z"
-                  fill="currentColor"
-                />
-              </svg>
-            </div>
-            <p className="eyebrow">Akses Superuser NSO</p>
+            <p className="eyebrow">Akses Superuser</p>
             <h2>Panel Kode Store</h2>
             <div className="field">
-              <label>SANDI SUPERUSER / PIN ADMIN</label>
+              <label>Sandi Superuser / PIN Admin</label>
               <input
                 ref={secretPinInputRef}
                 type="password"
@@ -538,21 +741,16 @@ export default function FacilitatorHome() {
                   if (secretAuthError) setSecretAuthError('');
                 }}
                 autoComplete="current-password"
-                placeholder="Masukkan sandi superuser atau PIN Admin"
+                placeholder="Masukkan sandi"
                 disabled={secretAuthLoading}
               />
             </div>
             {secretAuthError ? <p className="notice pin-error">{secretAuthError}</p> : null}
             <div className="actions pin-actions">
-              <button className="btn green" type="submit" disabled={secretAuthLoading || !secretPinInput.trim()}>
+              <button className="nso-v3-icon-btn primary" type="submit" disabled={secretAuthLoading || !secretPinInput.trim()}>
                 {secretAuthLoading ? 'Memverifikasi...' : 'Buka Panel'}
               </button>
-              <button
-                className="btn secondary"
-                type="button"
-                disabled={secretAuthLoading}
-                onClick={() => setShowSecretAuthModal(false)}
-              >
+              <button className="nso-v3-icon-btn" type="button" disabled={secretAuthLoading} onClick={() => setShowSecretAuthModal(false)}>
                 Batal
               </button>
             </div>
@@ -576,43 +774,34 @@ export default function FacilitatorHome() {
                 <h2>Kode History Store</h2>
               </div>
               <button
-                className="icon-btn secondary small-icon"
+                className="nso-v3-icon-btn"
                 type="button"
                 onClick={() => {
                   setShowSecretPanel(false);
                   setEditingPinItemId(null);
                   setShowAddNikForm(false);
                 }}
-                aria-label="Tutup"
               >
-                <span>×</span>
-                <b>Tutup</b>
+                ✕ Tutup
               </button>
             </div>
-            {secretPanelNotice ? <p className="notice" style={{ marginBottom: '12px' }}>{secretPanelNotice}</p> : null}
+            {secretPanelNotice ? <p className="notice" style={{ marginBottom: 12 }}>{secretPanelNotice}</p> : null}
             <div className="secret-code-list">
               {items.length === 0 ? <p className="muted">Belum ada kode.</p> : null}
               {items.map((item) => (
                 <div
                   className="secret-code-row"
                   key={item.id}
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px',
-                    marginBottom: '8px',
-                    paddingBottom: '8px',
-                    borderBottom: '1px solid var(--border)',
-                  }}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8, paddingBottom: 8, borderBottom: '1px solid #e2e8f0' }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ flex: 1, fontWeight: 500, fontSize: '13px' }}>{item.storeName}</span>
-                    <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                      <b style={{ fontSize: '15px', color: 'var(--blue)' }}>{expectedPin(item)}</b>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ flex: 1, fontWeight: 600, fontSize: 13 }}>{item.storeName}</span>
+                    <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                      <b style={{ fontSize: 15, color: '#0284c7' }}>{expectedPin(item)}</b>
                       <button
-                        className="btn secondary"
+                        className="nso-v3-icon-btn"
                         type="button"
-                        style={{ padding: '4px 10px', fontSize: '11px', minHeight: 'unset', height: '24px' }}
+                        style={{ height: 26, fontSize: 11 }}
                         onClick={() => {
                           if (editingPinItemId === item.id) {
                             setEditingPinItemId(null);
@@ -629,19 +818,19 @@ export default function FacilitatorHome() {
                     </div>
                   </div>
                   {editingPinItemId === item.id ? (
-                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px' }}>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4 }}>
                       <input
                         value={editingPinValue}
                         onChange={(event) => setEditingPinValue(normalizeCode(event.target.value))}
                         inputMode="numeric"
                         maxLength={4}
                         placeholder="4 digit PIN baru"
-                        style={{ flex: 1, height: '32px', padding: '4px 10px', fontSize: '13px' }}
+                        style={{ flex: 1, height: 32, padding: '4px 10px', fontSize: 13, borderRadius: 8, border: '1px solid #cbd5e1' }}
                       />
                       <button
-                        className="btn green"
+                        className="nso-v3-icon-btn primary"
                         type="button"
-                        style={{ padding: '4px 12px', fontSize: '12px', minHeight: 'unset', height: '32px' }}
+                        style={{ height: 32, fontSize: 12 }}
                         onClick={() => void saveChangedPin(item, editingPinValue)}
                       >
                         Simpan
@@ -651,56 +840,22 @@ export default function FacilitatorHome() {
                 </div>
               ))}
             </div>
-            <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '2px dashed var(--border)' }}>
+            <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px dashed #cbd5e1' }}>
               {showAddNikForm ? (
-                <form onSubmit={submitNewNik} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <input
-                    value={newNikInput}
-                    onChange={(event) => setNewNikInput(event.target.value.replace(/\D/g, ''))}
-                    inputMode="numeric"
-                    placeholder="NIK baru (angka)"
-                    disabled={isSavingNik}
-                  />
-                  <input
-                    value={newNikNameInput}
-                    onChange={(event) => setNewNikNameInput(event.target.value)}
-                    placeholder="Nama lengkap untuk NIK"
-                    disabled={isSavingNik}
-                  />
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                      className="btn green"
-                      type="submit"
-                      disabled={isSavingNik}
-                      style={{ flex: 1, padding: '8px 12px', fontSize: '13px' }}
-                    >
+                <form onSubmit={submitNewNik} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <input value={newNikInput} onChange={(e) => setNewNikInput(e.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder="NIK baru (angka)" disabled={isSavingNik} style={{ padding: '8px 10px', borderRadius: 10, border: '1px solid #cbd5e1' }} />
+                  <input value={newNikNameInput} onChange={(e) => setNewNikNameInput(e.target.value)} placeholder="Nama lengkap" disabled={isSavingNik} style={{ padding: '8px 10px', borderRadius: 10, border: '1px solid #cbd5e1' }} />
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button className="nso-v3-icon-btn primary" type="submit" disabled={isSavingNik} style={{ flex: 1 }}>
                       {isSavingNik ? 'Menyimpan...' : 'Simpan NIK'}
                     </button>
-                    <button
-                      className="btn secondary"
-                      type="button"
-                      disabled={isSavingNik}
-                      style={{ padding: '8px 12px', fontSize: '13px' }}
-                      onClick={() => {
-                        setShowAddNikForm(false);
-                        setNewNikInput('');
-                        setNewNikNameInput('');
-                      }}
-                    >
+                    <button className="nso-v3-icon-btn" type="button" disabled={isSavingNik} onClick={() => { setShowAddNikForm(false); setNewNikInput(''); setNewNikNameInput(''); }}>
                       Batal
                     </button>
                   </div>
                 </form>
               ) : (
-                <button
-                  className="btn green"
-                  type="button"
-                  style={{ width: '100%', padding: '8px 12px', fontSize: '13px' }}
-                  onClick={() => {
-                    setShowAddNikForm(true);
-                    setSecretPanelNotice('');
-                  }}
-                >
+                <button className="nso-v3-icon-btn primary" type="button" style={{ width: '100%' }} onClick={() => { setShowAddNikForm(true); setSecretPanelNotice(''); }}>
                   + Daftarkan NIK
                 </button>
               )}
@@ -711,6 +866,3 @@ export default function FacilitatorHome() {
     </main>
   );
 }
-
-
-

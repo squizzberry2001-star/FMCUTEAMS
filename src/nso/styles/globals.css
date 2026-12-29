@@ -6497,3 +6497,1682 @@ table.app-table td {
     gap: 6px !important;
   }
 }
+
+/* ============================================================================
+   NSO FACILITATOR EDITOR v2 — CLEAN WHITE 5-PHASE WORKFLOW (SCOPED .nso-v2-*)
+   Zero override of other NSO pages, PDF print styles, or QR token screens.
+   ============================================================================ */
+.nso-v2-editor {
+  background: #f8fafc !important;
+  color: #0f172a;
+}
+
+.nso-v2-editor .container {
+  max-width: 1120px !important;
+  margin: 14px auto 0 !important;
+  padding-bottom: calc(36px + env(safe-area-inset-bottom)) !important;
+}
+
+.nso-v2-shell-bar {
+  position: sticky;
+  top: 68px;
+  z-index: 18;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  padding: 12px 14px 10px;
+  margin-bottom: 14px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  backdrop-filter: blur(10px);
+}
+
+.nso-v2-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.nso-v2-meta-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nso-v2-store-title {
+  margin: 0;
+  font-size: 16px !important;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.nso-v2-code-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.nso-v2-status-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.nso-v2-status-dot.saved { color: #059669; }
+.nso-v2-status-dot.saving { color: #2563eb; }
+.nso-v2-status-dot.error { color: #e11d48; }
+
+.nso-v2-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.nso-v2-meta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nso-v2-progress-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 700;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.nso-v2-progress-btn:hover {
+  border-color: #059669;
+  background: #f8fafc;
+}
+
+.nso-v2-progress-track {
+  width: 56px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+  display: inline-block;
+}
+
+.nso-v2-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #059669, #2563eb);
+  transition: width 0.25s ease;
+}
+
+.nso-v2-qrhub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 800;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.nso-v2-qrhub-btn:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+/* 5-Phase Primary Bar (fits 100% width on mobile without horizontal scroll!) */
+.nso-v2-phase-nav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-v2-phase-btn {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #475569;
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.nso-v2-phase-btn:hover {
+  background: rgba(255, 255, 255, 0.7);
+  color: #0f172a;
+}
+
+.nso-v2-phase-btn.active {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
+}
+
+.nso-v2-phase-label {
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.nso-v2-phase-sub {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.nso-v2-phase-btn.active .nso-v2-phase-sub {
+  color: #059669;
+}
+
+.nso-v2-phase-sub.is-live {
+  color: #059669 !important;
+  font-weight: 900;
+}
+
+/* Clean White Cards & Sub-navigation */
+.nso-v2-card {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 18px !important;
+  padding: 18px !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04) !important;
+  margin-bottom: 14px;
+}
+
+.nso-v2-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.nso-v2-card-title {
+  margin: 0 !important;
+  font-size: 16px !important;
+  font-weight: 800 !important;
+  color: #0f172a;
+}
+
+.nso-v2-card-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.nso-v2-subtabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-v2-subtab {
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #475569;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+
+.nso-v2-subtab:hover {
+  color: #0f172a;
+}
+
+.nso-v2-subtab.active {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+}
+
+.nso-v2-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.nso-v2-subtab.active .nso-v2-count-pill {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+/* Buttons — Clean White & FamilyMart Accents */
+.nso-v2-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  min-height: 36px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.nso-v2-btn:hover {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.nso-v2-btn.primary {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+}
+
+.nso-v2-btn.primary:hover {
+  background: #047857;
+}
+
+.nso-v2-btn.blue {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.nso-v2-btn.blue:hover {
+  background: #dbeafe;
+}
+
+.nso-v2-btn.soft-green {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.nso-v2-btn.danger {
+  background: #fff1f2;
+  border-color: #fecdd3;
+  color: #be123c;
+}
+
+.nso-v2-btn.danger:hover {
+  background: #ffe4e6;
+}
+
+/* Search & Auto-Fill Box (Master Store & Master Product) */
+.nso-v2-search-box {
+  position: relative;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+
+.nso-v2-search-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.nso-v2-search-head label {
+  font-size: 12px;
+  font-weight: 800;
+  color: #334155;
+}
+
+.nso-v2-search-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 0 10px;
+}
+
+.nso-v2-search-input-wrap:focus-within {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.nso-v2-search-input-wrap input {
+  width: 100%;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 9px 0 !important;
+  min-height: 38px !important;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.nso-v2-suggestions {
+  margin-top: 8px;
+  display: grid;
+  gap: 5px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.nso-v2-suggestion-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12.5px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.nso-v2-suggestion-item:hover {
+  border-color: #059669;
+  background: #f0fdf4;
+}
+
+.nso-v2-suggestion-item small {
+  display: block;
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.nso-v2-cat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nso-v2-cat-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.nso-v2-cat-pill.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+/* Accordion Items (Crew, Behavior, Gap) */
+.nso-v2-accordion {
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.nso-v2-accordion > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 11px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #ffffff;
+  transition: background 0.15s ease;
+}
+
+.nso-v2-accordion > summary:hover {
+  background: #f8fafc;
+}
+
+.nso-v2-accordion > summary::-webkit-details-marker {
+  display: none;
+}
+
+.nso-v2-accordion[open] > summary,
+.nso-v2-accordion.is-open > .nso-v2-accordion-head {
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.nso-v2-accordion-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #ffffff;
+}
+
+.nso-v2-accordion-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  text-align: left;
+  color: inherit;
+}
+
+.nso-v2-accordion-trigger:hover {
+  opacity: 0.85;
+}
+
+.nso-v2-accordion-body {
+  padding: 13px 14px;
+  background: #fcfdff;
+  display: grid;
+  gap: 12px;
+}
+
+.nso-v2-gap-details {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 8px 11px;
+}
+
+.nso-v2-gap-details > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.nso-v2-gap-details[open] > summary {
+  margin-bottom: 10px;
+  color: #0f172a;
+}
+
+/* Crew Speed Roster Pills */
+.nso-v2-roster-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 14px;
+  padding: 10px;
+  border-radius: 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-v2-roster-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 700;
+  transition: all 0.15s ease;
+}
+
+.nso-v2-roster-pill:hover {
+  border-color: #94a3b8;
+}
+
+.nso-v2-roster-pill.loaded {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.nso-v2-mini-tag {
+  padding: 1px 5px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.nso-v2-mini-tag.ok {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+/* Transaction Pill Strip */
+.nso-v2-trx-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 12px 0;
+}
+
+.nso-v2-trx-pill {
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nso-v2-trx-pill.recorded {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.nso-v2-trx-pill.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+
+.nso-v2-trx-pill.add {
+  border-style: dashed;
+  color: #059669;
+  border-color: #6ee7b7;
+  background: #f0fdf4;
+}
+
+/* Photo Buckets in Phase 5 -> Foto Dokumentasi */
+.nso-v2-photo-buckets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.nso-v2-bucket-btn {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: all 0.15s ease;
+}
+
+.nso-v2-bucket-btn b {
+  font-size: 12.5px;
+  color: #0f172a;
+}
+
+.nso-v2-bucket-btn small {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.nso-v2-bucket-btn.active {
+  background: #ffffff;
+  border-color: #059669;
+  box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.12);
+}
+
+.nso-v2-bucket-btn.active b {
+  color: #047857;
+}
+
+.nso-v2-editor .nso-v2-photo-panel .image-choice-row {
+  position: static !important;
+  bottom: auto !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+/* Leftover Product Row with Qty Stepper */
+.nso-v2-leftover-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.nso-v2-qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nso-v2-qty-stepper button {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
+  font-weight: 800;
+  font-size: 14px;
+}
+
+.nso-v2-qty-stepper input {
+  width: 54px !important;
+  min-height: 32px !important;
+  height: 32px !important;
+  padding: 4px 6px !important;
+  text-align: center;
+  font-weight: 800;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+
+/* Clean White Modals (QR Hub & Progress Jump) */
+.nso-v2-hub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.nso-v2-progress-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.nso-v2-progress-item.missing {
+  border-color: #fde68a;
+  background: #fffbeb;
+}
+
+.nso-v2-progress-item.done {
+  opacity: 0.72;
+}
+
+/* Bottom Stepper Bar */
+.nso-v2-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.nso-v2-stepper-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #64748b;
+  text-align: center;
+}
+
+/* Clean White Metric Toggles & Dual Slots override inside v2 */
+.nso-v2-editor .metric-toggle {
+  min-height: 44px;
+  border-radius: 11px;
+  padding: 7px 10px;
+  background: #ffffff;
+  border-color: #e2e8f0;
+  box-shadow: none;
+}
+
+.nso-v2-editor .metric-toggle.checked {
+  background: #f0fdf4;
+  border-color: #86efac;
+}
+
+.nso-v2-editor .speed-test-panel {
+  border-radius: 16px;
+  background: #ffffff;
+  border-color: #e2e8f0;
+  box-shadow: none;
+}
+
+.nso-v2-editor .group-card,
+.nso-v2-editor .transaction-card,
+.nso-v2-editor .summary-edit-card {
+  background: #ffffff;
+  border-color: #e2e8f0;
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+.nso-v2-editor .group-card.live {
+  background: #ffffff;
+  border-color: #34d399;
+}
+
+@media (max-width: 760px) {
+  .nso-v2-editor .two-slot-speed-board.speed-test-board.both {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+  .nso-v2-editor .two-slot-speed-board .section4-timer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+}
+
+@media (max-width: 420px) {
+  .nso-v2-editor .two-slot-speed-board .section4-timer-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .nso-v2-shell-bar {
+    top: 60px;
+    padding: 9px 10px 8px;
+    border-radius: 14px;
+  }
+  .nso-v2-meta-row {
+    margin-bottom: 8px;
+    gap: 6px;
+  }
+  .nso-v2-store-title {
+    font-size: 14px !important;
+  }
+  .nso-v2-phase-nav {
+    gap: 3px;
+    padding: 3px;
+  }
+  .nso-v2-phase-btn {
+    padding: 6px 2px;
+  }
+  .nso-v2-phase-label {
+    font-size: 11px;
+  }
+  .nso-v2-phase-sub {
+    font-size: 9.5px;
+  }
+  .nso-v2-card {
+    padding: 13px !important;
+    border-radius: 14px !important;
+  }
+  .nso-v2-photo-buckets {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .nso-v2-bucket-btn {
+    padding: 8px;
+  }
+  .nso-v2-bucket-btn b {
+    font-size: 11px;
+  }
+  .nso-v2-stepper {
+    padding: 10px 12px;
+  }
+  .nso-v2-stepper-label {
+    font-size: 11px;
+  }
+}
+
+/* ============================================================================
+   NSO v3 — PURE-WHITE CLEAN, ZERO-CLUTTER FIELD UX
+   Crisp #FFFFFF cards on #F8FAFC canvas, single 52px header, thumb-zone dock
+   ============================================================================ */
+.nso-v3-page {
+  background: #f8fafc !important;
+  color: #0f172a;
+  min-height: 100%;
+}
+
+.nso-v3-page .card,
+.nso-v3-page .hero-card,
+.nso-v3-page .audience-card {
+  background: #ffffff !important;
+  background-image: none !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+}
+
+.nso-v3-page .card:hover {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+}
+
+.nso-v3-page .field label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.nso-v3-page .field input,
+.nso-v3-page .field select,
+.nso-v3-page .field textarea {
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 13px;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: none;
+  min-height: 38px;
+}
+
+.nso-v3-page .field input:focus,
+.nso-v3-page .field select:focus,
+.nso-v3-page .field textarea:focus {
+  border-color: #059669;
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.12);
+}
+
+/* Single Unified 52px Pure-White Sticky Topbar */
+.nso-v3-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  min-height: 54px;
+  padding: max(8px, env(safe-area-inset-top)) 14px 8px;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nso-v3-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nso-v3-topbar-title {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nso-v3-topbar-title b {
+  font-size: 14px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nso-v3-topbar-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nso-v3-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+.nso-v3-dot.saved { background: #10b981; }
+.nso-v3-dot.saving { background: #2563eb; }
+.nso-v3-dot.error { background: #e11d48; }
+
+.nso-v3-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nso-v3-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.nso-v3-icon-btn:hover {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.nso-v3-icon-btn.primary {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+}
+
+.nso-v3-icon-btn.primary:hover {
+  background: #047857;
+}
+
+.nso-v3-icon-btn.blue {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
+.nso-v3-icon-btn.soft-green {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.nso-v3-icon-btn.danger {
+  background: #fff1f2;
+  border-color: #fecdd3;
+  color: #be123c;
+}
+
+.nso-v3-container {
+  width: min(1040px, calc(100% - 24px));
+  margin: 14px auto 28px;
+  display: grid;
+  gap: 12px;
+}
+
+/* Single Responsive 5-Phase Dock: Top Strip on Desktop, Thumb-Zone Bottom Bar on Mobile */
+.nso-v3-phase-dock {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-v3-phase-tab {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: #64748b;
+  padding: 7px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.nso-v3-phase-tab:hover {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+.nso-v3-phase-tab.active {
+  background: #059669;
+  color: #ffffff;
+}
+
+.nso-v3-phase-tab b {
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.nso-v3-phase-tab span {
+  font-size: 10.5px;
+  font-weight: 700;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.nso-v3-phase-tab span.is-live {
+  color: #059669;
+  font-weight: 900;
+  opacity: 1;
+}
+
+.nso-v3-phase-tab.active span.is-live {
+  color: #d1fae5;
+}
+
+/* Compact Inline Stopwatch Row (Phase 3 Barista) */
+.nso-v3-stopwatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+.nso-v3-stopwatch-row.running {
+  border-color: #10b981;
+  background: #f0fdf4;
+}
+
+.nso-v3-stopwatch-row.ok {
+  border-color: #bbf7d0;
+}
+
+.nso-v3-stopwatch-row.over {
+  border-color: #fecdd3;
+  background: #fff1f2;
+}
+
+.nso-v3-stopwatch-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nso-v3-play-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 0;
+  background: #059669;
+  color: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  min-width: 96px;
+  justify-content: center;
+}
+
+.nso-v3-play-btn.running {
+  background: #e11d48;
+}
+
+.nso-v3-manual-time {
+  width: 74px !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  padding: 4px 8px !important;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px !important;
+  font-weight: 700;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #ffffff;
+}
+
+/* Quick Gap Tags (Phase 2 Behavior) */
+.nso-v3-quick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.nso-v3-tag-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nso-v3-tag-chip:hover {
+  border-color: #059669;
+  color: #047857;
+  background: #f0fdf4;
+}
+
+/* Inline Clickable Role Chips (Phase 4 Team) */
+.nso-v3-role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nso-v3-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  font-size: 12px;
+  color: #0f172a;
+}
+
+.nso-v3-role-chip.empty {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.nso-v3-role-chip select {
+  border: 0 !important;
+  background: transparent !important;
+  padding: 2px 4px !important;
+  min-height: 24px !important;
+  font-size: 12px !important;
+  font-weight: 800;
+  color: #0f172a;
+  outline: none;
+  cursor: pointer;
+}
+
+/* All-Transactions Live Overview Rows (Phase 4 Mission Control) */
+.nso-v3-trx-list {
+  display: grid;
+  gap: 8px;
+}
+
+.nso-v3-trx-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.nso-v3-trx-card.open {
+  border-color: #93c5fd;
+}
+
+.nso-v3-trx-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nso-v3-trx-head:hover {
+  background: #f8fafc;
+}
+
+.nso-v3-trx-num {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: #f1f5f9;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.nso-v3-trx-num.recorded {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.nso-v3-trx-body {
+  padding: 12px;
+  border-top: 1px solid #f1f5f9;
+  background: #f8fafc;
+  display: grid;
+  gap: 10px;
+}
+
+/* Compact Expand-on-Tap Summary List (Phase 5) */
+.nso-v3-summary-list {
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.nso-v3-summary-row + .nso-v3-summary-row {
+  border-top: 1px solid #f1f5f9;
+}
+
+.nso-v3-summary-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  background: #ffffff;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nso-v3-summary-trigger:hover {
+  background: #f8fafc;
+}
+
+.nso-v3-summary-editor {
+  padding: 12px 14px;
+  background: #f8fafc;
+  border-top: 1px solid #f1f5f9;
+  display: grid;
+  gap: 10px;
+}
+
+/* Pure-White Clean Checklist (227 Items) */
+.nso-v3-checklist-row {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+
+.nso-v3-checklist-row.pending {
+  border-color: #fde68a;
+}
+
+.nso-v3-checklist-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nso-v3-checklist-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.nso-v3-checklist-check input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  accent-color: #059669;
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.nso-v3-checklist-details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.nso-v3-checklist-details select,
+.nso-v3-checklist-details input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 9px;
+  background: #f8fafc;
+  font-size: 12px;
+  color: #0f172a;
+}
+
+/* Responsive Mobile Rules: Thumb-Zone Fixed Bottom Dock & Clean Spacing */
+@media (max-width: 767px) {
+  .nso-v3-container {
+    width: calc(100% - 16px);
+    margin: 10px auto 0;
+    padding-bottom: calc(82px + env(safe-area-inset-bottom));
+  }
+
+  .nso-v3-phase-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 70;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-top: 1px solid #e2e8f0;
+    padding: 6px 8px max(8px, env(safe-area-inset-bottom));
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.06);
+  }
+
+  .nso-v3-phase-tab b {
+    font-size: 11px;
+  }
+
+  .nso-v3-phase-tab span {
+    font-size: 9.5px;
+  }
+
+  .nso-v3-checklist-details {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .nso-v3-checklist-details input {
+    grid-column: 1 / -1;
+  }
+
+  /* Ensure compact Home/Back button NEVER hides on mobile in v3 */
+  .nso-v3-topbar .nso-v3-icon-btn {
+    display: inline-flex !important;
+  }
+}
+
+/* NSO v3 Extra Polish: Compact Info Summary, 1/2-Slot Speed Board, SOP Pill & Checklist Controls */
+.nso-v3-page .modal-card {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 18px !important;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14) !important;
+}
+
+.nso-v3-page .nso-v2-subtabs {
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 11px;
+  padding: 3px;
+}
+
+.nso-v3-page .nso-v2-subtab.active {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+.nso-v3-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.nso-v3-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nso-v3-info-item span {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.nso-v3-info-item b {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nso-v3-speed-board {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 768px) {
+  .nso-v3-speed-board.parallel {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.nso-v3-sop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s ease;
+}
+
+.nso-v3-sop-pill.ok {
+  border-color: #86efac;
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.nso-v3-sop-pill input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #059669;
+}
+
+.nso-v3-checklist-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nso-v3-checklist-search {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 11px;
+  height: 38px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.nso-v3-checklist-search input {
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+  width: 100%;
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.nso-v3-checklist-areas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nso-v3-area-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.nso-v3-area-pill.active {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+}
+
+.nso-v3-area-pill span {
+  font-size: 11px;
+  opacity: 0.85;
+  font-weight: 700;
+}
+
+.nso-v3-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nso-v3-stat-box {
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nso-v3-stat-box span {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.nso-v3-stat-box b {
+  font-size: 18px;
+  font-weight: 900;
+  color: #0f172a;
+}
+
+.nso-v3-add-dashed {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1.5px dashed #cbd5e1;
+  background: #ffffff;
+  color: #059669;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.nso-v3-add-dashed:hover {
+  background: #f0fdf4;
+  border-color: #6ee7b7;
+}

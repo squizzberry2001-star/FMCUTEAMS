@@ -39,31 +39,89 @@ type ReadinessRowProps = {
 const ReadinessRow = memo(function ReadinessRow({ item, onUpdate }: ReadinessRowProps) {
   const ready = isReady(item);
 
+  function handleCheck(checked: boolean) {
+    window.navigator?.vibrate?.(30);
+    onUpdate(item.id, {
+      checked,
+      status: checked ? 'OK' : (item.status === 'OK' ? 'Pending' : item.status)
+    });
+  }
+
   return (
-    <div className={`readiness-row ${ready ? 'ready' : 'not-ready'}`}>
-      <label className="readiness-check">
-        <input
-          type="checkbox"
-          checked={item.checked}
-          onChange={(event) => onUpdate(item.id, { checked: event.target.checked, status: event.target.checked ? 'OK' : item.status })}
-        />
-        <span>{item.name}</span>
-        <small>{item.qty}</small>
-      </label>
-      {item.area === 'Equipment' ? (
-        <select value={item.status} onChange={(event) => onUpdate(item.id, { status: event.target.value as ReadinessItem['status'], checked: event.target.value === 'OK' })}>
-          {MACHINE_STATUSES.map((status) => <option key={status}>{status}</option>)}
-        </select>
-      ) : (
-        <span className={ready ? 'status-pill live' : 'status-pill'}>{ready ? 'OK' : 'Belum Checklist'}</span>
-      )}
+    <div className={`nso-v3-checklist-row ${ready ? '' : 'pending'}`}>
+      <div className="nso-v3-checklist-top">
+        <label className="nso-v3-checklist-check">
+          <input
+            type="checkbox"
+            checked={ready}
+            onChange={(event) => handleCheck(event.target.checked)}
+          />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <b style={{ fontSize: 13, color: ready ? '#0f172a' : '#0f172a' }}>{item.name}</b>
+              {item.qty ? (
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#64748b', background: '#f1f5f9', padding: '1px 6px', borderRadius: 6 }}>
+                  {item.qty}
+                </span>
+              ) : null}
+            </div>
+            {ready && item.note.trim() ? (
+              <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>{item.note}</div>
+            ) : null}
+          </div>
+        </label>
+
+        <span
+          className="nso-v2-mini-tag"
+          style={
+            ready
+              ? { background: '#dcfce7', color: '#15803d', padding: '3px 9px', fontSize: 11, flexShrink: 0 }
+              : { background: '#fef3c7', color: '#b45309', padding: '3px 9px', fontSize: 11, flexShrink: 0 }
+          }
+        >
+          {ready ? 'OK' : 'Belum OK'}
+        </span>
+      </div>
+
+      {/* Single-rule collapse: detail fields only appear when item is Belum OK */}
       {!ready ? (
-        <select required value={item.action} onChange={(event) => onUpdate(item.id, { action: event.target.value })}>
-          <option value="">Pilih tindak lanjut</option>
-          {READINESS_ACTIONS.map((action) => <option key={action}>{action}</option>)}
-        </select>
-      ) : <span className="status-pill live">Ready</span>}
-      <input value={item.note} placeholder="Catatan" onChange={(event) => onUpdate(item.id, { note: event.target.value })} />
+        <div
+          className="nso-v3-checklist-details"
+          style={item.area !== 'Equipment' ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined}
+        >
+          {item.area === 'Equipment' ? (
+            <select
+              aria-label={`Status ${item.name}`}
+              value={item.status}
+              onChange={(event) =>
+                onUpdate(item.id, {
+                  status: event.target.value as ReadinessItem['status'],
+                  checked: event.target.value === 'OK'
+                })
+              }
+            >
+              {MACHINE_STATUSES.map((st) => <option key={st}>{st}</option>)}
+            </select>
+          ) : null}
+
+          <select
+            aria-label={`Tindak lanjut ${item.name}`}
+            required
+            value={item.action}
+            onChange={(event) => onUpdate(item.id, { action: event.target.value })}
+          >
+            <option value="">Tindak lanjut...</option>
+            {READINESS_ACTIONS.map((action) => <option key={action}>{action}</option>)}
+          </select>
+
+          <input
+            aria-label={`Catatan ${item.name}`}
+            value={item.note}
+            placeholder="Catatan (opsional)"
+            onChange={(event) => onUpdate(item.id, { note: event.target.value })}
+          />
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -72,8 +130,11 @@ export default function StoreReadinessChecklistPage() {
   const params = useParams<{ token: string }>();
   const token = params.token;
   const [report, setReport] = useState<ReportData | null>(null);
-  const [status, setStatus] = useState('Loading checklist kesiapan NSO...');
+  const [status, setStatus] = useState('Memuat checklist...');
   const [activeArea, setActiveArea] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [onlyPending, setOnlyPending] = useState(false);
+
   const lastSnapshotRef = useRef('');
   const latestReportRef = useRef<ReportData | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -110,19 +171,19 @@ export default function StoreReadinessChecklistPage() {
         latestReportRef.current = synced;
         lastSnapshotRef.current = snapshot;
       }
-      setStatus('Tersimpan ke dashboard fasilitator.');
+      setStatus('Tersimpan');
     } catch {
       saveReport(synced);
       latestReportRef.current = synced;
       lastSnapshotRef.current = snapshot;
-      setStatus('Tersimpan lokal. Firebase belum aktif / tidak bisa diakses.');
+      setStatus('Tersimpan lokal');
     }
   }, [token]);
 
   const scheduleSave = useCallback((nextReport: ReportData) => {
     latestReportRef.current = nextReport;
     ignoreRealtimeUntilRef.current = Date.now() + 2500;
-    setStatus('Menyimpan perubahan...');
+    setStatus('Menyimpan...');
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
@@ -142,7 +203,7 @@ export default function StoreReadinessChecklistPage() {
     latestReportRef.current = synced;
     lastSnapshotRef.current = synced ? JSON.stringify(synced) : '';
     setReport(synced);
-    setStatus(synced ? (fromRealtime ? 'Checklist realtime terupdate dari Firebase.' : 'Checklist siap diisi.') : 'Link checklist tidak valid atau database Firebase belum aktif.');
+    setStatus(synced ? (fromRealtime ? 'Realtime update' : 'Siap diisi') : 'Link checklist tidak valid.');
   }, [token]);
 
   useEffect(() => {
@@ -156,7 +217,7 @@ export default function StoreReadinessChecklistPage() {
       latestReportRef.current = synced;
       lastSnapshotRef.current = JSON.stringify(synced);
       setReport(synced);
-      setStatus(isInitial ? 'Checklist siap diisi.' : 'Checklist realtime terupdate dari Firebase.');
+      setStatus(isInitial ? 'Siap diisi' : 'Realtime update');
     });
     const fallbackTimer = window.setTimeout(() => {
       if (!receivedSnapshot) void load(false);
@@ -199,85 +260,184 @@ export default function StoreReadinessChecklistPage() {
     }));
   }, [patch]);
 
-  const grouped = useMemo(() => groupItems(report?.readinessChecklist ?? []), [report?.readinessChecklist]);
+  const allItems = report?.readinessChecklist ?? [];
+
   const areas = useMemo(() => {
     const map = new Map<string, { total: number; done: number }>();
-    (report?.readinessChecklist ?? []).forEach((item) => {
+    allItems.forEach((item) => {
       const key = item.area || 'Lainnya';
       const current = map.get(key) ?? { total: 0, done: 0 };
       map.set(key, { total: current.total + 1, done: current.done + (isReady(item) ? 1 : 0) });
     });
     return Array.from(map.entries()).map(([area, stats]) => ({ area, ...stats }));
-  }, [report?.readinessChecklist]);
+  }, [allItems]);
+
   const summary = useMemo(() => {
-    const items = report?.readinessChecklist ?? [];
-    const done = items.filter(isReady).length;
-    return { total: items.length, done, pending: items.length - done };
-  }, [report?.readinessChecklist]);
+    const done = allItems.filter(isReady).length;
+    return { total: allItems.length, done, pending: allItems.length - done };
+  }, [allItems]);
 
   useEffect(() => {
     if (!activeArea && areas.length) setActiveArea(areas[0].area);
     if (activeArea && areas.length && !areas.some((item) => item.area === activeArea)) setActiveArea(areas[0].area);
   }, [areas, activeArea]);
 
-  const visibleGroups = grouped.filter(([group]) => !activeArea || areaLabel(group) === activeArea);
+  const visibleGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = allItems.filter((item) => {
+      if (onlyPending && isReady(item)) return false;
+      if (q) {
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.section.toLowerCase().includes(q) ||
+          item.area.toLowerCase().includes(q)
+        );
+      }
+      return !activeArea || (item.area || 'Lainnya') === activeArea;
+    });
+    return groupItems(filtered);
+  }, [allItems, activeArea, searchQuery, onlyPending]);
 
   if (!report) {
-    return <main className="audience-shell checklist-shell"><section className="audience-card"><p>{status}</p></section></main>;
-  }
-
-  if (!report.readinessChecklistEnabled) {
     return (
-      <main className="audience-shell checklist-shell">
-        <section className="audience-card checklist-off-card">
-          <div className="success-animation"><span>NSO</span><i>FamilyMart</i></div>
-          <p className="eyebrow">Checklist Kesiapan NSO</p>
-          <h1>{report.storeName}</h1>
-          <h2>Halaman checklist belum diaktifkan Fasilitator.</h2>
-          <p className="muted">Silakan hubungi fasilitator untuk mengaktifkan link checklist store.</p>
-        </section>
+      <main className="app-shell nso-v3-page">
+        <div className="nso-v3-container">
+          <section className="card" style={{ padding: 20 }}>
+            <p style={{ margin: 0, color: '#475569', fontSize: 14 }}>{status}</p>
+          </section>
+        </div>
       </main>
     );
   }
 
+  if (!report.readinessChecklistEnabled) {
+    return (
+      <main className="app-shell nso-v3-page">
+        <div className="nso-v3-container" style={{ maxWidth: 520, marginTop: 32 }}>
+          <section className="card" style={{ padding: 24, textAlign: 'center', display: 'grid', gap: 10 }}>
+            <p className="eyebrow" style={{ margin: 0 }}>Checklist Kesiapan NSO</p>
+            <h1 style={{ margin: 0, fontSize: 20, color: '#0f172a' }}>{report.storeName}</h1>
+            <p style={{ margin: 0, color: '#475569', fontSize: 13.5 }}>
+              Checklist belum diaktifkan oleh Fasilitator. Hubungi fasilitator untuk membuka akses.
+            </p>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  const isSaving = status.includes('Menyimpan');
+
   return (
-    <main className="audience-shell checklist-shell">
-      <section className="audience-card checklist-card-full">
-        <div className="section-header checklist-header">
-          <div>
-            <p className="eyebrow">Checklist Kesiapan NSO</p>
-            <h1>{report.storeName}</h1>
-            <p className="notice checklist-status-line">{status}</p>
+    <main className="app-shell nso-v3-page">
+      <header className="nso-v3-topbar no-print">
+        <div className="nso-v3-topbar-left">
+          <div className="nso-v3-topbar-title">
+            <b>Checklist Kesiapan — {report.storeName}</b>
+            <div className="nso-v3-topbar-sub">
+              <span className={`nso-v3-dot ${isSaving ? 'saving' : 'saved'}`} />
+              <span>{status} • {summary.done}/{summary.total} OK</span>
+            </div>
           </div>
-          <button className="btn blue no-print" type="button" onClick={() => window.print()}>Print PDF</button>
+        </div>
+        <div className="nso-v3-topbar-actions">
+          <button className="nso-v3-icon-btn blue" type="button" onClick={() => window.print()}>Print PDF</button>
+        </div>
+      </header>
+
+      <div className="nso-v3-container">
+        {/* Clean 3-Stat Summary */}
+        <div className="nso-v3-stat-strip">
+          <div className="nso-v3-stat-box">
+            <span>Total Item</span>
+            <b>{summary.total}</b>
+          </div>
+          <div className="nso-v3-stat-box">
+            <span>Sudah OK</span>
+            <b style={{ color: '#059669' }}>{summary.done}</b>
+          </div>
+          <div className="nso-v3-stat-box">
+            <span>Belum OK</span>
+            <b style={{ color: summary.pending > 0 ? '#d97706' : '#059669' }}>{summary.pending}</b>
+          </div>
         </div>
 
-        <div className="checklist-score checklist-score-4">
-          <div><span>Status Realtime</span><b>{status.includes('Menyimpan') ? 'SYNC' : 'LIVE'}</b></div>
-          <div><span>Total Item</span><b>{summary.total}</b></div>
-          <div><span>Checklist / OK</span><b>{summary.done}</b></div>
-          <div><span>Perlu Tindak Lanjut</span><b>{summary.pending}</b></div>
-        </div>
+        {/* Pure-White Controls Card: Area Tabs + Search + Filter */}
+        <section className="card no-print" style={{ padding: 14, display: 'grid', gap: 10 }}>
+          <div className="nso-v3-checklist-areas" role="tablist" aria-label="Area Checklist">
+            {areas.map((area) => (
+              <button
+                key={area.area}
+                type="button"
+                className={`nso-v3-area-pill ${!searchQuery.trim() && activeArea === area.area ? 'active' : ''}`}
+                onClick={() => { setActiveArea(area.area); setSearchQuery(''); }}
+              >
+                <b>{area.area}</b>
+                <span>{area.done}/{area.total}</span>
+              </button>
+            ))}
+          </div>
 
-        <div className="checklist-area-actions no-print">
-          {areas.map((area) => (
-            <button key={area.area} type="button" className={activeArea === area.area ? 'active' : ''} onClick={() => setActiveArea(area.area)}>
-              <b>{area.area}</b><span>{area.done}/{area.total} OK</span>
+          <div className="nso-v3-checklist-bar">
+            <div className="nso-v3-checklist-search">
+              <span aria-hidden="true" style={{ color: '#64748b' }}>⌕</span>
+              <input
+                type="search"
+                value={searchQuery}
+                placeholder="Cari nama item di semua area..."
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              {searchQuery ? (
+                <button type="button" className="nso-v3-icon-btn" style={{ height: 24, padding: '0 6px', fontSize: 11 }} onClick={() => setSearchQuery('')}>✕</button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className={`nso-v3-icon-btn ${onlyPending ? 'primary' : ''}`}
+              onClick={() => setOnlyPending((v) => !v)}
+            >
+              {onlyPending ? `✓ Belum OK (${summary.pending})` : `Hanya Belum OK (${summary.pending})`}
             </button>
-          ))}
-        </div>
+          </div>
+        </section>
 
-        <div className="readiness-group-list printable-readiness-list">
-          {visibleGroups.map(([group, items]) => (
-            <details className="readiness-group" key={group} open>
-              <summary><b>{group}</b><span>{items.filter(isReady).length}/{items.length} OK</span></summary>
-              <div className="readiness-table">
-                {items.map((item) => <ReadinessRow key={item.id} item={item} onUpdate={updateItem} />)}
-              </div>
-            </details>
-          ))}
+        {/* Grouped Checklist Items */}
+        <div className="printable-readiness-list" style={{ display: 'grid', gap: 12 }}>
+          {visibleGroups.length === 0 ? (
+            <section className="card" style={{ padding: 20, textAlign: 'center', color: '#64748b', fontSize: 13 }}>
+              {onlyPending && summary.pending === 0
+                ? 'Semua item checklist sudah OK.'
+                : 'Tidak ada item yang cocok dengan pencarian.'}
+            </section>
+          ) : null}
+
+          {visibleGroups.map(([group, items]) => {
+            const groupDone = items.filter(isReady).length;
+            return (
+              <section className="card" key={group} style={{ padding: 14, display: 'grid', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <b style={{ fontSize: 14, color: '#0f172a' }}>{group}</b>
+                  <span
+                    className="nso-v2-mini-tag"
+                    style={
+                      groupDone === items.length
+                        ? { background: '#dcfce7', color: '#15803d', padding: '3px 8px', fontSize: 11 }
+                        : { padding: '3px 8px', fontSize: 11 }
+                    }
+                  >
+                    {groupDone}/{items.length} OK
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gap: 8 }}>
+                  {items.map((item) => (
+                    <ReadinessRow key={item.id} item={item} onUpdate={updateItem} />
+                  ))}
+                </div>
+              </section>
+            );
+          })}
         </div>
-      </section>
+      </div>
     </main>
   );
 }
