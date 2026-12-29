@@ -316,13 +316,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return () => clearInterval(timer);
   }, [agendas.length]);
 
-  // Report lookup map for Agenda classification
+  // Report lookup map for Agenda classification (stores arrays per key so legacy colliding agendaIds never shadow each other)
   const reportMap = useMemo(() => {
-    const map = new Map<string, VisitReportData>();
+    const map = new Map<string, VisitReportData[]>();
+    const pushKey = (key: string, r: VisitReportData) => {
+      const existing = map.get(key);
+      if (existing) existing.push(r);
+      else map.set(key, [r]);
+    };
     for (const r of cloudReports) {
-      if (r.agendaId) map.set(r.agendaId, r);
-      if (r.storeCode && r.visitDate) {
-        map.set(`${String(r.storeCode).toUpperCase()}_${r.visitDate}`, r);
+      if (r.agendaId) pushKey(r.agendaId, r);
+      const cleanCode = String(r.storeCode || '').trim().toUpperCase();
+      if (cleanCode && cleanCode !== 'STORE' && r.visitDate) {
+        pushKey(`${cleanCode}_${String(r.visitDate).slice(0, 10)}`, r);
       }
     }
     return map;

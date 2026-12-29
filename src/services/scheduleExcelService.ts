@@ -45,7 +45,8 @@ const EXCEL_STORE_ALIAS_MAP: Record<string, string> = {
   'BDG RIAU': '3006', // BDG R.E MARTADINATA
   'BANDUNG RIAU': '3006',
   'LL RE MARTADINATA': '3006',
-  'RE MARTADINATA': '3006',
+  'R.E MARTADINATA': '3006',
+  'BDG R.E MARTADINATA': '3006',
   'RIAU': '3006',
   'BDG GATSU': '3007', // BDG GATSU
   'GATOT SUBROTO BDG': '3007',
@@ -371,7 +372,15 @@ export function matchStoreFromLocationPart(
 
   const queryBranchNum = extractTrailingBranchNumber(upper);
 
-  // 0a. Exact alias match first (so BDG PASKAL [3010] and BDG 23 PASKAL [3005] stay distinct)
+  // 1. Exact Name or Code Match FIRST (so real stores like "0555: RE MARTADINATA" are NEVER hijacked by aliases!)
+  let exact = allStores.find(
+    (s) =>
+      String(s.name || '').toUpperCase().replace(/\s+/g, ' ').trim() === upper ||
+      String(s.code || '').toUpperCase() === upper
+  );
+  if (exact) return { store: exact, cleanName: exact.name };
+
+  // 1b. Exact alias match (so shorthand names like "BDG RIAU", "PASTEUR", "SURYA SUMANTRI" resolve deterministically)
   if (EXCEL_STORE_ALIAS_MAP[upper]) {
     const targetVal = EXCEL_STORE_ALIAS_MAP[upper];
     const aliasStore = allStores.find(
@@ -381,14 +390,6 @@ export function matchStoreFromLocationPart(
     );
     if (aliasStore) return { store: aliasStore, cleanName: aliasStore.name };
   }
-
-  // 1. Exact Name or Code Match
-  let exact = allStores.find(
-    (s) =>
-      String(s.name || '').toUpperCase().replace(/\s+/g, ' ').trim() === upper ||
-      String(s.code || '').toUpperCase() === upper
-  );
-  if (exact) return { store: exact, cleanName: exact.name };
 
   // 2. Match with 'BDG ' prefix
   exact = allStores.find(

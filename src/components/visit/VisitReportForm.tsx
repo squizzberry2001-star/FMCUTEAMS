@@ -1519,6 +1519,17 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       visitorName: resolvedVisitorName || undefined,
     };
 
+    const dateCompact =
+      String(resolvedVisitDate || '').replace(/[^0-9]/g, '').slice(0, 8) || 'nodate';
+    const storeIdSlug = (
+      resolvedStoreCode ||
+      normalizeStoreNameForCompare(resolvedStoreName).replace(/\s+/g, '-').slice(0, 24) ||
+      'store'
+    ).toLowerCase();
+    // Content-scoped default report ID prevents overwriting another store/date/PIC's submitted report
+    // when legacy row-index Excel agenda IDs (e.g. "xl-Sheet1-2-0-0") were reused across uploads!
+    const defaultReportId = `report-${agenda.id}-${dateCompact}-${storeIdSlug}`;
+
     return {
       isAdminOrExecViewer,
       resolvedStoreName,
@@ -1531,6 +1542,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       resolvedVisitorName,
       resolvedVisitDate,
       lookupHint,
+      defaultReportId,
     };
   }, [
     agenda.title,
@@ -1569,6 +1581,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       resolvedVisitorName,
       resolvedVisitDate,
       lookupHint,
+      defaultReportId,
     } = agendaIdentity;
 
     const savedGps = localStorage.getItem('fmcu_live_gps') || '-6.2293, 106.8256';
@@ -1586,7 +1599,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           : '';
       return filterReportWithTombstones({
         ...parsed,
-        id: parsed.id || `report-${agenda.id}`,
+        id: parsed.id || defaultReportId,
         agendaId: agenda.id,
         updatedAtMs: parsed.updatedAtMs || 0,
         actualIn: agenda.actualIn || parsed.actualIn || initialInTime,
@@ -1607,7 +1620,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     }
 
     return {
-      id: `report-${agenda.id}`,
+      id: defaultReportId,
       agendaId: agenda.id,
       actualIn: initialInTime,
       actualOut: initialOutTime,
@@ -1714,7 +1727,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
       const next: VisitReportData = {
         ...updated,
-        id: updated.id || base.id || `report-${agenda.id}`,
+        id: updated.id || base.id || agendaIdentity.defaultReportId,
         agendaId: agenda.id,
         updatedAtMs: now,
       };
@@ -2338,7 +2351,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
               ? {
                   ...basePrev,
                   ...idbDraft,
-                  id: idbDraft.id || basePrev.id || `report-${agenda.id}`,
+                  id: idbDraft.id || basePrev.id || agendaIdentity.defaultReportId,
                   agendaId: agenda.id,
                   storeName:
                     String(idbDraft.storeName || '').trim() ||
@@ -2449,7 +2462,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (computeVisitReportRichness(localCur) > 0 && localCur.gasSyncStatus !== 'synced') {
           void pushVisitReportToCloud({
             ...localCur,
-            id: localCur.id || `report-${agenda.id}`,
+            id: localCur.id || agendaIdentity.defaultReportId,
             agendaId: agenda.id,
             updatedAtMs: localCur.updatedAtMs || Date.now(),
           });
@@ -2474,7 +2487,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (localRichness > 0) {
           void pushVisitReportToCloud({
             ...formDataRef.current,
-            id: formDataRef.current.id || `report-${agenda.id}`,
+            id: formDataRef.current.id || agendaIdentity.defaultReportId,
             agendaId: agenda.id,
             updatedAtMs: localMs || Date.now(),
           });
@@ -2539,7 +2552,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         const nextState: VisitReportData = {
           ...prev,
           ...(localIsNewer ? {} : cleanReport),
-          id: cleanReport.id || prev.id || `report-${agenda.id}`,
+          id: cleanReport.id || prev.id || agendaIdentity.defaultReportId,
           agendaId: agenda.id,
           storeName: localIsNewer
             ? prev.storeName || String(cleanReport.storeName || '').trim() || agendaIdentity.resolvedStoreName
@@ -2671,7 +2684,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         const nextState: VisitReportData = {
           ...prev,
           ...cleanReport,
-          id: cleanReport.id || prev.id || `report-${agenda.id}`,
+          id: cleanReport.id || prev.id || agendaIdentity.defaultReportId,
           agendaId: agenda.id,
           storeName:
             String(cleanReport.storeName || '').trim() ||
@@ -2942,7 +2955,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       const now = cur.updatedAtMs || Date.now();
       const reportToSave: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
         ...cur,
-        id: cur.id || `report-${agenda.id}`,
+        id: cur.id || agendaIdentity.defaultReportId,
         agendaId: agenda.id,
         updatedAtMs: now,
       };
@@ -3025,7 +3038,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     lastSyncTimestampRef.current = now;
     const reportWithTime: VisitReportData & { id: string; agendaId: string; updatedAtMs: number } = {
       ...formData,
-      id: formData.id || `report-${agenda.id}`,
+      id: formData.id || agendaIdentity.defaultReportId,
       agendaId: agenda.id,
       updatedAtMs: now,
     };

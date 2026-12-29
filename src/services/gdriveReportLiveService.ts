@@ -1,5 +1,6 @@
 import { VisitReportData } from '../types/visitReport';
 import { GAS_VAULT_API_URL } from './cloudScheduleSyncService';
+import { isVisitReportCompatibleWithAgenda } from './crossDeviceVisitSyncService';
 import {
   FMCU_REPORT_GDRIVE_FOLDER_URL,
   getGDriveReportRegistryEntry,
@@ -224,7 +225,12 @@ export function findVerifiedGDriveReport(params: {
         const localRaw = localKey ? localStorage.getItem(localKey) : null;
         if (localRaw) {
           const parsed = JSON.parse(localRaw);
-          if (parsed && (parsed.status === 'SUBMITTED' || parsed.actualInSubmitted)) {
+          const compat = isVisitReportCompatibleWithAgenda(parsed, {
+            visitDate: registry.visitDate || undefined,
+            storeCode: targetCode || undefined,
+            storeName: targetName || undefined,
+          });
+          if (parsed && compat && (parsed.status === 'SUBMITTED' || parsed.actualInSubmitted)) {
             return {
               reportData: parsed,
               gdrivePdfUrl: registry.pdfUrl,

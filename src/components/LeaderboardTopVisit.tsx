@@ -135,11 +135,18 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
         } as any);
       });
 
-      // 2. Sinkronkan dengan laporan live cloud
+      // 2. Sinkronkan dengan laporan live cloud (key by unique report identity so legacy agendaId collisions never drop a report)
+      const getReportMapKey = (r: VisitReportData) => {
+        const dateKey = String(r.visitDate || '').slice(0, 10);
+        const storeKey = String(r.storeCode || r.storeName || '').trim().toUpperCase();
+        const picKey = String(r.visitorName || '').trim().toLowerCase();
+        if (r.id) return String(r.id);
+        return `${r.agendaId || 'rep'}|${dateKey}|${storeKey}|${picKey}`;
+      };
       const cloudReports = await fetchAllVisitReportsFromCloud(true);
       (cloudReports || []).forEach((r) => {
-        const id = r.agendaId || r.id;
-        if (id) reportMap.set(id, r);
+        const key = getReportMapKey(r);
+        if (key) reportMap.set(key, r);
       });
 
       // 3. Sinkronkan dengan laporan lokal
@@ -163,8 +170,8 @@ export const LeaderboardTopVisit: React.FC<LeaderboardTopVisitProps> = ({
         }
       }
       localReports.forEach((r) => {
-        const id = r.agendaId || r.id;
-        if (id) reportMap.set(id, r);
+        const key = getReportMapKey(r);
+        if (key) reportMap.set(key, r);
       });
 
       setGdriveReports(Array.from(reportMap.values()));

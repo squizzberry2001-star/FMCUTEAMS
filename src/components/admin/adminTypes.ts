@@ -1,6 +1,7 @@
 import { ScheduleAgenda, VisitReportData } from '../../types';
 import { GDriveVerifiedReportItem } from '../../data/gdriveVerifiedReportsData';
 import { formatIndonesianDate } from '../../services/pdfGeneratorService';
+import { isVisitReportCompatibleWithAgenda } from '../../services/crossDeviceVisitSyncService';
 
 export type AdminNavTab =
   | 'agenda'
@@ -92,15 +93,32 @@ export function formatDisplayDateShort(ymd?: string): string {
  */
 export function classifyAgendaItem(
   agenda: ScheduleAgenda,
-  reportMap: Map<string, VisitReportData>
+  reportMap: Map<string, VisitReportData | VisitReportData[]>
 ): ClassifiedAgenda {
   const titleLower = (agenda.title || '').toLowerCase().trim();
   const catUpper = (agenda.category || '').toUpperCase();
 
+  const compatHint = {
+    visitDate: agenda.date || undefined,
+    storeCode:
+      agenda.storeCode && String(agenda.storeCode).toUpperCase() !== 'STORE'
+        ? agenda.storeCode
+        : undefined,
+    storeName: agenda.storeName || undefined,
+    visitorName: agenda.pic || undefined,
+  };
+  const pickCompatibleReport = (entry?: VisitReportData | VisitReportData[]): VisitReportData | undefined => {
+    if (!entry) return undefined;
+    const list = Array.isArray(entry) ? entry : [entry];
+    return list.find((r) => isVisitReportCompatibleWithAgenda(r, compatHint));
+  };
+
   const report =
-    reportMap.get(agenda.id) ||
-    (agenda.storeCode && agenda.date
-      ? reportMap.get(`${String(agenda.storeCode).toUpperCase()}_${agenda.date}`)
+    pickCompatibleReport(reportMap.get(agenda.id)) ||
+    (agenda.storeCode && String(agenda.storeCode).toUpperCase() !== 'STORE' && agenda.date
+      ? pickCompatibleReport(
+          reportMap.get(`${String(agenda.storeCode).toUpperCase()}_${agenda.date}`)
+        )
       : undefined);
 
   // 1a. Izin / Sakit
