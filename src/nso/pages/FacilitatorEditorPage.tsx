@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
+import { Camera, ClipboardCheck, Store, Timer, Users } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { PinAccessModal } from '@nso/components/PinAccessModal';
 import { Field } from '@nso/components/Field';
@@ -42,11 +43,11 @@ type PhotoBucket = 'doc' | 'layout' | 'planogram';
 const PHASE_ORDER: PhaseId[] = ['info', 'crew', 'speed', 'team', 'closing'];
 
 const PHASE_META: Record<PhaseId, { short: string; full: string }> = {
-  info: { short: '1. Info', full: 'Info Toko & Cover' },
-  crew: { short: '2. Crew', full: 'Crew & Behavior' },
-  speed: { short: '3. Tes', full: 'Tes Crew' },
-  team: { short: '4. Team', full: 'Simulasi Team' },
-  closing: { short: '5. Akhir', full: 'Foto, Summary & Sisa' }
+  info: { short: 'Info', full: 'Info Toko & Cover' },
+  crew: { short: 'Crew', full: 'Crew & Behavior' },
+  speed: { short: 'Tes', full: 'Tes Crew' },
+  team: { short: 'Team', full: 'Simulasi Team' },
+  closing: { short: 'Akhir', full: 'Foto, Summary & Sisa' }
 };
 
 const BEHAVIOR_QUICK_GAPS = [
@@ -1633,27 +1634,84 @@ export default function FacilitatorEditor() {
       </header>
 
       <div className="nso-v3-container">
-        {/* SINGLE RESPONSIVE 5-PHASE DOCK (Top Strip on Desktop / Thumb-Zone Bottom Dock on Mobile) */}
-        <nav className="nso-v3-phase-dock no-print" aria-label="Navigasi 5 Fase NSO">
-          <button type="button" className={`nso-v3-phase-tab ${activePhase === 'info' ? 'active' : ''}`} onClick={() => setActivePhase('info')}>
+        {/* SINGLE RESPONSIVE 5-PHASE ICON DOCK (Top Strip on Desktop / Thumb-Zone Bottom Navbar on Mobile) */}
+        <nav className="nso-v3-phase-dock no-print" aria-label="Navigasi Section NSO">
+          <button
+            type="button"
+            className={`nso-v3-phase-tab ${activePhase === 'info' ? 'active' : ''}`}
+            onClick={() => setActivePhase('info')}
+            title={PHASE_META.info.full}
+            aria-current={activePhase === 'info' ? 'page' : undefined}
+          >
+            <span className="nso-v3-phase-icon">
+              <Store size={19} strokeWidth={activePhase === 'info' ? 2.3 : 1.9} />
+              {infoComplete ? <i className="nso-v3-phase-dot ok" aria-hidden="true" /> : null}
+            </span>
             <b>{PHASE_META.info.short}</b>
-            <span>{infoComplete ? 'Lengkap' : 'Isi Info'}</span>
           </button>
-          <button type="button" className={`nso-v3-phase-tab ${activePhase === 'crew' ? 'active' : ''}`} onClick={() => setActivePhase('crew')}>
+
+          <button
+            type="button"
+            className={`nso-v3-phase-tab ${activePhase === 'crew' ? 'active' : ''}`}
+            onClick={() => setActivePhase('crew')}
+            title={PHASE_META.crew.full}
+            aria-current={activePhase === 'crew' ? 'page' : undefined}
+          >
+            <span className="nso-v3-phase-icon">
+              <Users size={19} strokeWidth={activePhase === 'crew' ? 2.3 : 1.9} />
+              {report.crews.length > 0 ? <em className="nso-v3-phase-badge">{report.crews.length}</em> : null}
+            </span>
             <b>{PHASE_META.crew.short}</b>
-            <span>{report.crews.length} org</span>
           </button>
-          <button type="button" className={`nso-v3-phase-tab ${activePhase === 'speed' ? 'active' : ''}`} onClick={() => setActivePhase('speed')}>
+
+          <button
+            type="button"
+            className={`nso-v3-phase-tab ${activePhase === 'speed' ? 'active' : ''}`}
+            onClick={() => setActivePhase('speed')}
+            title={PHASE_META.speed.full}
+            aria-current={activePhase === 'speed' ? 'page' : undefined}
+          >
+            <span className="nso-v3-phase-icon">
+              <ClipboardCheck size={19} strokeWidth={activePhase === 'speed' ? 2.3 : 1.9} />
+              {report.crews.length > 0 ? (
+                <em className={`nso-v3-phase-badge ${evaluatedCrewCount === report.crews.length ? 'ok' : ''}`}>
+                  {evaluatedCrewCount}/{report.crews.length}
+                </em>
+              ) : null}
+            </span>
             <b>{PHASE_META.speed.short}</b>
-            <span>{evaluatedCrewCount}/{report.crews.length}</span>
           </button>
-          <button type="button" className={`nso-v3-phase-tab ${activePhase === 'team' ? 'active' : ''}`} onClick={() => setActivePhase('team')}>
+
+          <button
+            type="button"
+            className={`nso-v3-phase-tab ${activePhase === 'team' ? 'active' : ''}`}
+            onClick={() => setActivePhase('team')}
+            title={PHASE_META.team.full}
+            aria-current={activePhase === 'team' ? 'page' : undefined}
+          >
+            <span className="nso-v3-phase-icon">
+              <Timer size={19} strokeWidth={activePhase === 'team' ? 2.3 : 1.9} />
+              {activeGroup ? (
+                <i className="nso-v3-phase-dot live" aria-label="Timer aktif" />
+              ) : report.speedGroups.length > 0 ? (
+                <em className="nso-v3-phase-badge">{report.speedGroups.length}</em>
+              ) : null}
+            </span>
             <b>{PHASE_META.team.short}</b>
-            <span className={activeGroup ? 'is-live' : ''}>{activeGroup ? '● LIVE' : `${report.speedGroups.length} klp`}</span>
           </button>
-          <button type="button" className={`nso-v3-phase-tab ${activePhase === 'closing' ? 'active' : ''}`} onClick={() => setActivePhase('closing')}>
+
+          <button
+            type="button"
+            className={`nso-v3-phase-tab ${activePhase === 'closing' ? 'active' : ''}`}
+            onClick={() => setActivePhase('closing')}
+            title={PHASE_META.closing.full}
+            aria-current={activePhase === 'closing' ? 'page' : undefined}
+          >
+            <span className="nso-v3-phase-icon">
+              <Camera size={19} strokeWidth={activePhase === 'closing' ? 2.3 : 1.9} />
+              {totalPhotosCount > 0 ? <em className="nso-v3-phase-badge">{totalPhotosCount}</em> : null}
+            </span>
             <b>{PHASE_META.closing.short}</b>
-            <span>{totalPhotosCount} foto</span>
           </button>
         </nav>
 
