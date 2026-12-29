@@ -7406,28 +7406,45 @@ table.app-table td {
   background: #f8fafc !important;
   color: #0f172a;
   min-height: 100%;
+  overflow-x: clip;
+}
+
+/* Isolate v3 buttons from legacy global button { min-height: 44px } rule so heights align to the exact pixel */
+.nso-v3-page button {
+  min-height: 0;
+}
+
+.nso-v3-page .rich-toolbar button {
+  min-height: 30px;
 }
 
 .nso-v3-page .card,
+.nso-v3-page .nso-v2-card,
 .nso-v3-page .hero-card,
 .nso-v3-page .audience-card {
   background: #ffffff !important;
   background-image: none !important;
   border: 1px solid #e2e8f0 !important;
   border-radius: 16px !important;
+  padding: 16px !important;
+  margin-bottom: 0 !important;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
 }
 
-.nso-v3-page .card:hover {
+.nso-v3-page .card:hover,
+.nso-v3-page .nso-v2-card:hover {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
 }
 
 .nso-v3-page .field label {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #475569;
-  letter-spacing: 0;
-  text-transform: none;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+  color: #475569 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
 }
 
 .nso-v3-page .field input,
@@ -7674,12 +7691,26 @@ table.app-table td {
   width: auto;
 }
 
+.nso-v3-seg-tabs.compact {
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.nso-v3-seg-tabs.compact .nso-v3-seg-tab {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+
 .nso-v3-seg-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   height: 32px;
+  min-height: 32px;
   padding: 0 10px;
   border: 0;
   border-radius: 9px;
@@ -7687,6 +7718,7 @@ table.app-table td {
   color: #64748b;
   font-size: 12px;
   font-weight: 700;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
@@ -7798,12 +7830,26 @@ table.app-table td {
 }
 
 /* Single-Row Horizontal Swipeable Crew Roster (Phase 3 Tes Crew) */
+.nso-v3-speed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  min-width: 0;
+}
+
 .nso-v3-roster-scroll {
   display: flex;
   flex-wrap: nowrap;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   overflow-x: auto;
   gap: 6px;
-  padding: 7px 8px;
+  padding: 6px;
   margin-bottom: 10px;
   border-radius: 12px;
   background: #f8fafc;
@@ -7818,9 +7864,27 @@ table.app-table td {
 
 .nso-v3-roster-scroll .nso-v2-roster-pill {
   flex-shrink: 0;
-  padding: 5px 9px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 9px;
+  gap: 5px;
   font-size: 11.5px;
-  border-radius: 9px;
+  line-height: 1;
+  white-space: nowrap;
+  border-radius: 8px;
+}
+
+.nso-v3-roster-scroll .nso-v2-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
 }
 
 /* Compact Minimalist Team Role Grid (Phase 4 Simulasi Team) */
@@ -7928,7 +7992,15 @@ table.app-table td {
   width: min(1040px, calc(100% - 24px));
   margin: 14px auto 28px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  box-sizing: border-box;
+}
+
+.nso-v3-container > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 /* Single Responsive 5-Phase Icon Dock: Clean Top Strip on Desktop, Minimal Icon Bottom Navbar on Mobile */
@@ -8336,6 +8408,12 @@ table.app-table td {
     padding-bottom: calc(82px + env(safe-area-inset-bottom));
   }
 
+  .nso-v3-page .card,
+  .nso-v3-page .nso-v2-card {
+    padding: 12px !important;
+    border-radius: 14px !important;
+  }
+
   .nso-v3-phase-dock {
     position: fixed;
     left: 0;
@@ -8486,23 +8564,28 @@ table.app-table td {
 
 .nso-v3-speed-board {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  align-items: start;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
 }
 
 @media (min-width: 720px) {
   .nso-v3-speed-board.parallel {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
   }
 }
 
 /* 100% Isolated Pure-White Slot Card for Section Tes (Zero Legacy !important Bleed!) */
 .nso-v3-slot-card {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
-  align-content: start;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 12px;
   border-radius: 14px;
   border: 1px solid #e2e8f0;
@@ -8514,47 +8597,131 @@ table.app-table td {
   display: none !important;
 }
 
-.nso-v3-slot-head {
+.nso-v3-slot-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 24px;
+  min-width: 0;
 }
 
 .nso-v3-slot-badges {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
   min-width: 0;
+}
+
+.nso-v3-slot-num {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.nso-v3-slot-status {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.nso-v3-slot-status.ok {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.nso-v3-slot-suggest {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 155px;
 }
 
 .nso-v3-slot-select {
   width: 100%;
-  height: 36px;
-  min-height: 36px;
-  padding: 0 10px;
+  height: 40px;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 0 32px 0 11px;
   border-radius: 10px;
   border: 1px solid #cbd5e1;
-  background: #f8fafc;
+  background-color: #f8fafc;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px;
+  appearance: none;
+  -webkit-appearance: none;
   color: #0f172a;
   font-size: 13px;
   font-weight: 700;
+  line-height: 1.25;
   outline: none;
   cursor: pointer;
 }
 
 .nso-v3-slot-select:focus {
   border-color: #059669;
-  background: #ffffff;
+  background-color: #ffffff;
   box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.12);
 }
 
-/* Clean 2-Column Compact Metric Grid (Cashier 8 items + Behavior 11 items) */
+.nso-v3-slot-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nso-v3-slot-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+}
+
+.nso-v3-slot-subtitle {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+
+/* Clean Uniform 2-Column Metric Grid (Cashier 2x4 + Behavior 2x6) */
 .nso-v3-metric-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  grid-auto-rows: minmax(44px, 1fr);
+  gap: 7px;
+  min-width: 0;
 }
 
 .nso-v3-metric-btn {
@@ -8563,8 +8730,10 @@ table.app-table td {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-height: 40px;
-  padding: 6px 8px;
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 44px;
+  padding: 7px 9px;
   border-radius: 10px;
   border: 1px solid #e2e8f0;
   background: #ffffff;
@@ -8596,9 +8765,10 @@ table.app-table td {
 .nso-v3-metric-label {
   font-size: 11.5px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.22;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .nso-v3-metric-check {
@@ -8625,6 +8795,9 @@ table.app-table td {
 .nso-v3-timer-card {
   display: grid;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 10px 11px;
   border-radius: 11px;
   border: 1px solid #e2e8f0;
@@ -8651,33 +8824,90 @@ table.app-table td {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 26px;
 }
 
 .nso-v3-timer-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 76px 36px;
+  grid-template-columns: minmax(0, 1fr) 88px 38px;
   gap: 6px;
-  align-items: center;
+  align-items: stretch;
+  min-width: 0;
 }
 
 .nso-v3-timer-controls .nso-v3-play-btn {
   width: 100%;
   min-width: 0;
-  height: 36px;
+  height: 38px !important;
+  min-height: 38px !important;
   padding: 0 10px;
+  border-radius: 10px;
   font-size: 13.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
 }
 
 .nso-v3-timer-controls .nso-v3-manual-time {
   width: 100% !important;
-  height: 36px !important;
-  min-height: 36px !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  padding: 0 6px !important;
+  border-radius: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
 }
 
 .nso-v3-timer-controls .nso-v3-icon-btn {
-  width: 36px;
-  height: 36px;
+  width: 38px !important;
+  height: 38px !important;
+  min-height: 38px !important;
+  padding: 0 !important;
+  border-radius: 10px;
+  box-sizing: border-box;
+}
+
+.nso-v3-slot-gap {
+  margin-top: auto;
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+
+.nso-v3-gap-trigger {
+  width: 100%;
+  min-height: 22px !important;
+  height: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: transparent;
+  border: 0;
   padding: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  cursor: pointer;
+  text-align: left;
+}
+
+.nso-v3-gap-trigger-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.nso-v3-gap-trigger-label svg {
+  flex-shrink: 0;
+}
+
+.nso-v3-gap-trigger-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nso-v3-slot-card .grid-3 {
@@ -8693,15 +8923,18 @@ table.app-table td {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 10px;
+  height: 26px;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid #cbd5e1;
-  background: #f8fafc;
+  background: #ffffff;
   color: #475569;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 800;
+  line-height: 1;
   cursor: pointer;
   user-select: none;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
@@ -8712,8 +8945,9 @@ table.app-table td {
 }
 
 .nso-v3-sop-pill input {
-  width: 14px;
-  height: 14px;
+  width: 14px !important;
+  height: 14px !important;
+  min-height: 0 !important;
   margin: 0;
   accent-color: #059669;
 }

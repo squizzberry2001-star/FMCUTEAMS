@@ -292,9 +292,13 @@ function productDisplayName(item: ProductMasterItem) {
   return `${item.category} - ${item.name}${item.article ? ` (${item.article})` : ''}`;
 }
 
-function MetricToggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
+const SPEED_CASHIER_SHORT_LABELS: Partial<Record<SpeedMetric, string>> = {
+  'Informasikan Harga dan pembayaran': 'Info Harga & Bayar'
+};
+
+function MetricToggle({ label, title, checked, onChange }: { label: string; title?: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label className={`nso-v3-metric-btn ${checked ? 'checked' : ''}`}>
+    <label className={`nso-v3-metric-btn ${checked ? 'checked' : ''}`} title={title || label}>
       <input
         type="checkbox"
         checked={checked}
@@ -836,48 +840,43 @@ function SpeedSlotCard({
 
   return (
     <div className={`nso-v3-slot-card ${hidden ? 'is-hidden' : ''}`}>
-      <div className="nso-v3-slot-head">
+      <div className="nso-v3-slot-top">
         <div className="nso-v3-slot-badges">
           {showSlotNumber ? (
-            <span style={{ fontSize: 11, fontWeight: 800, color: '#64748b' }}>Slot {slotIndex + 1}</span>
+            <span className="nso-v3-slot-num">Slot {slotIndex + 1}</span>
           ) : null}
-          <span
-            className="nso-v2-mini-tag"
-            style={
-              statusOk
-                ? { background: '#dcfce7', color: '#15803d', padding: '3px 8px', fontSize: 11 }
-                : { background: '#f1f5f9', color: '#475569', padding: '3px 8px', fontSize: 11 }
-            }
-          >
+          <span className={`nso-v3-slot-status ${statusOk ? 'ok' : ''}`}>
             {statusOk ? 'OK' : 'Belum OK'}
           </span>
-          {suggestPos ? (
-            <span className="nso-v2-code-chip" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontSize: 10.5 }}>
-              {suggestPos}
-            </span>
-          ) : null}
         </div>
+        {suggestPos ? (
+          <span className="nso-v3-slot-suggest" title={`Rekomendasi: ${suggestPos}`}>
+            {suggestPos}
+          </span>
+        ) : null}
+      </div>
 
-        <div className="nso-v3-seg-tabs cols-2 auto-width" style={{ minWidth: 156, flexShrink: 0 }}>
-          <button
-            type="button"
-            className={`nso-v3-seg-tab ${role === 'cashier' ? 'active' : ''}`}
-            style={{ height: 28, fontSize: 11, padding: '0 8px' }}
-            onClick={() => onRoleChange('cashier')}
-          >
-            <CreditCard size={12} />
-            <span>Cashier</span>
-          </button>
-          <button
-            type="button"
-            className={`nso-v3-seg-tab ${role === 'barista' ? 'active' : ''}`}
-            style={{ height: 28, fontSize: 11, padding: '0 8px' }}
-            onClick={() => onRoleChange('barista')}
-          >
-            <Coffee size={12} />
-            <span>Barista</span>
-          </button>
-        </div>
+      <div className="nso-v3-seg-tabs cols-2 compact" role="tablist" aria-label={`Role tes Slot ${slotIndex + 1}`}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={role === 'cashier'}
+          className={`nso-v3-seg-tab ${role === 'cashier' ? 'active' : ''}`}
+          onClick={() => onRoleChange('cashier')}
+        >
+          <CreditCard size={13} />
+          <span>Cashier</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={role === 'barista'}
+          className={`nso-v3-seg-tab ${role === 'barista' ? 'active' : ''}`}
+          onClick={() => onRoleChange('barista')}
+        >
+          <Coffee size={13} />
+          <span>Barista</span>
+        </button>
       </div>
 
       <select
@@ -897,9 +896,9 @@ function SpeedSlotCard({
       {!row ? <p className="muted" style={{ margin: 0, fontSize: 12 }}>Pilih crew untuk mulai tes.</p> : null}
 
       {row && role === 'cashier' ? (
-        <div style={{ display: 'grid', gap: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 11.5, fontWeight: 700, color: '#475569' }}>
+        <div className="nso-v3-slot-body">
+          <div className="nso-v3-slot-subbar">
+            <span className="nso-v3-slot-subtitle">
               Indikator Cashier ({cashierOkCount}/{SPEED_CASHIER_METRICS.length})
             </span>
             <button
@@ -913,14 +912,20 @@ function SpeedSlotCard({
           </div>
           <div className="nso-v3-metric-grid">
             {SPEED_CASHIER_METRICS.map((metric) => (
-              <MetricToggle key={metric} label={metric} checked={row.values[metric] === 'Y'} onChange={(checked) => updateMetric(metric, checked)} />
+              <MetricToggle
+                key={metric}
+                label={SPEED_CASHIER_SHORT_LABELS[metric] ?? metric}
+                title={metric}
+                checked={row.values[metric] === 'Y'}
+                onChange={(checked) => updateMetric(metric, checked)}
+              />
             ))}
           </div>
         </div>
       ) : null}
 
       {row && role === 'barista' ? (
-        <div style={{ display: 'grid', gap: 8 }}>
+        <div className="nso-v3-slot-body">
           <CrewTimerRow
             label="KSK"
             value={row.kskTime}
@@ -941,13 +946,13 @@ function SpeedSlotCard({
       ) : null}
 
       {row ? (
-        <div className="nso-v2-gap-details">
+        <div className="nso-v2-gap-details nso-v3-slot-gap">
           <button
             type="button"
+            className="nso-v3-gap-trigger"
             onClick={() => setShowGap((v) => !v)}
-            style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'transparent', border: 0, padding: 0, fontSize: 12, fontWeight: 700, color: '#475569', cursor: 'pointer' }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="nso-v3-gap-trigger-label">
               <MessageSquarePlus size={13} />
               <span>Gap — {formatMinimalCrewName(crew?.name, allCrewNames)} {hasGapNote ? '• Ada catatan' : '(Opsional)'}</span>
             </span>
@@ -2161,13 +2166,12 @@ export default function FacilitatorEditor() {
             PHASE 3: TES CREW (Default 2 Slot; kept mounted so active timers NEVER reset!)
             ==================================================================== */}
         <section className={`card nso-v2-card ${activePhase === 'speed' ? '' : 'section-hidden'}`} id="crew-speed">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
+          <div className="nso-v3-speed-head">
             <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Tes Crew</h2>
-            <div className="nso-v3-seg-tabs cols-2 auto-width" style={{ minWidth: 164 }} aria-label="Mode tampilan slot">
+            <div className="nso-v3-seg-tabs cols-2 auto-width compact" style={{ width: 158, flexShrink: 0 }} aria-label="Mode tampilan slot">
               <button
                 type="button"
                 className={`nso-v3-seg-tab ${!parallelSlots ? 'active' : ''}`}
-                style={{ height: 28, fontSize: 11.5, padding: '0 9px' }}
                 onClick={() => setParallelSlots(false)}
               >
                 <Square size={12} />
@@ -2176,7 +2180,6 @@ export default function FacilitatorEditor() {
               <button
                 type="button"
                 className={`nso-v3-seg-tab ${parallelSlots ? 'active' : ''}`}
-                style={{ height: 28, fontSize: 11.5, padding: '0 9px' }}
                 onClick={() => setParallelSlots(true)}
               >
                 <Columns2 size={12} />
