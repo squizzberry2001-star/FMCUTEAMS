@@ -7467,19 +7467,36 @@ table.app-table td {
   box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.12);
 }
 
-/* Single Unified 52px Pure-White Sticky Topbar */
+/* Single Unified 54px Pure-White Viewport-Fixed Topbar (Opaque solid to prevent iOS 26 top progressive blur) */
 .nso-v3-topbar {
-  position: sticky;
+  position: fixed;
   top: 0;
-  z-index: 60;
-  min-height: 54px;
-  padding: max(8px, env(safe-area-inset-top)) 14px 8px;
-  background: #ffffff;
+  left: 0;
+  right: 0;
+  width: 100%;
+  box-sizing: border-box;
+  z-index: 75;
+  min-height: calc(54px + env(safe-area-inset-top, 0px));
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) 14px 8px;
+  background: #ffffff !important;
+  background-color: #ffffff !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-bottom: 1px solid #e2e8f0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.nso-v3-topbar + .nso-v3-container {
+  padding-top: calc(54px + env(safe-area-inset-top, 0px));
+}
+
+@media print {
+  .nso-v3-topbar + .nso-v3-container {
+    padding-top: 0 !important;
+  }
 }
 
 .nso-v3-topbar-left {
@@ -8427,8 +8444,9 @@ table.app-table td {
     border-bottom: 0;
     border-top: 1px solid #e2e8f0;
     padding: 6px 6px max(8px, env(safe-area-inset-bottom));
-    background: rgba(255, 255, 255, 0.98);
-    backdrop-filter: blur(12px);
+    background: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.05);
   }
 
@@ -8510,6 +8528,10 @@ table.app-table td {
 }
 
 /* NSO v3 Extra Polish: Compact Info Summary, 1/2-Slot Speed Board, SOP Pill & Checklist Controls */
+.nso-v3-page .modal-backdrop {
+  z-index: 120 !important;
+}
+
 .nso-v3-page .modal-card {
   background: #ffffff !important;
   border: 1px solid #e2e8f0 !important;

@@ -139,29 +139,45 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
       document.head.appendChild(styleEl);
     }
 
-    // Small reset bridge so Tailwind's preflight doesn't shrink NSO headings/scrolls while active
+    // Native document scroll (avoids iOS 26 Safari/PWA inner-scroller top progressive blur over header!)
     const hostBridgeCss = `
-      html.fmcu-nso-active,
-      html.fmcu-nso-active body,
-      html.fmcu-nso-active #root {
-        height: 100% !important;
-        max-height: 100% !important;
-        overflow: hidden !important;
+      html.fmcu-nso-active {
+        height: auto !important;
+        min-height: 100% !important;
+        max-height: none !important;
+        overflow-y: auto !important;
+        overflow-x: clip !important;
+        background-color: #ffffff !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      html.fmcu-nso-active body {
+        height: auto !important;
+        min-height: 100% !important;
+        max-height: none !important;
+        overflow: visible !important;
+        background-color: #f8fafc !important;
         margin: 0 !important;
         padding: 0 !important;
         user-select: text !important;
         -webkit-user-select: text !important;
       }
+      html.fmcu-nso-active #root {
+        height: auto !important;
+        min-height: 100% !important;
+        max-height: none !important;
+        overflow: visible !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
       .nso-module-host {
         position: relative !important;
         width: 100% !important;
-        height: 100vh !important;
-        height: 100dvh !important;
-        max-height: 100dvh !important;
-        overflow-y: auto !important;
-        overflow-x: hidden !important;
-        -webkit-overflow-scrolling: touch !important;
-        overscroll-behavior-y: contain !important;
+        min-height: 100vh !important;
+        min-height: 100dvh !important;
+        height: auto !important;
+        max-height: none !important;
+        overflow: visible !important;
       }
       .nso-module-host h1 { font-size: 2em; font-weight: 700; }
       .nso-module-host h2 { font-size: 1.5em; font-weight: 700; }
@@ -182,8 +198,14 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
     styleEl.textContent = `${globalsCss}\n${reportCss}\n${reportOverridesCss}\n${hostBridgeCss}`;
     document.documentElement.classList.add('fmcu-nso-active');
 
+    // Match iOS/mobile browser status bar theme-color to pure-white NSO topbar
+    const mTheme = document.querySelector('meta[name="theme-color"]');
+    const prevThemeColor = mTheme?.getAttribute('content') || '#F8F9FD';
+    if (mTheme) mTheme.setAttribute('content', '#ffffff');
+
     return () => {
       document.documentElement.classList.remove('fmcu-nso-active');
+      if (mTheme) mTheme.setAttribute('content', prevThemeColor);
       const existing = document.getElementById(NSO_STYLE_ELEMENT_ID);
       if (existing) existing.remove();
     };
@@ -222,10 +244,9 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
   const navigate = useCallback((to: string) => {
     const parsed = new URL(to, window.location.origin);
     setLocationState({ pathname: parsed.pathname, search: parsed.search });
-    if (hostRef.current) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (hostRef.current && hostRef.current.scrollTop > 0) {
       hostRef.current.scrollTo({ top: 0, behavior: 'auto' });
-    } else {
-      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 
@@ -262,7 +283,7 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
   return (
     <div
       ref={hostRef}
-      className="nso-module-host h-screen h-[100dvh] max-h-[100dvh] w-full bg-[#f8fafc] select-text overflow-y-auto overflow-x-hidden"
+      className="nso-module-host min-h-[100dvh] w-full bg-[#f8fafc] select-text"
     >
       <NsoRouterProvider value={routerValue}>
         <Suspense
