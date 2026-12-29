@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { User } from '../types';
 import { NsoRouterProvider } from './routerShim';
 import globalsCss from './styles/globals.css?inline';
@@ -121,16 +121,12 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
     }
   }, [user]);
 
-  // 1b. Non-disruptive SW reload guard: prevent silent background deploy reloads while user is inside NSO forms
+  // 1b. Non-disruptive SW form lock (never force-reload on unmount!)
   useEffect(() => {
     const win = window as any;
     win.__fmcuActiveFormLock = true;
     return () => {
       win.__fmcuActiveFormLock = false;
-      if (win.__fmcuPendingSwReload) {
-        win.__fmcuPendingSwReload = false;
-        window.location.reload();
-      }
     };
   }, []);
 
@@ -203,23 +199,27 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
     }
   }, [locationState.pathname, locationState.search]);
 
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+  const hasExitHandler = Boolean(onExit);
+
   useEffect(() => {
     const onPopState = () => {
       const nextPath = window.location.pathname;
       const nextSearch = window.location.search;
       if (isNsoPublicRoute(nextPath) || isNsoProtectedRoute(nextPath)) {
         setLocationState({ pathname: nextPath, search: nextSearch });
-      } else if (onExit) {
-        onExit();
+      } else if (onExitRef.current) {
+        onExitRef.current();
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [onExit]);
+  }, []);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
 
-  const navigate = (to: string) => {
+  const navigate = useCallback((to: string) => {
     const parsed = new URL(to, window.location.origin);
     setLocationState({ pathname: parsed.pathname, search: parsed.search });
     if (hostRef.current) {
@@ -227,19 +227,23 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
     } else {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
-  };
+  }, []);
 
-  const handleExitToFmcu = onExit
-    ? () => {
-        if (
-          typeof window !== 'undefined' &&
-          (isNsoProtectedRoute(window.location.pathname) || isNsoPublicRoute(window.location.pathname))
-        ) {
-          window.history.replaceState({}, '', '/');
-        }
-        onExit();
-      }
-    : undefined;
+  const handleExitToFmcu = useMemo(
+    () =>
+      hasExitHandler
+        ? () => {
+            if (
+              typeof window !== 'undefined' &&
+              (isNsoProtectedRoute(window.location.pathname) || isNsoPublicRoute(window.location.pathname))
+            ) {
+              window.history.replaceState({}, '', '/');
+            }
+            onExitRef.current?.();
+          }
+        : undefined,
+    [hasExitHandler]
+  );
 
   const matched = useMemo(() => matchNsoRoute(locationState.pathname), [locationState.pathname]);
 
@@ -252,7 +256,7 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
       onExitNso: handleExitToFmcu,
       initialStoreName,
     }),
-    [locationState.pathname, locationState.search, matched.params, handleExitToFmcu, initialStoreName]
+    [locationState.pathname, locationState.search, matched.params, navigate, handleExitToFmcu, initialStoreName]
   );
 
   return (

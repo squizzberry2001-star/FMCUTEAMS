@@ -46,58 +46,33 @@
         window.__fmcuDeferredPwaPrompt = e;
         window.dispatchEvent(new Event('fmcu-pwa-ready'));
       });
+      // Recover cleanly (at most once per 60s) if a lazy JS chunk hash is retired right after a deploy
+      window.addEventListener('vite:preloadError', function (event) {
+        try {
+          var now = Date.now();
+          var last = Number(sessionStorage.getItem('fmcu_chunk_reload_at') || '0');
+          if (now - last > 60000) {
+            event.preventDefault();
+            sessionStorage.setItem('fmcu_chunk_reload_at', String(now));
+            window.location.reload();
+          }
+        } catch (e) {}
+      });
+
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function () {
           navigator.serviceWorker
-            .register('/sw.js')
+            .register('/sw.js', { updateViaCache: 'none' })
             .then(function (reg) {
-              // Immediately promote any already-waiting Service Worker on fresh load so PWA never stays stuck on old broken cache
+              // Promote an already-waiting SW only when user is NOT actively inside a form,
+              // and NEVER force-reload on controllerchange so PWA/browser tabs never enter a reload loop.
               if (reg.waiting && !window.__fmcuActiveFormLock) {
                 try {
                   reg.waiting.postMessage({ type: 'SKIP_WAITING' });
                 } catch (e) {}
               }
-
-              // Auto check for updates on load & every 5 minutes (only while visible to save mobile battery)
-              reg.update();
-              setInterval(function () {
-                if (!document.hidden) {
-                  reg.update();
-                }
-              }, 300000);
-
-              // Auto update when tab gains focus
-              document.addEventListener('visibilitychange', function () {
-                if (!document.hidden) {
-                  reg.update();
-                }
-              });
-
-              reg.onupdatefound = function () {
-                var installingWorker = reg.installing;
-                if (installingWorker) {
-                  installingWorker.onstatechange = function () {
-                    if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                      installingWorker.postMessage({ type: 'SKIP_WAITING' });
-                    }
-                  };
-                }
-              };
             })
             .catch(function () {});
-        });
-
-        var isRefreshing = false;
-        navigator.serviceWorker.addEventListener('controllerchange', function () {
-          // Non-disruptive update: NEVER force-reload while user is actively filling Visit / NSO Form
-          if (window.__fmcuActiveFormLock) {
-            window.__fmcuPendingSwReload = true;
-            return;
-          }
-          if (!isRefreshing) {
-            isRefreshing = true;
-            window.location.reload();
-          }
         });
       }
     </script>

@@ -294,10 +294,19 @@ function productDisplayName(item: ProductMasterItem) {
 
 function MetricToggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <label className={`metric-toggle ${checked ? 'checked' : ''}`}>
-      <span>{label}</span>
-      <input type="checkbox" checked={checked} onChange={(event) => { window.navigator?.vibrate?.(40); onChange(event.target.checked); }} />
-      <b>{checked ? 'OK' : '-'}</b>
+    <label className={`nso-v3-metric-btn ${checked ? 'checked' : ''}`}>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => {
+          window.navigator?.vibrate?.(35);
+          onChange(event.target.checked);
+        }}
+      />
+      <span className="nso-v3-metric-label">{label}</span>
+      <span className="nso-v3-metric-check" aria-hidden="true">
+        <Check size={12} strokeWidth={3} />
+      </span>
     </label>
   );
 }
@@ -407,18 +416,18 @@ function CrewTimerRow({
   const rowTone = rawStatus === 'running' ? 'running' : rawStatus === 'timer-ok' ? 'ok' : rawStatus === 'timer-over' ? 'over' : '';
 
   return (
-    <div className={`nso-v3-stopwatch-row ${rowTone}`}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <div>
+    <div className={`nso-v3-timer-card ${rowTone}`}>
+      <div className="nso-v3-timer-head">
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
           <b style={{ fontSize: 13.5, color: '#0f172a' }}>{label}</b>
-          <span style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#64748b' }}>Max {formatStandard(standardMs)}</span>
+          <span style={{ fontSize: 11, fontWeight: 600, color: '#64748b' }}>max {formatStandard(standardMs)}</span>
         </div>
         <label className={`nso-v3-sop-pill ${sopChecked ? 'ok' : ''}`}>
           <input
             type="checkbox"
             checked={sopChecked}
             onChange={(e) => {
-              window.navigator?.vibrate?.(40);
+              window.navigator?.vibrate?.(35);
               onToggleSop(e.target.checked);
             }}
           />
@@ -426,7 +435,7 @@ function CrewTimerRow({
         </label>
       </div>
 
-      <div className="nso-v3-stopwatch-controls">
+      <div className="nso-v3-timer-controls">
         <button
           type="button"
           className={`nso-v3-play-btn ${running ? 'running' : ''}`}
@@ -708,7 +717,7 @@ function BehaviorCrewCard({
       </div>
       {isOpen ? (
         <div className="nso-v2-accordion-body">
-          <div className="metric-chip-grid behavior-grid">
+          <div className="nso-v3-metric-grid">
             {BEHAVIOR_METRICS.map((metric) => (
               <MetricToggle
                 key={metric}
@@ -823,34 +832,37 @@ function SpeedSlotCard({
     onChange({ [field]: value, correction: speedCorrection(nextLearning, nextNonLearning) });
   }
 
+  const cashierOkCount = row ? SPEED_CASHIER_METRICS.filter((m) => row.values[m] === 'Y').length : 0;
+
   return (
-    <div className={`speed-test-panel ${hidden ? 'section-hidden' : ''}`} style={{ padding: 12 }}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+    <div className={`nso-v3-slot-card ${hidden ? 'is-hidden' : ''}`}>
+      <div className="nso-v3-slot-head">
+        <div className="nso-v3-slot-badges">
           {showSlotNumber ? (
-            <span style={{ fontSize: 11.5, fontWeight: 800, color: '#64748b' }}>Slot {slotIndex + 1}</span>
+            <span style={{ fontSize: 11, fontWeight: 800, color: '#64748b' }}>Slot {slotIndex + 1}</span>
           ) : null}
           <span
             className="nso-v2-mini-tag"
             style={
               statusOk
-                ? { background: '#dcfce7', color: '#15803d', padding: '4px 9px', fontSize: 11 }
-                : { background: '#f1f5f9', color: '#475569', padding: '4px 9px', fontSize: 11 }
+                ? { background: '#dcfce7', color: '#15803d', padding: '3px 8px', fontSize: 11 }
+                : { background: '#f1f5f9', color: '#475569', padding: '3px 8px', fontSize: 11 }
             }
           >
             {statusOk ? 'OK' : 'Belum OK'}
           </span>
           {suggestPos ? (
-            <span className="nso-v2-code-chip" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe' }}>
+            <span className="nso-v2-code-chip" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontSize: 10.5 }}>
               {suggestPos}
             </span>
           ) : null}
         </div>
-        <div className="nso-v3-seg-tabs cols-2 auto-width" style={{ minWidth: 168 }}>
+
+        <div className="nso-v3-seg-tabs cols-2 auto-width" style={{ minWidth: 156, flexShrink: 0 }}>
           <button
             type="button"
             className={`nso-v3-seg-tab ${role === 'cashier' ? 'active' : ''}`}
-            style={{ height: 28, fontSize: 11.5, padding: '0 8px' }}
+            style={{ height: 28, fontSize: 11, padding: '0 8px' }}
             onClick={() => onRoleChange('cashier')}
           >
             <CreditCard size={12} />
@@ -859,7 +871,7 @@ function SpeedSlotCard({
           <button
             type="button"
             className={`nso-v3-seg-tab ${role === 'barista' ? 'active' : ''}`}
-            style={{ height: 28, fontSize: 11.5, padding: '0 8px' }}
+            style={{ height: 28, fontSize: 11, padding: '0 8px' }}
             onClick={() => onRoleChange('barista')}
           >
             <Coffee size={12} />
@@ -868,23 +880,28 @@ function SpeedSlotCard({
         </div>
       </div>
 
-      <Field label="Crew">
-        <select value={crewId} onChange={(event) => onCrewChange(event.target.value)}>
-          <option value="">Pilih Crew</option>
-          {crews.map((item) => (
-            <option key={item.id} value={item.id}>
-              {formatMinimalCrewName(item.name || item.nik, allCrewNames)} ({item.level})
-            </option>
-          ))}
-        </select>
-      </Field>
+      <select
+        className="nso-v3-slot-select"
+        aria-label={`Pilih crew Slot ${slotIndex + 1}`}
+        value={crewId}
+        onChange={(event) => onCrewChange(event.target.value)}
+      >
+        <option value="">Pilih Crew...</option>
+        {crews.map((item) => (
+          <option key={item.id} value={item.id}>
+            {formatMinimalCrewName(item.name || item.nik, allCrewNames)} ({item.level})
+          </option>
+        ))}
+      </select>
 
       {!row ? <p className="muted" style={{ margin: 0, fontSize: 12 }}>Pilih crew untuk mulai tes.</p> : null}
 
       {row && role === 'cashier' ? (
         <div style={{ display: 'grid', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>8 Indikator Cashier</span>
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: '#475569' }}>
+              Indikator Cashier ({cashierOkCount}/{SPEED_CASHIER_METRICS.length})
+            </span>
             <button
               type="button"
               className={`nso-v3-icon-btn compact ${allCashierOk ? '' : 'primary'}`}
@@ -894,7 +911,7 @@ function SpeedSlotCard({
               <span>{allCashierOk ? 'Reset' : 'OK Semua'}</span>
             </button>
           </div>
-          <div className="metric-chip-grid cashier-grid simple-speed-grid">
+          <div className="nso-v3-metric-grid">
             {SPEED_CASHIER_METRICS.map((metric) => (
               <MetricToggle key={metric} label={metric} checked={row.values[metric] === 'Y'} onChange={(checked) => updateMetric(metric, checked)} />
             ))}
@@ -1078,7 +1095,7 @@ export default function FacilitatorEditor() {
     }
 
     skipAutosaveRef.current = !shouldAutofillFac;
-    lastSnapshotRef.current = JSON.stringify(synced);
+    lastSnapshotRef.current = reportContentSignature(synced);
     setReport(finalReport);
     setPendingReport(null);
     setStatus(fromRealtime ? 'Realtime update' : 'Tersimpan');
@@ -1158,7 +1175,7 @@ export default function FacilitatorEditor() {
       if (convex) {
         void upsertRemoteReport(synced).catch(() => {});
       }
-      lastSnapshotRef.current = JSON.stringify(synced);
+      lastSnapshotRef.current = reportContentSignature(synced);
     };
     window.addEventListener('beforeunload', flushPending);
     window.addEventListener('pagehide', flushPending);
@@ -1172,7 +1189,7 @@ export default function FacilitatorEditor() {
   // Debounced autosave (local first + Firebase Firestore)
   useEffect(() => {
     if (!report) return;
-    const snapshot = JSON.stringify(report);
+    const snapshot = reportContentSignature(report);
     if (skipAutosaveRef.current) {
       skipAutosaveRef.current = false;
       lastSnapshotRef.current = snapshot;
@@ -1217,7 +1234,7 @@ export default function FacilitatorEditor() {
         setStatus('Gagal simpan');
         setSyncStatus('error');
       }
-      lastSnapshotRef.current = JSON.stringify(synced);
+      lastSnapshotRef.current = reportContentSignature(synced);
       const saveDone = Date.now();
       if (dirtyUntilRef.current < saveDone + 1500) {
         dirtyUntilRef.current = saveDone + 1500;
@@ -1238,6 +1255,7 @@ export default function FacilitatorEditor() {
             ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
         );
 
+      let didUpdate = false;
       setReport((current) => {
         if (!current) return current;
         const currentIsNewer = new Date(current.updatedAt).getTime() > new Date(synced.updatedAt).getTime();
@@ -1245,16 +1263,20 @@ export default function FacilitatorEditor() {
           isEditingField || currentIsNewer
             ? mergeRemoteAudienceData(current, synced)
             : mergeRemoteAudienceData(synced, current);
-        if (reportContentSignature(merged) === reportContentSignature(current)) {
+        const mergedSig = reportContentSignature(merged);
+        if (mergedSig === reportContentSignature(current)) {
           return current;
         }
+        didUpdate = true;
         skipAutosaveRef.current = true;
-        lastSnapshotRef.current = JSON.stringify(merged);
+        lastSnapshotRef.current = mergedSig;
         try { saveReport(merged); } catch { /* ignore */ }
-        setStatus('Realtime update');
-        setSyncStatus('saved');
         return merged;
       });
+      if (didUpdate) {
+        setStatus('Realtime update');
+        setSyncStatus('saved');
+      }
     });
     return unsub;
   }, [id]);

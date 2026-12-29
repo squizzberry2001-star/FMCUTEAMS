@@ -8487,13 +8487,206 @@ table.app-table td {
 .nso-v3-speed-board {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 12px;
+  gap: 10px;
+  align-items: start;
 }
 
-@media (min-width: 768px) {
+@media (min-width: 720px) {
   .nso-v3-speed-board.parallel {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* 100% Isolated Pure-White Slot Card for Section Tes (Zero Legacy !important Bleed!) */
+.nso-v3-slot-card {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.nso-v3-slot-card.is-hidden {
+  display: none !important;
+}
+
+.nso-v3-slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nso-v3-slot-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nso-v3-slot-select {
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 700;
+  outline: none;
+  cursor: pointer;
+}
+
+.nso-v3-slot-select:focus {
+  border-color: #059669;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.12);
+}
+
+/* Clean 2-Column Compact Metric Grid (Cashier 8 items + Behavior 11 items) */
+.nso-v3-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.nso-v3-metric-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.nso-v3-metric-btn:hover {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+
+.nso-v3-metric-btn.checked {
+  border-color: #86efac;
+  background: #f0fdf4;
+  color: #065f46;
+}
+
+.nso-v3-metric-btn input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  width: 0;
+  height: 0;
+}
+
+.nso-v3-metric-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nso-v3-metric-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: transparent;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.nso-v3-metric-btn.checked .nso-v3-metric-check {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+}
+
+/* Pixel-Aligned Barista Stopwatch Card (KSK & ICE TEA) */
+.nso-v3-timer-card {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.nso-v3-timer-card.running {
+  border-color: #10b981;
+  background: #f0fdf4;
+}
+
+.nso-v3-timer-card.ok {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.nso-v3-timer-card.over {
+  border-color: #fecdd3;
+  background: #fff1f2;
+}
+
+.nso-v3-timer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nso-v3-timer-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 76px 36px;
+  gap: 6px;
+  align-items: center;
+}
+
+.nso-v3-timer-controls .nso-v3-play-btn {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  font-size: 13.5px;
+}
+
+.nso-v3-timer-controls .nso-v3-manual-time {
+  width: 100% !important;
+  height: 36px !important;
+  min-height: 36px !important;
+}
+
+.nso-v3-timer-controls .nso-v3-icon-btn {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+
+.nso-v3-slot-card .grid-3 {
+  grid-template-columns: 1fr !important;
+  gap: 8px !important;
+}
+
+.nso-v3-slot-card textarea {
+  min-height: 54px !important;
 }
 
 .nso-v3-sop-pill {
