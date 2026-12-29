@@ -7524,40 +7524,69 @@ table.app-table td {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 10px;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 11px;
   border: 1px solid #e2e8f0;
   background: #ffffff;
-  color: #0f172a;
+  color: #1e293b;
   font-size: 12px;
   font-weight: 700;
+  letter-spacing: -0.01em;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
 }
 
-.nso-v3-icon-btn:hover {
+.nso-v3-icon-btn svg {
+  flex-shrink: 0;
+}
+
+.nso-v3-icon-btn:hover:not(:disabled) {
   background: #f8fafc;
   border-color: #cbd5e1;
+  color: #0f172a;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+
+.nso-v3-icon-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.nso-v3-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 .nso-v3-icon-btn.primary {
-  background: #059669;
+  background: linear-gradient(180deg, #10b981 0%, #059669 100%);
   border-color: #059669;
   color: #ffffff;
+  box-shadow: 0 2px 6px rgba(5, 150, 105, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
-.nso-v3-icon-btn.primary:hover {
-  background: #047857;
+.nso-v3-icon-btn.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #059669 0%, #047857 100%);
+  border-color: #047857;
+  color: #ffffff;
+  box-shadow: 0 4px 10px rgba(5, 150, 105, 0.28);
 }
 
 .nso-v3-icon-btn.blue {
   background: #eff6ff;
   border-color: #bfdbfe;
   color: #1d4ed8;
+  box-shadow: 0 1px 2px rgba(29, 78, 216, 0.06);
+}
+
+.nso-v3-icon-btn.blue:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: #93c5fd;
+  color: #1e40af;
 }
 
 .nso-v3-icon-btn.soft-green {
@@ -7566,10 +7595,333 @@ table.app-table td {
   color: #047857;
 }
 
+.nso-v3-icon-btn.soft-green:hover:not(:disabled) {
+  background: #d1fae5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+
 .nso-v3-icon-btn.danger {
   background: #fff1f2;
   border-color: #fecdd3;
   color: #be123c;
+}
+
+.nso-v3-icon-btn.danger:hover:not(:disabled) {
+  background: #ffe4e6;
+  border-color: #fda4af;
+  color: #9f1239;
+}
+
+.nso-v3-icon-btn.compact {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  gap: 5px;
+}
+
+.nso-v3-icon-btn.square {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+}
+
+/* Symmetric Sub-Button Grids & Segmented Controls */
+.nso-v3-btn-grid {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+}
+
+.nso-v3-btn-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.nso-v3-btn-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.nso-v3-btn-grid.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.nso-v3-btn-grid .nso-v3-icon-btn {
+  width: 100%;
+  min-width: 0;
+  padding: 0 8px;
+}
+
+.nso-v3-seg-tabs {
+  display: grid;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  width: 100%;
+}
+
+.nso-v3-seg-tabs.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.nso-v3-seg-tabs.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.nso-v3-seg-tabs.auto-width {
+  width: auto;
+}
+
+.nso-v3-seg-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.nso-v3-seg-tab:hover {
+  color: #0f172a;
+}
+
+.nso-v3-seg-tab.active {
+  background: #ffffff;
+  color: #0f172a;
+  font-weight: 800;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.nso-v3-seg-count {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+}
+
+.nso-v3-seg-tab.active .nso-v3-seg-count {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+/* Minimalist 2-Column Crew & Behavior Grid (Halves vertical scrolling on mobile!) */
+.nso-v3-crew-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nso-v3-crew-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 13px;
+  background: #ffffff;
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.nso-v3-crew-card.is-open {
+  grid-column: 1 / -1;
+  border-color: #94a3b8;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+}
+
+.nso-v3-crew-mini {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 9px;
+  background: #ffffff;
+}
+
+.nso-v3-crew-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nso-v3-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  object-fit: cover;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nso-v3-crew-name {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nso-v3-crew-sub {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748b;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+
+/* Single-Row Horizontal Swipeable Crew Roster (Phase 3 Tes Crew) */
+.nso-v3-roster-scroll {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 6px;
+  padding: 7px 8px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.nso-v3-roster-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.nso-v3-roster-scroll .nso-v2-roster-pill {
+  flex-shrink: 0;
+  padding: 5px 9px;
+  font-size: 11.5px;
+  border-radius: 9px;
+}
+
+/* Compact Minimalist Team Role Grid (Phase 4 Simulasi Team) */
+.nso-v3-role-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 6px;
+}
+
+.nso-v3-role-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  min-width: 0;
+}
+
+.nso-v3-role-pill.empty {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.nso-v3-role-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748b;
+}
+
+.nso-v3-role-pill.empty .nso-v3-role-label {
+  color: #b45309;
+}
+
+.nso-v3-role-pill select {
+  width: 100%;
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  min-height: 22px !important;
+  height: 22px !important;
+  font-size: 12px !important;
+  font-weight: 800;
+  color: #0f172a;
+  outline: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+/* Symmetric Photo Buckets (Phase 5 Evidence) */
+.nso-v3-bucket-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.nso-v3-bucket {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 3px;
+  padding: 9px 6px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.nso-v3-bucket b {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.15;
+}
+
+.nso-v3-bucket small {
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.nso-v3-bucket.active {
+  background: #ffffff;
+  border-color: #059669;
+  color: #059669;
+  box-shadow: 0 2px 6px rgba(5, 150, 105, 0.12);
+}
+
+.nso-v3-bucket.active b {
+  color: #047857;
 }
 
 .nso-v3-container {
@@ -8046,6 +8398,36 @@ table.app-table td {
   /* Ensure compact Home/Back button NEVER hides on mobile in v3 */
   .nso-v3-topbar .nso-v3-icon-btn {
     display: inline-flex !important;
+  }
+
+  .nso-v3-btn-grid.cols-4 .nso-v3-icon-btn {
+    font-size: 10.5px;
+    gap: 3px;
+    padding: 0 4px;
+  }
+
+  .nso-v3-btn-grid.cols-3 .nso-v3-icon-btn {
+    font-size: 11px;
+    gap: 4px;
+    padding: 0 6px;
+  }
+
+  .nso-v3-seg-tab {
+    font-size: 11.5px;
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .nso-v3-crew-grid {
+    gap: 6px;
+  }
+
+  .nso-v3-crew-mini {
+    padding: 7px;
+  }
+
+  .nso-v3-role-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

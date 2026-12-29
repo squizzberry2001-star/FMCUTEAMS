@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NsoLink as Link, useParams } from '@nso/routerShim';
+import { ArrowLeft, CheckCheck, ChevronUp, Filter, Pencil, Plus, Power, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { Field } from '@nso/components/Field';
 import { getReport, saveReport } from '@nso/lib/localStore';
 import { convex, loadRemoteReport, subscribeReport, upsertRemoteReport } from '@nso/lib/remoteStore';
@@ -196,14 +197,14 @@ export default function FacilitatorChecklistSettingsPage() {
       <main className="app-shell nso-v3-page">
         <header className="nso-v3-topbar no-print">
           <div className="nso-v3-topbar-left">
-            <Link className="nso-v3-icon-btn" href="/facilitator">← NSO</Link>
+            <Link className="nso-v3-icon-btn" href="/facilitator"><ArrowLeft size={15} /><span>NSO</span></Link>
             <div className="nso-v3-topbar-title"><b>Setting Checklist</b></div>
           </div>
         </header>
         <div className="nso-v3-container">
           <section className="card" style={{ padding: 20 }}>
             <p style={{ margin: '0 0 12px', color: '#475569' }}>{status}</p>
-            <Link className="nso-v3-icon-btn" href="/facilitator">← Kembali</Link>
+            <Link className="nso-v3-icon-btn" href="/facilitator"><ArrowLeft size={15} /><span>Kembali</span></Link>
           </section>
         </div>
       </main>
@@ -214,7 +215,10 @@ export default function FacilitatorChecklistSettingsPage() {
     <main className="app-shell nso-v3-page">
       <header className="nso-v3-topbar no-print">
         <div className="nso-v3-topbar-left">
-          <Link className="nso-v3-icon-btn" href={`/facilitator/${report.id}?section=summary`}>← Summary</Link>
+          <Link className="nso-v3-icon-btn" href={`/facilitator/${report.id}?section=summary`}>
+            <ArrowLeft size={15} />
+            <span>Summary</span>
+          </Link>
           <div className="nso-v3-topbar-title">
             <b>Setting Checklist — {report.storeName}</b>
             <div className="nso-v3-topbar-sub">
@@ -229,9 +233,13 @@ export default function FacilitatorChecklistSettingsPage() {
             type="button"
             onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
           >
-            {report.readinessChecklistEnabled ? 'Link ON' : 'Link OFF'}
+            <Power size={14} />
+            <span>{report.readinessChecklistEnabled ? 'ON' : 'OFF'}</span>
           </button>
-          <button className="nso-v3-icon-btn primary" type="button" onClick={addItem}>+ Item</button>
+          <button className="nso-v3-icon-btn primary" type="button" onClick={addItem}>
+            <Plus size={15} />
+            <span>Item</span>
+          </button>
         </div>
       </header>
 
@@ -255,10 +263,10 @@ export default function FacilitatorChecklistSettingsPage() {
             })}
           </div>
 
-          {/* Search + Filter + Facilitator-Only Batch OK */}
+          {/* Search + Symmetric Filter & Batch OK */}
           <div className="nso-v3-checklist-bar">
             <div className="nso-v3-checklist-search">
-              <span aria-hidden="true" style={{ color: '#64748b' }}>⌕</span>
+              <Search size={15} style={{ color: '#64748b', flexShrink: 0 }} />
               <input
                 type="search"
                 value={searchQuery}
@@ -266,25 +274,31 @@ export default function FacilitatorChecklistSettingsPage() {
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
               {searchQuery ? (
-                <button type="button" className="nso-v3-icon-btn" style={{ height: 24, padding: '0 6px', fontSize: 11 }} onClick={() => setSearchQuery('')}>✕</button>
+                <button type="button" className="nso-v3-icon-btn square" style={{ width: 26, height: 26 }} onClick={() => setSearchQuery('')} aria-label="Hapus pencarian">
+                  <X size={13} />
+                </button>
               ) : null}
             </div>
-            <button
-              type="button"
-              className={`nso-v3-icon-btn ${onlyPending ? 'blue' : ''}`}
-              onClick={() => setOnlyPending((v) => !v)}
-            >
-              Belum OK ({areaPendingCount})
-            </button>
-            {areaItems.length > 0 ? (
+            <div className={`nso-v3-btn-grid ${areaItems.length > 0 ? 'cols-2' : ''}`} style={{ flex: '1 1 240px', maxWidth: 340 }}>
               <button
                 type="button"
-                className={`nso-v3-icon-btn ${areaAllOk ? '' : 'primary'}`}
-                onClick={() => setAreaAllOk(!areaAllOk)}
+                className={`nso-v3-icon-btn ${onlyPending ? 'blue' : ''}`}
+                onClick={() => setOnlyPending((v) => !v)}
               >
-                {areaAllOk ? `Reset ${activeArea}` : `✓ ${activeArea} OK Semua`}
+                <Filter size={14} />
+                <span>Belum OK ({areaPendingCount})</span>
               </button>
-            ) : null}
+              {areaItems.length > 0 ? (
+                <button
+                  type="button"
+                  className={`nso-v3-icon-btn ${areaAllOk ? '' : 'primary'}`}
+                  onClick={() => setAreaAllOk(!areaAllOk)}
+                >
+                  {areaAllOk ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
+                  <span>{areaAllOk ? 'Reset Area' : 'OK Semua'}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {/* Clean Compact Rows */}
@@ -326,20 +340,21 @@ export default function FacilitatorChecklistSettingsPage() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                       <button
                         type="button"
-                        className="nso-v3-icon-btn"
-                        style={{ height: 30, fontSize: 11.5 }}
+                        className="nso-v3-icon-btn compact"
                         onClick={() => setExpandedIds((prev) => ({ ...prev, [item.id]: !isExpanded }))}
                       >
-                        {isExpanded ? 'Tutup ▲' : 'Edit ▾'}
+                        {isExpanded ? <ChevronUp size={13} /> : <Pencil size={12} />}
+                        <span>{isExpanded ? 'Tutup' : 'Edit'}</span>
                       </button>
                       <button
                         type="button"
-                        className="nso-v3-icon-btn danger"
-                        style={{ height: 30, padding: '0 9px', fontSize: 11.5 }}
+                        className="nso-v3-icon-btn danger square"
+                        style={{ width: 30, height: 30 }}
                         onClick={() => deleteItem(item.id)}
                         title="Hapus item"
+                        aria-label="Hapus item"
                       >
-                        ✕
+                        <Trash2 size={13} />
                       </button>
                     </div>
                   </div>

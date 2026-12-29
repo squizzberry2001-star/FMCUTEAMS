@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Check, Cloud, FileText, FolderOpen, KeyRound, LockOpen, Plus, RefreshCw, Save, Shuffle, Trash2, UserPlus, X } from 'lucide-react';
 import { PinAccessModal } from '@nso/components/PinAccessModal';
 import { createBlankReport } from '@nso/lib/reportDefaults';
 import { deleteReport, getHistory, saveReport, saveHistory, getReport } from '@nso/lib/localStore';
@@ -509,7 +510,8 @@ export default function FacilitatorHome() {
         <div className="nso-v3-topbar-left">
           {onExitNso ? (
             <button type="button" className="nso-v3-icon-btn" onClick={onExitNso}>
-              ← FMCU
+              <ArrowLeft size={15} />
+              <span>FMCU</span>
             </button>
           ) : null}
           <div className="nso-v3-topbar-title" onClick={revealSecretPanel} style={{ cursor: 'default' }}>
@@ -524,11 +526,11 @@ export default function FacilitatorHome() {
             onClick={runFirebaseCheck}
             title="Cek koneksi Cloud"
           >
-            <span className={`nso-v3-dot ${convex ? 'saved' : ''}`} />
+            <Cloud size={14} />
             <span>{firebaseCheck || (convex ? 'Cloud Aktif' : 'Lokal')}</span>
           </button>
-          <button type="button" className="nso-v3-icon-btn" onClick={refresh} title="Muat ulang daftar">
-            ↻
+          <button type="button" className="nso-v3-icon-btn square" onClick={refresh} title="Muat ulang daftar" aria-label="Muat ulang daftar">
+            <RefreshCw size={15} />
           </button>
         </div>
       </header>
@@ -580,7 +582,7 @@ export default function FacilitatorHome() {
                         <b>{st.code} — {st.name}</b>
                         <small>{st.city || '-'} • SH: {st.storeHead || '-'}</small>
                       </div>
-                      <span className="nso-v3-icon-btn soft-green" style={{ height: 26, fontSize: 11 }}>Pilih</span>
+                      <span className="nso-v3-icon-btn soft-green compact"><Check size={12} />Pilih</span>
                     </button>
                   ))}
                 </div>
@@ -601,15 +603,16 @@ export default function FacilitatorHome() {
                   />
                   <button
                     type="button"
-                    className="nso-v3-icon-btn"
-                    style={{ height: 38, padding: '0 9px' }}
+                    className="nso-v3-icon-btn square"
+                    style={{ height: 38, width: 38 }}
                     title="Buat PIN acak baru"
+                    aria-label="Buat PIN acak baru"
                     onClick={() => {
                       const used = new Set(items.map((item) => expectedPin(item)));
                       setStorePin(generateUniquePin(used));
                     }}
                   >
-                    ↻
+                    <Shuffle size={15} />
                   </button>
                 </div>
               </div>
@@ -620,7 +623,8 @@ export default function FacilitatorHome() {
                 style={{ height: 38, padding: '0 18px', flex: '1 1 160px', fontSize: 13 }}
                 onClick={createNew}
               >
-                + Buat &amp; Mulai
+                <Plus size={16} />
+                <span>Buat &amp; Mulai</span>
               </button>
             </div>
           </div>
@@ -676,27 +680,30 @@ export default function FacilitatorHome() {
                     Update: {formatHistoryDate(item.updatedAt)}
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <div className="nso-v3-btn-grid cols-3" style={{ flex: '1 1 220px', maxWidth: 280 }}>
                   <button
                     type="button"
-                    className="nso-v3-icon-btn primary"
+                    className="nso-v3-icon-btn primary compact"
                     onClick={() => openProtected(item, `/facilitator/${item.id}`)}
                   >
-                    Buka
+                    <FolderOpen size={13} />
+                    <span>Buka</span>
                   </button>
                   <button
                     type="button"
-                    className="nso-v3-icon-btn blue"
+                    className="nso-v3-icon-btn blue compact"
                     onClick={() => openProtected(item, `/report/${item.id}`)}
                   >
-                    PDF
+                    <FileText size={13} />
+                    <span>PDF</span>
                   </button>
                   <button
                     type="button"
-                    className="nso-v3-icon-btn danger"
+                    className="nso-v3-icon-btn danger compact"
                     onClick={() => requestClearStore(item)}
                   >
-                    Hapus
+                    <Trash2 size={13} />
+                    <span>Hapus</span>
                   </button>
                 </div>
               </div>
@@ -746,12 +753,14 @@ export default function FacilitatorHome() {
               />
             </div>
             {secretAuthError ? <p className="notice pin-error">{secretAuthError}</p> : null}
-            <div className="actions pin-actions">
+            <div className="nso-v3-btn-grid cols-2">
               <button className="nso-v3-icon-btn primary" type="submit" disabled={secretAuthLoading || !secretPinInput.trim()}>
-                {secretAuthLoading ? 'Memverifikasi...' : 'Buka Panel'}
+                <LockOpen size={14} />
+                <span>{secretAuthLoading ? 'Memverifikasi...' : 'Buka Panel'}</span>
               </button>
               <button className="nso-v3-icon-btn" type="button" disabled={secretAuthLoading} onClick={() => setShowSecretAuthModal(false)}>
-                Batal
+                <X size={14} />
+                <span>Batal</span>
               </button>
             </div>
           </form>
@@ -774,7 +783,7 @@ export default function FacilitatorHome() {
                 <h2>Kode History Store</h2>
               </div>
               <button
-                className="nso-v3-icon-btn"
+                className="nso-v3-icon-btn compact"
                 type="button"
                 onClick={() => {
                   setShowSecretPanel(false);
@@ -782,7 +791,8 @@ export default function FacilitatorHome() {
                   setShowAddNikForm(false);
                 }}
               >
-                ✕ Tutup
+                <X size={14} />
+                <span>Tutup</span>
               </button>
             </div>
             {secretPanelNotice ? <p className="notice" style={{ marginBottom: 12 }}>{secretPanelNotice}</p> : null}
@@ -799,9 +809,8 @@ export default function FacilitatorHome() {
                     <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                       <b style={{ fontSize: 15, color: '#0284c7' }}>{expectedPin(item)}</b>
                       <button
-                        className="nso-v3-icon-btn"
+                        className="nso-v3-icon-btn compact"
                         type="button"
-                        style={{ height: 26, fontSize: 11 }}
                         onClick={() => {
                           if (editingPinItemId === item.id) {
                             setEditingPinItemId(null);
@@ -813,7 +822,8 @@ export default function FacilitatorHome() {
                           }
                         }}
                       >
-                        {editingPinItemId === item.id ? 'Batal' : 'Ubah PIN'}
+                        {editingPinItemId === item.id ? <X size={12} /> : <KeyRound size={12} />}
+                        <span>{editingPinItemId === item.id ? 'Batal' : 'Ubah PIN'}</span>
                       </button>
                     </div>
                   </div>
@@ -828,12 +838,12 @@ export default function FacilitatorHome() {
                         style={{ flex: 1, height: 32, padding: '4px 10px', fontSize: 13, borderRadius: 8, border: '1px solid #cbd5e1' }}
                       />
                       <button
-                        className="nso-v3-icon-btn primary"
+                        className="nso-v3-icon-btn primary compact"
                         type="button"
-                        style={{ height: 32, fontSize: 12 }}
                         onClick={() => void saveChangedPin(item, editingPinValue)}
                       >
-                        Simpan
+                        <Save size={13} />
+                        <span>Simpan</span>
                       </button>
                     </div>
                   ) : null}
@@ -845,18 +855,21 @@ export default function FacilitatorHome() {
                 <form onSubmit={submitNewNik} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <input value={newNikInput} onChange={(e) => setNewNikInput(e.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder="NIK baru (angka)" disabled={isSavingNik} style={{ padding: '8px 10px', borderRadius: 10, border: '1px solid #cbd5e1' }} />
                   <input value={newNikNameInput} onChange={(e) => setNewNikNameInput(e.target.value)} placeholder="Nama lengkap" disabled={isSavingNik} style={{ padding: '8px 10px', borderRadius: 10, border: '1px solid #cbd5e1' }} />
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button className="nso-v3-icon-btn primary" type="submit" disabled={isSavingNik} style={{ flex: 1 }}>
-                      {isSavingNik ? 'Menyimpan...' : 'Simpan NIK'}
+                  <div className="nso-v3-btn-grid cols-2">
+                    <button className="nso-v3-icon-btn primary" type="submit" disabled={isSavingNik}>
+                      <Save size={14} />
+                      <span>{isSavingNik ? 'Menyimpan...' : 'Simpan NIK'}</span>
                     </button>
                     <button className="nso-v3-icon-btn" type="button" disabled={isSavingNik} onClick={() => { setShowAddNikForm(false); setNewNikInput(''); setNewNikNameInput(''); }}>
-                      Batal
+                      <X size={14} />
+                      <span>Batal</span>
                     </button>
                   </div>
                 </form>
               ) : (
                 <button className="nso-v3-icon-btn primary" type="button" style={{ width: '100%' }} onClick={() => { setShowAddNikForm(true); setSecretPanelNotice(''); }}>
-                  + Daftarkan NIK
+                  <UserPlus size={15} />
+                  <span>Daftarkan NIK</span>
                 </button>
               )}
             </div>

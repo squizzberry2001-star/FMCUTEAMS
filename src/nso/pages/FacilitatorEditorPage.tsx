@@ -2,7 +2,57 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
-import { Camera, ClipboardCheck, Store, Timer, Users } from 'lucide-react';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ChevronsDown,
+  ChevronsUp,
+  Circle,
+  ClipboardCheck,
+  ClipboardList,
+  Coffee,
+  Columns2,
+  Copy,
+  CreditCard,
+  ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  Grid3x3,
+  Images,
+  Layers,
+  LayoutGrid,
+  MessageSquarePlus,
+  Minimize2,
+  Minus,
+  Package,
+  Pencil,
+  Play,
+  Plus,
+  PlusCircle,
+  Power,
+  Printer,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Settings,
+  ShoppingBag,
+  Square,
+  Store,
+  Timer,
+  Trash2,
+  User,
+  UserCheck,
+  UserPlus,
+  Users,
+  Utensils,
+  X
+} from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { PinAccessModal } from '@nso/components/PinAccessModal';
 import { Field } from '@nso/components/Field';
@@ -47,7 +97,7 @@ const PHASE_META: Record<PhaseId, { short: string; full: string }> = {
   crew: { short: 'Crew', full: 'Crew & Behavior' },
   speed: { short: 'Tes', full: 'Tes Crew' },
   team: { short: 'Team', full: 'Simulasi Team' },
-  closing: { short: 'Akhir', full: 'Foto, Summary & Sisa' }
+  closing: { short: 'Evidence', full: 'Evidence, Summary & Sisa' }
 };
 
 const BEHAVIOR_QUICK_GAPS = [
@@ -167,6 +217,29 @@ function computeTransactionCorrection(isLearning: boolean, isNonLearning: boolea
 
 function sortCrewsByLevel(crews: ReportData['crews']) {
   return [...crews].sort((a, b) => (LEVEL_SORT_ORDER.get(a.level) ?? 999) - (LEVEL_SORT_ORDER.get(b.level) ?? 999) || a.name.localeCompare(b.name));
+}
+
+function toTitleWord(word: string) {
+  if (!word) return '';
+  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+}
+
+function formatMinimalCrewName(name?: string, allNames?: string[]): string {
+  const raw = String(name ?? '').trim();
+  if (!raw) return 'Crew Baru';
+  const parts = raw.split(/\s+/).filter(Boolean);
+  if (parts.length === 1) return toTitleWord(parts[0]);
+  const first = toTitleWord(parts[0]);
+  const base = `${first} ${parts[1].charAt(0).toUpperCase()}.`;
+  if (allNames && allNames.length > 1) {
+    const collisions = allNames.filter((n) => {
+      const p = String(n ?? '').trim().split(/\s+/).filter(Boolean);
+      if (p.length < 2) return false;
+      return `${toTitleWord(p[0])} ${p[1].charAt(0).toUpperCase()}.` === base;
+    });
+    if (collisions.length > 1) return `${first} ${toTitleWord(parts[1])}`;
+  }
+  return base;
 }
 
 function appendNextNumberLine(value: string) {
@@ -360,7 +433,7 @@ function CrewTimerRow({
           onClick={running ? stop : start}
           title={running ? 'Stop timer' : 'Mulai timer'}
         >
-          <span>{running ? '■' : '▶'}</span>
+          {running ? <Square size={12} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
           <span>{running ? msToTimer(elapsed) : (value || '00:00')}</span>
         </button>
         <input
@@ -375,13 +448,12 @@ function CrewTimerRow({
         />
         <button
           type="button"
-          className="nso-v3-icon-btn"
-          style={{ width: 34, padding: 0 }}
+          className="nso-v3-icon-btn square"
           onClick={reset}
           title={`Reset waktu ${label}`}
           aria-label={`Reset waktu ${label}`}
         >
-          ↺
+          <RotateCcw size={14} />
         </button>
       </div>
     </div>
@@ -402,12 +474,18 @@ function QrModal({ title, url, onClose }: { title: string; url: string; onClose:
       <div className="modal-card qr-modal" onClick={(event) => event.stopPropagation()}>
         <div className="section-header compact-header">
           <h2 style={{ margin: 0, fontSize: 17, color: '#0f172a' }}>{title}</h2>
-          <button type="button" className="nso-v3-icon-btn" onClick={onClose}>✕ Tutup</button>
+          <button type="button" className="nso-v3-icon-btn compact" onClick={onClose}>
+            <X size={14} />
+            <span>Tutup</span>
+          </button>
         </div>
         <QRCodeCanvas value={url} size={300} includeMargin />
         <div style={{ display: 'flex', gap: 8, width: '100%' }}>
           <input readOnly value={url} onFocus={(event) => event.currentTarget.select()} style={{ flex: 1, fontSize: 12 }} />
-          <button type="button" className="nso-v3-icon-btn blue" onClick={copyLink}>{copied ? '✓ Disalin' : 'Salin'}</button>
+          <button type="button" className="nso-v3-icon-btn blue" onClick={copyLink}>
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+            <span>{copied ? 'Disalin' : 'Salin'}</span>
+          </button>
         </div>
       </div>
     </div>
@@ -477,6 +555,7 @@ function InlineRoleChips({
   onGoToCrew: () => void;
 }) {
   const selectableCrews = sortCrewsByLevel(report.crews).filter((crew) => crew.name.trim());
+  const allCrewNames = selectableCrews.map((c) => c.name);
   const slots = roleSlotsForMode(group.modeLabel);
   const assignments = group.roleAssignments ?? {};
 
@@ -496,8 +575,11 @@ function InlineRoleChips({
   if (!selectableCrews.length) {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 10px', borderRadius: 10, border: '1px solid #fde68a', background: '#fffbeb', fontSize: 12 }}>
-        <span style={{ color: '#92400e', fontWeight: 600 }}>Belum ada crew untuk dipasang ke role.</span>
-        <button type="button" className="nso-v3-icon-btn" onClick={onGoToCrew}>Isi di Fase 2 →</button>
+        <span style={{ color: '#92400e', fontWeight: 600 }}>Belum ada crew untuk role.</span>
+        <button type="button" className="nso-v3-icon-btn compact" onClick={onGoToCrew}>
+          <UserPlus size={13} />
+          <span>Isi Crew</span>
+        </button>
       </div>
     );
   }
@@ -506,22 +588,30 @@ function InlineRoleChips({
   const roleTotals = slots.reduce<Partial<Record<GroupRole, number>>>((acc, role) => ({ ...acc, [role]: (acc[role] ?? 0) + 1 }), {});
 
   return (
-    <div className="nso-v3-role-chips" aria-label="Pilih crew per role">
+    <div className="nso-v3-role-grid" aria-label="Pilih crew per role">
       {slots.map((role, slotIndex) => {
         const index = roleCounter[role] ?? 0;
         roleCounter[role] = index + 1;
         const assigned = (assignments[role] ?? [])[index] ?? '';
         const roleTitle = (roleTotals[role] ?? 1) > 1 ? `${role} ${index + 1}` : role;
+        const RoleIcon = role === 'Cashier' ? CreditCard : role === 'Barista' ? Coffee : UserCheck;
         return (
-          <label key={`${role}-${slotIndex}`} className={`nso-v3-role-chip ${assigned ? '' : 'empty'}`}>
-            <span style={{ color: assigned ? '#64748b' : '#b45309', fontWeight: 700 }}>{roleTitle}:</span>
+          <label key={`${role}-${slotIndex}`} className={`nso-v3-role-pill ${assigned ? '' : 'empty'}`} title={assigned || `Pilih ${roleTitle}`}>
+            <span className="nso-v3-role-label">
+              <RoleIcon size={11} />
+              <span>{roleTitle}</span>
+            </span>
             <select
               aria-label={roleTitle}
               value={assigned}
               onChange={(event) => updateSlot(role, index, event.target.value)}
             >
-              <option value="">Pilih Crew</option>
-              {selectableCrews.map((crew) => <option key={crew.id} value={crew.name}>{crew.name}</option>)}
+              <option value="">Pilih...</option>
+              {selectableCrews.map((crew) => (
+                <option key={crew.id} value={crew.name}>
+                  {formatMinimalCrewName(crew.name, allCrewNames)}
+                </option>
+              ))}
             </select>
           </label>
         );
@@ -539,6 +629,7 @@ function groupHasCompleteRoles(group: SpeedAccuracyGroup) {
 function BehaviorCrewCard({
   row,
   crewName,
+  shortName,
   crewLevel,
   isOpen,
   onToggleOpen,
@@ -546,6 +637,7 @@ function BehaviorCrewCard({
 }: {
   row: CrewBehaviorRow;
   crewName: string;
+  shortName: string;
   crewLevel?: string;
   isOpen: boolean;
   onToggleOpen: () => void;
@@ -581,27 +673,36 @@ function BehaviorCrewCard({
   }
 
   return (
-    <div className={`nso-v2-accordion ${isOpen ? 'is-open' : ''}`}>
-      <div className="nso-v2-accordion-head">
-        <button type="button" className="nso-v2-accordion-trigger" onClick={onToggleOpen} aria-expanded={isOpen}>
-          <b style={{ fontSize: 13.5, color: '#0f172a' }}>{crewName || '-'}</b>
-          {crewLevel ? <span className="nso-v2-code-chip">{crewLevel}</span> : null}
-          <span style={{ fontSize: 11.5, fontWeight: 700, color: '#64748b' }}>{isOpen ? '▲' : '▾'}</span>
+    <div className={`nso-v3-crew-card ${isOpen ? 'is-open' : ''}`}>
+      <div className="nso-v3-crew-mini">
+        <button type="button" className="nso-v3-crew-trigger" onClick={onToggleOpen} aria-expanded={isOpen} title={crewName}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <b className="nso-v3-crew-name">{shortName}</b>
+            <span className="nso-v3-crew-sub">
+              {crewLevel ? `${crewLevel} • ` : ''}{okCount}/{BEHAVIOR_METRICS.length} OK
+            </span>
+          </div>
         </button>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <span
-            className="nso-v2-mini-tag"
-            style={allOk ? { background: '#dcfce7', color: '#15803d', padding: '4px 9px', fontSize: 11.5 } : { padding: '4px 9px', fontSize: 11.5 }}
-          >
-            {okCount}/{BEHAVIOR_METRICS.length} OK
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
           <button
             type="button"
-            className={`nso-v3-icon-btn ${allOk ? '' : 'primary'}`}
-            style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
+            className={`nso-v3-icon-btn square ${allOk ? 'soft-green' : 'primary'}`}
+            style={{ width: 28, height: 28, borderRadius: 8 }}
+            title={allOk ? 'Reset behavior' : 'Tandai 11/11 OK'}
+            aria-label={allOk ? `Reset behavior ${crewName}` : `Tandai ${crewName} OK semua`}
             onClick={() => setAllMetrics(!allOk)}
           >
-            {allOk ? 'Reset' : '✓ OK Semua'}
+            {allOk ? <RotateCcw size={12} /> : <Check size={13} />}
+          </button>
+          <button
+            type="button"
+            className="nso-v3-icon-btn square"
+            style={{ width: 28, height: 28, borderRadius: 8 }}
+            onClick={onToggleOpen}
+            title={isOpen ? 'Tutup detail' : 'Buka detail'}
+            aria-label={isOpen ? 'Tutup detail' : 'Buka detail'}
+          >
+            {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
           </button>
         </div>
       </div>
@@ -623,8 +724,11 @@ function BehaviorCrewCard({
               onClick={() => setShowGap((v) => !v)}
               style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'transparent', border: 0, padding: 0, fontSize: 12, fontWeight: 700, color: '#475569', cursor: 'pointer' }}
             >
-              <span>Catatan Gap &amp; Koreksi {hasGapNote ? '• Ada catatan' : '(Opsional)'}</span>
-              <span>{showGap ? '▲ Tutup' : '▾ Buka'}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <MessageSquarePlus size={13} />
+                <span>Catatan Gap &amp; Koreksi {hasGapNote ? '• Ada catatan' : '(Opsional)'}</span>
+              </span>
+              {showGap ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
             {showGap ? (
               <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
@@ -637,10 +741,11 @@ function BehaviorCrewCard({
                         type="button"
                         key={tag}
                         className="nso-v3-tag-chip"
-                        style={active ? { borderColor: '#059669', background: '#ecfdf5', color: '#047857' } : undefined}
+                        style={active ? { borderColor: '#059669', background: '#ecfdf5', color: '#047857', display: 'inline-flex', alignItems: 'center', gap: 3 } : { display: 'inline-flex', alignItems: 'center', gap: 3 }}
                         onClick={() => appendQuickGap(tag)}
                       >
-                        {active ? '✓ ' : '+ '}{tag}
+                        {active ? <Check size={11} /> : <Plus size={11} />}
+                        <span>{tag}</span>
                       </button>
                     );
                   })}
@@ -683,6 +788,7 @@ function SpeedSlotCard({
   onChange: (patch: Partial<CrewSpeedRow>) => void;
 }) {
   const crew = crews.find((item) => item.id === crewId);
+  const allCrewNames = crews.map((c) => c.name);
   const statusOk = row ? (role === 'cashier' ? isCashierOk(row) : isBaristaOk(row)) : false;
   const suggestPos = row ? calculateSuggestPosition(row) : '';
   const hasGapNote = Boolean(row && (hasMeaningfulText(row.gapLearning) || hasMeaningfulText(row.gapNonLearning)));
@@ -718,7 +824,7 @@ function SpeedSlotCard({
   }
 
   return (
-    <div className={`speed-test-panel ${hidden ? 'section-hidden' : ''}`}>
+    <div className={`speed-test-panel ${hidden ? 'section-hidden' : ''}`} style={{ padding: 12 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           {showSlotNumber ? (
@@ -728,8 +834,8 @@ function SpeedSlotCard({
             className="nso-v2-mini-tag"
             style={
               statusOk
-                ? { background: '#dcfce7', color: '#15803d', padding: '4px 10px', fontSize: 11.5 }
-                : { background: '#f1f5f9', color: '#475569', padding: '4px 10px', fontSize: 11.5 }
+                ? { background: '#dcfce7', color: '#15803d', padding: '4px 9px', fontSize: 11 }
+                : { background: '#f1f5f9', color: '#475569', padding: '4px 9px', fontSize: 11 }
             }
           >
             {statusOk ? 'OK' : 'Belum OK'}
@@ -740,22 +846,24 @@ function SpeedSlotCard({
             </span>
           ) : null}
         </div>
-        <div className="nso-v2-subtabs" style={{ padding: 3 }}>
+        <div className="nso-v3-seg-tabs cols-2 auto-width" style={{ minWidth: 168 }}>
           <button
             type="button"
-            className={`nso-v2-subtab ${role === 'cashier' ? 'active' : ''}`}
-            style={{ padding: '5px 11px', fontSize: 11.5 }}
+            className={`nso-v3-seg-tab ${role === 'cashier' ? 'active' : ''}`}
+            style={{ height: 28, fontSize: 11.5, padding: '0 8px' }}
             onClick={() => onRoleChange('cashier')}
           >
-            Cashier
+            <CreditCard size={12} />
+            <span>Cashier</span>
           </button>
           <button
             type="button"
-            className={`nso-v2-subtab ${role === 'barista' ? 'active' : ''}`}
-            style={{ padding: '5px 11px', fontSize: 11.5 }}
+            className={`nso-v3-seg-tab ${role === 'barista' ? 'active' : ''}`}
+            style={{ height: 28, fontSize: 11.5, padding: '0 8px' }}
             onClick={() => onRoleChange('barista')}
           >
-            Barista
+            <Coffee size={12} />
+            <span>Barista</span>
           </button>
         </div>
       </div>
@@ -765,7 +873,7 @@ function SpeedSlotCard({
           <option value="">Pilih Crew</option>
           {crews.map((item) => (
             <option key={item.id} value={item.id}>
-              {item.name || item.nik || 'Crew tanpa nama'} ({item.level})
+              {formatMinimalCrewName(item.name || item.nik, allCrewNames)} ({item.level})
             </option>
           ))}
         </select>
@@ -774,16 +882,16 @@ function SpeedSlotCard({
       {!row ? <p className="muted" style={{ margin: 0, fontSize: 12 }}>Pilih crew untuk mulai tes.</p> : null}
 
       {row && role === 'cashier' ? (
-        <div style={{ display: 'grid', gap: 10 }}>
+        <div style={{ display: 'grid', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>8 Indikator Cashier</span>
             <button
               type="button"
-              className={`nso-v3-icon-btn ${allCashierOk ? '' : 'primary'}`}
-              style={{ height: 30, padding: '0 10px', fontSize: 11.5 }}
+              className={`nso-v3-icon-btn compact ${allCashierOk ? '' : 'primary'}`}
               onClick={() => setAllCashierMetrics(!allCashierOk)}
             >
-              {allCashierOk ? 'Reset' : '✓ OK Semua'}
+              {allCashierOk ? <RotateCcw size={12} /> : <CheckCheck size={13} />}
+              <span>{allCashierOk ? 'Reset' : 'OK Semua'}</span>
             </button>
           </div>
           <div className="metric-chip-grid cashier-grid simple-speed-grid">
@@ -822,8 +930,11 @@ function SpeedSlotCard({
             onClick={() => setShowGap((v) => !v)}
             style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'transparent', border: 0, padding: 0, fontSize: 12, fontWeight: 700, color: '#475569', cursor: 'pointer' }}
           >
-            <span>Catatan Gap — {crew?.name || 'Crew'} {hasGapNote ? '• Ada catatan' : '(Opsional)'}</span>
-            <span>{showGap ? '▲ Tutup' : '▾ Buka'}</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <MessageSquarePlus size={13} />
+              <span>Gap — {formatMinimalCrewName(crew?.name, allCrewNames)} {hasGapNote ? '• Ada catatan' : '(Opsional)'}</span>
+            </span>
+            {showGap ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </button>
           {showGap ? (
             <div className="grid grid-3 compact-fields" style={{ marginTop: 10 }}>
@@ -888,9 +999,9 @@ export default function FacilitatorEditor() {
   const [closingSubTab, setClosingSubTab] = useState<ClosingSubTab>('photos');
   const [photoBucket, setPhotoBucket] = useState<PhotoBucket>('doc');
 
-  // Clean UI toggles
+  // Clean UI toggles (default 2-Slot mode on Crew / Tes)
   const [infoCompact, setInfoCompact] = useState(false);
-  const [parallelSlots, setParallelSlots] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 768 : true));
+  const [parallelSlots, setParallelSlots] = useState(true);
   const [openSummaryIds, setOpenSummaryIds] = useState<Record<string, boolean>>({});
   const [openTrxIdByGroup, setOpenTrxIdByGroup] = useState<Record<string, string>>({});
 
@@ -1533,7 +1644,7 @@ export default function FacilitatorEditor() {
       <main className="app-shell nso-v2-editor nso-v3-page">
         <header className="nso-v3-topbar no-print">
           <div className="nso-v3-topbar-left">
-            <Link className="nso-v3-icon-btn" href="/facilitator">← NSO</Link>
+            <Link className="nso-v3-icon-btn" href="/facilitator"><ArrowLeft size={15} /><span>NSO</span></Link>
             <div className="nso-v3-topbar-title">
               <b>Form NSO</b>
               <span className="nso-v3-topbar-sub">{status}</span>
@@ -1543,7 +1654,7 @@ export default function FacilitatorEditor() {
         <div className="nso-v3-container">
           <section className="card nso-v2-card">
             <p style={{ margin: '0 0 12px', color: '#475569', fontSize: 13.5 }}>{status}</p>
-            <Link className="nso-v3-icon-btn" href="/facilitator">← Kembali ke Beranda NSO</Link>
+            <Link className="nso-v3-icon-btn" href="/facilitator"><ArrowLeft size={15} /><span>Beranda NSO</span></Link>
           </section>
         </div>
         <PinAccessModal
@@ -1586,12 +1697,16 @@ export default function FacilitatorEditor() {
         : syncStatus === 'saved' ? 'Tersimpan'
           : status;
 
+  const allCrewNames = sortedCrews.map((c) => c.name);
+
   return (
     <main className="app-shell facilitator-app nso-v2-editor nso-v3-page">
       {/* SINGLE UNIFIED 54PX PURE-WHITE STICKY HEADER */}
       <header className="nso-v3-topbar no-print">
         <div className="nso-v3-topbar-left">
-          <Link className="nso-v3-icon-btn" href="/facilitator" title="Beranda NSO" aria-label="Kembali ke Beranda NSO">←</Link>
+          <Link className="nso-v3-icon-btn square" href="/facilitator" title="Beranda NSO" aria-label="Kembali ke Beranda NSO">
+            <ArrowLeft size={16} />
+          </Link>
           <div className="nso-v3-topbar-title">
             <b>{report.storeName || 'STORE BARU'}</b>
             <div className="nso-v3-topbar-sub">
@@ -1608,27 +1723,30 @@ export default function FacilitatorEditor() {
           {progress ? (
             <button
               type="button"
-              className="nso-v3-icon-btn"
+              className="nso-v3-icon-btn compact"
               onClick={() => setShowProgressModal(true)}
               title="Cek kelengkapan form"
             >
-              {progress.percent}%
+              <CheckCircle2 size={14} style={{ color: progress.percent === 100 ? '#059669' : '#64748b' }} />
+              <span>{progress.percent}%</span>
             </button>
           ) : null}
           <button
             type="button"
-            className="nso-v3-icon-btn blue"
+            className="nso-v3-icon-btn blue compact"
             onClick={() => setShowQrHub(true)}
             title="Pusat QR Live"
           >
-            QR
+            <QrCode size={14} />
+            <span>QR</span>
           </button>
           <Link
-            className="nso-v3-icon-btn primary"
+            className="nso-v3-icon-btn primary compact"
             href={`/report/${report.id}?from=form`}
             title="Preview PDF"
           >
-            PDF
+            <FileText size={14} />
+            <span>PDF</span>
           </Link>
         </div>
       </header>
@@ -1719,15 +1837,16 @@ export default function FacilitatorEditor() {
             PHASE 1: INFO TOKO & COVER
             ==================================================================== */}
         {activePhase === 'info' ? (
-          <section className="card nso-v2-card" id="general" style={{ display: 'grid', gap: 14 }}>
+          <section className="card nso-v2-card" id="general" style={{ display: 'grid', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Info Toko &amp; Cover</h2>
               <button
                 type="button"
-                className="nso-v3-icon-btn"
+                className="nso-v3-icon-btn compact"
                 onClick={() => setInfoCompact((v) => !v)}
               >
-                {infoCompact ? 'Edit Info' : 'Ringkas'}
+                {infoCompact ? <Pencil size={13} /> : <Minimize2 size={13} />}
+                <span>{infoCompact ? 'Edit Info' : 'Ringkas'}</span>
               </button>
             </div>
 
@@ -1752,11 +1871,13 @@ export default function FacilitatorEditor() {
                     <div className="nso-v2-search-head">
                       <label htmlFor="nso-master-store-search">Isi cepat dari Master Store</label>
                       {storeSearchQuery ? (
-                        <button type="button" className="nso-v3-icon-btn" style={{ height: 26, fontSize: 11 }} onClick={() => setStoreSearchQuery('')}>✕</button>
+                        <button type="button" className="nso-v3-icon-btn square" style={{ width: 26, height: 26 }} onClick={() => setStoreSearchQuery('')} aria-label="Hapus pencarian">
+                          <X size={13} />
+                        </button>
                       ) : null}
                     </div>
                     <div className="nso-v2-search-input-wrap">
-                      <span aria-hidden="true" style={{ color: '#64748b' }}>⌕</span>
+                      <Search size={14} style={{ color: '#64748b', flexShrink: 0 }} />
                       <input
                         id="nso-master-store-search"
                         type="search"
@@ -1774,7 +1895,7 @@ export default function FacilitatorEditor() {
                                 <b>{st.code} — {st.name}</b>
                                 <small>{st.city || '-'} • SH: {st.storeHead || '-'} • AM: {st.areaManager || '-'}</small>
                               </div>
-                              <span className="nso-v3-icon-btn soft-green" style={{ height: 26, fontSize: 11 }}>Pakai</span>
+                              <span className="nso-v3-icon-btn soft-green compact"><Check size={12} /><span>Pakai</span></span>
                             </button>
                           ))}
                         </div>
@@ -1851,131 +1972,149 @@ export default function FacilitatorEditor() {
         ) : null}
 
         {/* ====================================================================
-            PHASE 2: CREW & BEHAVIOR
+            PHASE 2: CREW & BEHAVIOR (DEFAULT 2-SLOT MINIMALIST GRID)
             ==================================================================== */}
         {activePhase === 'crew' ? (
-          <section className="card nso-v2-card" id="crew">
-            <div className="nso-v2-card-head">
-              <div className="nso-v2-subtabs" role="tablist" aria-label="Submenu Crew">
-                <button type="button" role="tab" aria-selected={crewSubTab === 'list'} className={`nso-v2-subtab ${crewSubTab === 'list' ? 'active' : ''}`} onClick={() => setCrewSubTab('list')}>
-                  Daftar Crew <span className="nso-v2-count-pill">{report.crews.length}</span>
-                </button>
-                <button type="button" role="tab" aria-selected={crewSubTab === 'behavior'} className={`nso-v2-subtab ${crewSubTab === 'behavior' ? 'active' : ''}`} onClick={() => setCrewSubTab('behavior')}>
-                  Behavior <span className="nso-v2-count-pill">{behaviorDoneCount}/{report.crews.length}</span>
-                </button>
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                <button type="button" className="nso-v3-icon-btn blue" onClick={openAudienceQr}>QR Peserta</button>
-                {crewSubTab === 'list' ? (
-                  <button
-                    type="button"
-                    className="nso-v3-icon-btn primary"
-                    onClick={() => {
-                      const nextCrew = makeCrew();
-                      patch((r) => ({ ...r, crews: [...r.crews, nextCrew] }));
-                      setOpenCrewIds((prev) => ({ ...prev, [nextCrew.id]: true }));
-                    }}
-                  >
-                    + Crew
-                  </button>
-                ) : (
-                  <>
-                    {orderedBehaviorRows.length > 0 ? (
-                      <button
-                        type="button"
-                        className={`nso-v3-icon-btn ${allCrewsBehaviorOk ? '' : 'primary'}`}
-                        onClick={() => setAllCrewsBehaviorOk(!allCrewsBehaviorOk)}
-                      >
-                        {allCrewsBehaviorOk ? 'Reset Semua' : '✓ Semua Crew OK'}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="nso-v3-icon-btn"
-                      onClick={() => {
-                        const anyOpen = orderedBehaviorRows.some((row) => openBehaviorIds[row.crewId]);
-                        setOpenBehaviorIds(anyOpen ? {} : Object.fromEntries(orderedBehaviorRows.map((row) => [row.crewId, true])));
-                      }}
-                    >
-                      {orderedBehaviorRows.some((row) => openBehaviorIds[row.crewId]) ? 'Tutup' : 'Buka'}
-                    </button>
-                  </>
-                )}
-              </div>
+          <section className="card nso-v2-card" id="crew" style={{ display: 'grid', gap: 10 }}>
+            <div className="nso-v3-seg-tabs cols-2" role="tablist" aria-label="Submenu Crew">
+              <button type="button" role="tab" aria-selected={crewSubTab === 'list'} className={`nso-v3-seg-tab ${crewSubTab === 'list' ? 'active' : ''}`} onClick={() => setCrewSubTab('list')}>
+                <Users size={14} />
+                <span>Daftar Crew</span>
+                <span className="nso-v3-seg-count">{report.crews.length}</span>
+              </button>
+              <button type="button" role="tab" aria-selected={crewSubTab === 'behavior'} className={`nso-v3-seg-tab ${crewSubTab === 'behavior' ? 'active' : ''}`} onClick={() => setCrewSubTab('behavior')}>
+                <UserCheck size={14} />
+                <span>Behavior</span>
+                <span className="nso-v3-seg-count">{behaviorDoneCount}/{report.crews.length}</span>
+              </button>
             </div>
 
             {crewSubTab === 'list' ? (
-              <div className="crew-card-list">
-                {report.crews.length === 0 ? (
-                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>Belum ada crew. Klik &ldquo;+ Crew&rdquo; atau bagikan &ldquo;QR Peserta&rdquo;.</p>
-                ) : null}
-                {sortedCrews.map((crew) => {
-                  const fromParticipant = crew.createdSource === 'audience';
-                  const imageUrl = crew.photoUrl || crew.groomingPhotoUrl;
-                  const isOpen = Boolean(openCrewIds[crew.id]);
-                  return (
-                    <div className={`nso-v2-accordion ${isOpen ? 'is-open' : ''}`} key={crew.id}>
-                      <div className="nso-v2-accordion-head">
-                        <button
-                          type="button"
-                          className="nso-v2-accordion-trigger"
-                          aria-expanded={isOpen}
-                          onClick={() => setOpenCrewIds((prev) => ({ ...prev, [crew.id]: !isOpen }))}
-                        >
-                          {imageUrl ? (
-                            <img className="thumb" style={{ marginBottom: 0, width: 42, height: 42, flexShrink: 0 }} src={resolveDriveUrl(imageUrl)} alt={crew.name} />
-                          ) : (
-                            <div className="thumb empty-thumb" style={{ marginBottom: 0, width: 42, height: 42, flexShrink: 0 }}>Foto</div>
-                          )}
-                          <div style={{ minWidth: 0, textAlign: 'left' }}>
-                            <b style={{ display: 'block', fontSize: 13.5, color: '#0f172a' }}>{crew.name || 'Crew Baru'}</b>
-                            <small style={{ color: '#64748b', fontSize: 12 }}>
-                              {crew.nik || 'NIK kosong'} • {crew.level} • {fromParticipant ? 'Peserta' : 'Fasilitator'}
-                            </small>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          className="nso-v3-icon-btn"
-                          style={{ height: 30, fontSize: 11.5 }}
-                          onClick={() => setOpenCrewIds((prev) => ({ ...prev, [crew.id]: !isOpen }))}
-                        >
-                          {isOpen ? 'Tutup ▲' : 'Edit ▾'}
-                        </button>
-                      </div>
-                      {isOpen ? (
-                        <div className="nso-v2-accordion-body">
-                          <div className="grid grid-4">
-                            <Field label="Nama"><input value={crew.name} placeholder="NAMA LENGKAP" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, name: e.target.value.toUpperCase() } : c)) }))} /></Field>
-                            <Field label="NIK"><input value={crew.nik} placeholder="Contoh: 2024001" inputMode="numeric" pattern="[0-9]*" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, nik: e.target.value.replace(/\D/g, '') } : c)) }))} /></Field>
-                            <Field label="Level"><select value={crew.level} onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, level: e.target.value as any } : c)) }))}>{CREW_LEVELS.map((level) => <option key={level}>{level}</option>)}</select></Field>
-                            <div className="field">
-                              <label>Foto</label>
-                              {fromParticipant && imageUrl ? <span className="upload-status ok small-status">Dari peserta</span> : null}
-                              <ImageInput storeId={report.id} label={imageUrl ? 'Ganti Foto' : 'Upload Foto'} aspect="portrait" existingImageUrl={imageUrl} onUploaded={(urls) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, photoUrl: urls[0] } : c)) }))} />
-                            </div>
-                          </div>
-                          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                            <button
-                              type="button"
-                              className="nso-v3-icon-btn danger"
-                              onClick={() => {
-                                if (!confirm(`Hapus crew ${crew.name || 'ini'}?`)) return;
-                                patch((r) => ({ ...r, crews: r.crews.filter((c) => c.id !== crew.id), deletedCrewIds: [...(r.deletedCrewIds ?? []), crew.id] }));
-                              }}
-                            >
-                              Hapus Crew
-                            </button>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
+              <div className="nso-v3-btn-grid cols-2">
+                <button type="button" className="nso-v3-icon-btn blue" onClick={openAudienceQr}>
+                  <QrCode size={14} />
+                  <span>QR Peserta</span>
+                </button>
+                <button
+                  type="button"
+                  className="nso-v3-icon-btn primary"
+                  onClick={() => {
+                    const nextCrew = makeCrew();
+                    patch((r) => ({ ...r, crews: [...r.crews, nextCrew] }));
+                    setOpenCrewIds((prev) => ({ ...prev, [nextCrew.id]: true }));
+                  }}
+                >
+                  <UserPlus size={14} />
+                  <span>Tambah Crew</span>
+                </button>
               </div>
             ) : (
-              <div style={{ display: 'grid', gap: 10 }}>
-                {orderedBehaviorRows.length === 0 ? <p className="muted" style={{ margin: 0, fontSize: 13 }}>Belum ada crew.</p> : null}
+              <div className={`nso-v3-btn-grid ${orderedBehaviorRows.length > 0 ? 'cols-3' : 'cols-2'}`}>
+                <button type="button" className="nso-v3-icon-btn blue" onClick={openAudienceQr}>
+                  <QrCode size={14} />
+                  <span>QR Peserta</span>
+                </button>
+                {orderedBehaviorRows.length > 0 ? (
+                  <button
+                    type="button"
+                    className={`nso-v3-icon-btn ${allCrewsBehaviorOk ? '' : 'primary'}`}
+                    onClick={() => setAllCrewsBehaviorOk(!allCrewsBehaviorOk)}
+                  >
+                    {allCrewsBehaviorOk ? <RotateCcw size={14} /> : <CheckCheck size={14} />}
+                    <span>{allCrewsBehaviorOk ? 'Reset' : 'Semua OK'}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="nso-v3-icon-btn"
+                  onClick={() => {
+                    const anyOpen = orderedBehaviorRows.some((row) => openBehaviorIds[row.crewId]);
+                    setOpenBehaviorIds(anyOpen ? {} : Object.fromEntries(orderedBehaviorRows.map((row) => [row.crewId, true])));
+                  }}
+                >
+                  {orderedBehaviorRows.some((row) => openBehaviorIds[row.crewId]) ? <ChevronsUp size={14} /> : <ChevronsDown size={14} />}
+                  <span>{orderedBehaviorRows.some((row) => openBehaviorIds[row.crewId]) ? 'Tutup' : 'Buka'}</span>
+                </button>
+              </div>
+            )}
+
+            {crewSubTab === 'list' ? (
+              report.crews.length === 0 ? (
+                <p className="muted" style={{ margin: '4px 0', fontSize: 13 }}>Belum ada crew. Klik &ldquo;Tambah Crew&rdquo; atau bagikan &ldquo;QR Peserta&rdquo;.</p>
+              ) : (
+                <div className="nso-v3-crew-grid">
+                  {sortedCrews.map((crew) => {
+                    const fromParticipant = crew.createdSource === 'audience';
+                    const imageUrl = crew.photoUrl || crew.groomingPhotoUrl;
+                    const isOpen = Boolean(openCrewIds[crew.id]);
+                    const shortName = formatMinimalCrewName(crew.name, allCrewNames);
+                    return (
+                      <div className={`nso-v3-crew-card ${isOpen ? 'is-open' : ''}`} key={crew.id}>
+                        <div className="nso-v3-crew-mini">
+                          <button
+                            type="button"
+                            className="nso-v3-crew-trigger"
+                            aria-expanded={isOpen}
+                            title={crew.name || 'Crew Baru'}
+                            onClick={() => setOpenCrewIds((prev) => ({ ...prev, [crew.id]: !isOpen }))}
+                          >
+                            {imageUrl ? (
+                              <img className="nso-v3-avatar" src={resolveDriveUrl(imageUrl)} alt={crew.name} />
+                            ) : (
+                              <span className="nso-v3-avatar"><User size={15} /></span>
+                            )}
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <b className="nso-v3-crew-name">{shortName}</b>
+                              <span className="nso-v3-crew-sub">{crew.level}{crew.nik ? ` • ${crew.nik}` : ''}</span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            className="nso-v3-icon-btn square"
+                            style={{ width: 28, height: 28, borderRadius: 8 }}
+                            title={isOpen ? 'Tutup' : 'Edit crew'}
+                            aria-label={isOpen ? 'Tutup' : `Edit ${crew.name}`}
+                            onClick={() => setOpenCrewIds((prev) => ({ ...prev, [crew.id]: !isOpen }))}
+                          >
+                            {isOpen ? <ChevronUp size={13} /> : <Pencil size={12} />}
+                          </button>
+                        </div>
+                        {isOpen ? (
+                          <div className="nso-v2-accordion-body">
+                            <div className="grid grid-4">
+                              <Field label="Nama"><input value={crew.name} placeholder="NAMA LENGKAP" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, name: e.target.value.toUpperCase() } : c)) }))} /></Field>
+                              <Field label="NIK"><input value={crew.nik} placeholder="Contoh: 2024001" inputMode="numeric" pattern="[0-9]*" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, nik: e.target.value.replace(/\D/g, '') } : c)) }))} /></Field>
+                              <Field label="Level"><select value={crew.level} onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, level: e.target.value as any } : c)) }))}>{CREW_LEVELS.map((level) => <option key={level}>{level}</option>)}</select></Field>
+                              <div className="field">
+                                <label>Foto</label>
+                                {fromParticipant && imageUrl ? <span className="upload-status ok small-status">Dari peserta</span> : null}
+                                <ImageInput storeId={report.id} label={imageUrl ? 'Ganti Foto' : 'Upload Foto'} aspect="portrait" existingImageUrl={imageUrl} onUploaded={(urls) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, photoUrl: urls[0] } : c)) }))} />
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="nso-v3-icon-btn danger compact"
+                                onClick={() => {
+                                  if (!confirm(`Hapus crew ${crew.name || 'ini'}?`)) return;
+                                  patch((r) => ({ ...r, crews: r.crews.filter((c) => c.id !== crew.id), deletedCrewIds: [...(r.deletedCrewIds ?? []), crew.id] }));
+                                }}
+                              >
+                                <Trash2 size={13} />
+                                <span>Hapus Crew</span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : orderedBehaviorRows.length === 0 ? (
+              <p className="muted" style={{ margin: '4px 0', fontSize: 13 }}>Belum ada crew.</p>
+            ) : (
+              <div className="nso-v3-crew-grid">
                 {orderedBehaviorRows.map((row) => {
                   const c = crewById.get(row.crewId);
                   return (
@@ -1983,6 +2122,7 @@ export default function FacilitatorEditor() {
                       key={row.crewId}
                       row={row}
                       crewName={c?.name ?? '-'}
+                      shortName={formatMinimalCrewName(c?.name, allCrewNames)}
                       crewLevel={c?.level}
                       isOpen={Boolean(openBehaviorIds[row.crewId])}
                       onToggleOpen={() => setOpenBehaviorIds((prev) => ({ ...prev, [row.crewId]: !prev[row.crewId] }))}
@@ -1996,33 +2136,35 @@ export default function FacilitatorEditor() {
         ) : null}
 
         {/* ====================================================================
-            PHASE 3: TES CREW (Kept mounted via section-hidden so active timers NEVER reset!)
+            PHASE 3: TES CREW (Default 2 Slot; kept mounted so active timers NEVER reset!)
             ==================================================================== */}
         <section className={`card nso-v2-card ${activePhase === 'speed' ? '' : 'section-hidden'}`} id="crew-speed">
-          <div className="nso-v2-card-head">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
             <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Tes Crew</h2>
-            <div className="nso-v2-subtabs" style={{ padding: 3 }} aria-label="Mode tampilan slot">
+            <div className="nso-v3-seg-tabs cols-2 auto-width" style={{ minWidth: 164 }} aria-label="Mode tampilan slot">
               <button
                 type="button"
-                className={`nso-v2-subtab ${!parallelSlots ? 'active' : ''}`}
-                style={{ padding: '4px 10px', fontSize: 11.5 }}
+                className={`nso-v3-seg-tab ${!parallelSlots ? 'active' : ''}`}
+                style={{ height: 28, fontSize: 11.5, padding: '0 9px' }}
                 onClick={() => setParallelSlots(false)}
               >
-                1 Slot
+                <Square size={12} />
+                <span>1 Slot</span>
               </button>
               <button
                 type="button"
-                className={`nso-v2-subtab ${parallelSlots ? 'active' : ''}`}
-                style={{ padding: '4px 10px', fontSize: 11.5 }}
+                className={`nso-v3-seg-tab ${parallelSlots ? 'active' : ''}`}
+                style={{ height: 28, fontSize: 11.5, padding: '0 9px' }}
                 onClick={() => setParallelSlots(true)}
               >
-                2 Slot
+                <Columns2 size={12} />
+                <span>2 Slot</span>
               </button>
             </div>
           </div>
 
           {sortedCrews.length > 0 ? (
-            <div className="nso-v2-roster-strip" aria-label="Daftar crew">
+            <div className="nso-v3-roster-scroll" aria-label="Daftar crew">
               {sortedCrews.map((crew) => {
                 const row = speedRowByCrewId.get(crew.id);
                 const cOk = row ? isCashierOk(row) : false;
@@ -2037,7 +2179,7 @@ export default function FacilitatorEditor() {
                     onClick={() => loadCrewFromRoster(crew.id)}
                     title={`${crew.name} — Cashier: ${cOk ? 'OK' : 'Belum OK'}, Barista: ${bOk ? 'OK' : 'Belum OK'}`}
                   >
-                    <span>{(crew.name || 'Crew').split(' ')[0]}</span>
+                    <span>{formatMinimalCrewName(crew.name, allCrewNames)}</span>
                     <span className={`nso-v2-mini-tag ${cOk ? 'ok' : ''}`}>C{cOk ? '✓' : '·'}</span>
                     <span className={`nso-v2-mini-tag ${bOk ? 'ok' : ''}`}>B{bOk ? '✓' : '·'}</span>
                   </button>
@@ -2047,7 +2189,10 @@ export default function FacilitatorEditor() {
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <p className="muted" style={{ margin: 0, fontSize: 13 }}>Belum ada crew.</p>
-              <button type="button" className="nso-v3-icon-btn" onClick={() => setActivePhase('crew')}>Tambah di Fase 2 →</button>
+              <button type="button" className="nso-v3-icon-btn compact" onClick={() => setActivePhase('crew')}>
+                <UserPlus size={13} />
+                <span>Isi Crew</span>
+              </button>
             </div>
           )}
 
@@ -2076,31 +2221,46 @@ export default function FacilitatorEditor() {
         </section>
 
         {/* ====================================================================
-            PHASE 4: SIMULASI TEAM (LIVE MISSION CONTROL)
+            PHASE 4: SIMULASI TEAM (LIVE MISSION CONTROL + MINIMALIST CREW ROLES)
             ==================================================================== */}
         {activePhase === 'team' ? (
-          <section className="card nso-v2-card" id="team-speed" style={{ display: 'grid', gap: 12 }}>
-            <div className="nso-v2-card-head" style={{ marginBottom: 0 }}>
-              <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Simulasi Team</h2>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <section className="card nso-v2-card" id="team-speed" style={{ display: 'grid', gap: 10 }}>
+            <div style={{ display: 'grid', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Simulasi Team</h2>
+                <span className="nso-v2-code-chip">{report.speedGroups.length} klp</span>
+              </div>
+              <div className="nso-v3-btn-grid cols-2">
                 <button
                   type="button"
                   className={`nso-v3-icon-btn ${showQuickTeamProducts ? 'blue' : ''}`}
                   onClick={() => setShowQuickTeamProducts((v) => !v)}
                 >
-                  {showQuickTeamProducts ? 'Tutup Produk' : 'Produk & Export'}
+                  <Package size={14} />
+                  <span>{showQuickTeamProducts ? 'Tutup Produk' : 'Produk & Export'}</span>
                 </button>
-                <button type="button" className="nso-v3-icon-btn primary" onClick={addSpeedGroup}>+ Kelompok</button>
+                <button type="button" className="nso-v3-icon-btn primary" onClick={addSpeedGroup}>
+                  <Plus size={15} />
+                  <span>Kelompok</span>
+                </button>
               </div>
             </div>
 
             {showQuickTeamProducts ? (
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '10px 12px', borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc' }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>Alat Produk &amp; Export</span>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  <Link className="nso-v3-icon-btn" href={`/facilitator/${report.id}/products?back=team-speed`}>⚙ Master Produk</Link>
-                  <button type="button" className="nso-v3-icon-btn" disabled={Boolean(busyLabel)} onClick={() => void exportUsageExcel()}>Excel Pemakaian</button>
-                  <button type="button" className="nso-v3-icon-btn blue" disabled={Boolean(busyLabel)} onClick={() => void printProductList()}>PDF Voucher</button>
+              <div style={{ padding: 10, borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc', display: 'grid', gap: 8 }}>
+                <div className="nso-v3-btn-grid cols-3">
+                  <Link className="nso-v3-icon-btn compact" href={`/facilitator/${report.id}/products?back=team-speed`}>
+                    <Settings size={13} />
+                    <span>Master</span>
+                  </Link>
+                  <button type="button" className="nso-v3-icon-btn compact" disabled={Boolean(busyLabel)} onClick={() => void exportUsageExcel()}>
+                    <FileSpreadsheet size={13} />
+                    <span>Excel</span>
+                  </button>
+                  <button type="button" className="nso-v3-icon-btn blue compact" disabled={Boolean(busyLabel)} onClick={() => void printProductList()}>
+                    <Printer size={13} />
+                    <span>Voucher</span>
+                  </button>
                 </div>
               </div>
             ) : null}
@@ -2126,7 +2286,7 @@ export default function FacilitatorEditor() {
                         deleteSpeedGroup(group);
                       }}
                     >
-                      ✕
+                      <Trash2 size={12} />
                     </button>
                   </div>
                 );
@@ -2146,25 +2306,31 @@ export default function FacilitatorEditor() {
                   : (visibleTransactions[0]?.id ?? '');
 
               return (
-                <div className={`card group-card ${isTimerLive ? 'live' : ''}`} style={{ padding: 14, marginTop: 0, display: 'grid', gap: 12 }}>
-                  {/* Timer Controls + Mode Select */}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <div className={`card group-card ${isTimerLive ? 'live' : ''}`} style={{ padding: 12, marginTop: 0, display: 'grid', gap: 10 }}>
+                  {/* Symmetric Timer Controls + Compact Mode Select */}
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    <div className="nso-v3-btn-grid cols-2">
                       {isTimerLive ? (
-                        <button type="button" className="nso-v3-icon-btn danger" onClick={() => setGroupTimer(group.id, false)}>■ Stop Timer</button>
+                        <button type="button" className="nso-v3-icon-btn danger" onClick={() => setGroupTimer(group.id, false)}>
+                          <Square size={12} fill="currentColor" />
+                          <span>Stop Timer</span>
+                        </button>
                       ) : (
                         <button
                           type="button"
                           className="nso-v3-icon-btn primary"
                           disabled={!rolesComplete}
-                          style={!rolesComplete ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
                           title={!rolesComplete ? 'Lengkapi role crew terlebih dahulu' : 'Aktifkan timer customer'}
                           onClick={() => { setOpenGroupId(group.id); setGroupTimer(group.id, true); }}
                         >
-                          ▶ Mulai Timer
+                          <Play size={13} fill="currentColor" />
+                          <span>Mulai Timer</span>
                         </button>
                       )}
-                      <button type="button" className="nso-v3-icon-btn blue" onClick={() => openGroupQr(group)}>QR Customer</button>
+                      <button type="button" className="nso-v3-icon-btn blue" onClick={() => openGroupQr(group)}>
+                        <QrCode size={14} />
+                        <span>QR Customer</span>
+                      </button>
                     </div>
 
                     <select
@@ -2174,13 +2340,13 @@ export default function FacilitatorEditor() {
                         const mode = e.target.value;
                         updateGroup(group.id, { modeLabel: mode, roleComposition: buildRoleComposition(mode, group.roleAssignments) });
                       }}
-                      style={{ height: 34, padding: '0 10px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#ffffff', fontSize: 12, fontWeight: 700, color: '#0f172a' }}
+                      style={{ height: 34, padding: '0 10px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#ffffff', fontSize: 12, fontWeight: 700, color: '#0f172a', width: '100%' }}
                     >
                       {GROUP_MODES.map((mode) => <option key={mode}>{mode}</option>)}
                     </select>
                   </div>
 
-                  {/* Inline Clickable Role Chips (Always visible, 1-tap assign!) */}
+                  {/* Minimalist Compact Role Grid */}
                   <div style={{ display: 'grid', gap: 6 }}>
                     <InlineRoleChips
                       group={group}
@@ -2189,11 +2355,11 @@ export default function FacilitatorEditor() {
                       onGoToCrew={() => { setActivePhase('crew'); setCrewSubTab('list'); }}
                     />
                     {!rolesComplete && report.crews.length > 0 ? (
-                      <small style={{ color: '#b45309', fontSize: 11.5, fontWeight: 600 }}>Pilih semua role crew untuk mengaktifkan tombol Mulai Timer.</small>
+                      <small style={{ color: '#b45309', fontSize: 11, fontWeight: 600 }}>Pilih semua role crew untuk mengaktifkan Mulai Timer.</small>
                     ) : null}
                   </div>
 
-                  {/* All-Transactions Live Overview (Mission Control) */}
+                  {/* All-Transactions Live Overview */}
                   <div className="nso-v3-trx-list">
                     {visibleTransactions.map((trx, idx) => {
                       const isOpen = openTrxId === trx.id;
@@ -2207,33 +2373,33 @@ export default function FacilitatorEditor() {
                             aria-expanded={isOpen}
                             onClick={() => setOpenTrxIdByGroup((prev) => ({ ...prev, [group.id]: isOpen ? '' : trx.id }))}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
                               <span className={`nso-v3-trx-num ${trx.actualTime ? 'recorded' : ''}`}>T{idx + 1}</span>
                               <div style={{ minWidth: 0, flex: 1 }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                  <b style={{ fontSize: 13, color: '#0f172a' }}>Transaksi {trx.label || idx + 1}</b>
+                                  <b style={{ fontSize: 12.5, color: '#0f172a' }}>Transaksi {trx.label || idx + 1}</b>
                                   {isLearning ? <span className="nso-v2-mini-tag" style={{ background: '#eff6ff', color: '#1d4ed8' }}>Learning</span> : null}
                                   {isNonLearning ? <span className="nso-v2-mini-tag" style={{ background: '#fff7ed', color: '#c2410c' }}>Non Learning</span> : null}
                                 </div>
                                 {noteSnippet ? (
-                                  <div style={{ fontSize: 11.5, color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
+                                  <div style={{ fontSize: 11, color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 1 }}>
                                     {noteSnippet}
                                   </div>
                                 ) : null}
                               </div>
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                               <span
                                 style={{
                                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                                  fontSize: 13,
+                                  fontSize: 12.5,
                                   fontWeight: 800,
                                   color: trx.actualTime ? '#047857' : '#94a3b8'
                                 }}
                               >
                                 {trx.actualTime || '--:--'}
                               </span>
-                              <span style={{ fontSize: 11, color: '#64748b' }}>{isOpen ? '▲' : '▾'}</span>
+                              {isOpen ? <ChevronUp size={14} style={{ color: '#64748b' }} /> : <ChevronDown size={14} style={{ color: '#64748b' }} />}
                             </div>
                           </button>
 
@@ -2251,12 +2417,13 @@ export default function FacilitatorEditor() {
                                     {trx.actualTime ? (
                                       <button
                                         type="button"
-                                        className="nso-v3-icon-btn"
-                                        style={{ width: 38, height: 38, padding: 0 }}
+                                        className="nso-v3-icon-btn square"
+                                        style={{ width: 38, height: 38 }}
                                         title="Hapus waktu"
+                                        aria-label="Hapus waktu"
                                         onClick={() => updateTransaction(group, trx.id, { actualTime: '' })}
                                       >
-                                        ✕
+                                        <X size={14} />
                                       </button>
                                     ) : null}
                                   </div>
@@ -2310,7 +2477,10 @@ export default function FacilitatorEditor() {
                                 <div style={{ paddingTop: 10, borderTop: '1px solid #e2e8f0', display: 'grid', gap: 8 }}>
                                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                                     <b style={{ fontSize: 12.5, color: '#0f172a' }}>Produk ({trx.products.length})</b>
-                                    <button type="button" className="nso-v3-icon-btn soft-green" style={{ height: 30, fontSize: 11.5 }} onClick={() => addProduct(group, trx.id)}>+ Produk</button>
+                                    <button type="button" className="nso-v3-icon-btn soft-green compact" onClick={() => addProduct(group, trx.id)}>
+                                      <Plus size={13} />
+                                      <span>Produk</span>
+                                    </button>
                                   </div>
                                   {trx.products.map((prd) => (
                                     <div className="nso-v2-leftover-row" key={prd.id}>
@@ -2322,7 +2492,7 @@ export default function FacilitatorEditor() {
                                         />
                                       </div>
                                       <div className="nso-v2-qty-stepper">
-                                        <button type="button" onClick={() => updateProduct(group, trx.id, prd.id, { qty: Math.max(1, (prd.qty || 1) - 1) })}>−</button>
+                                        <button type="button" aria-label="Kurangi qty" onClick={() => updateProduct(group, trx.id, prd.id, { qty: Math.max(1, (prd.qty || 1) - 1) })}><Minus size={13} /></button>
                                         <input
                                           aria-label="Qty produk"
                                           inputMode="numeric"
@@ -2332,8 +2502,10 @@ export default function FacilitatorEditor() {
                                             updateProduct(group, trx.id, prd.id, { qty: raw ? Math.max(1, Number(raw)) : 1 });
                                           }}
                                         />
-                                        <button type="button" onClick={() => updateProduct(group, trx.id, prd.id, { qty: (prd.qty || 1) + 1 })}>+</button>
-                                        <button type="button" className="nso-v3-icon-btn danger" style={{ height: 32, padding: '0 9px' }} onClick={() => deleteProduct(group, trx.id, prd.id)}>✕</button>
+                                        <button type="button" aria-label="Tambah qty" onClick={() => updateProduct(group, trx.id, prd.id, { qty: (prd.qty || 1) + 1 })}><Plus size={13} /></button>
+                                        <button type="button" className="nso-v3-icon-btn danger square" style={{ width: 32, height: 32 }} onClick={() => deleteProduct(group, trx.id, prd.id)} aria-label="Hapus produk">
+                                          <Trash2 size={13} />
+                                        </button>
                                       </div>
                                     </div>
                                   ))}
@@ -2345,8 +2517,9 @@ export default function FacilitatorEditor() {
                       );
                     })}
 
-                    <button type="button" className="nso-v3-add-dashed" onClick={() => addTransactionToGroup(group.id)}>
-                      + Tambah Transaksi
+                    <button type="button" className="nso-v3-add-dashed" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }} onClick={() => addTransactionToGroup(group.id)}>
+                      <PlusCircle size={15} />
+                      <span>Tambah Transaksi</span>
                     </button>
                   </div>
                 </div>
@@ -2356,57 +2529,63 @@ export default function FacilitatorEditor() {
         ) : null}
 
         {/* ====================================================================
-            PHASE 5: PENUTUP (1. FOTO -> 2. SUMMARY & CEK -> 3. SISA)
+            PHASE 5: EVIDENCE (1. FOTO -> 2. SUMMARY & CEK -> 3. SISA)
             ==================================================================== */}
         {activePhase === 'closing' ? (
-          <section className="card nso-v2-card" id="closing">
-            <div className="nso-v2-card-head">
-              <div className="nso-v2-subtabs" role="tablist" aria-label="Submenu Penutup">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={closingSubTab === 'photos'}
-                  className={`nso-v2-subtab ${closingSubTab === 'photos' ? 'active' : ''}`}
-                  onClick={() => setClosingSubTab('photos')}
-                >
-                  Foto <span className="nso-v2-count-pill">{totalPhotosCount}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={closingSubTab === 'summary'}
-                  className={`nso-v2-subtab ${closingSubTab === 'summary' ? 'active' : ''}`}
-                  onClick={() => setClosingSubTab('summary')}
-                >
-                  Summary &amp; Cek
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={closingSubTab === 'leftover'}
-                  className={`nso-v2-subtab ${closingSubTab === 'leftover' ? 'active' : ''}`}
-                  onClick={() => setClosingSubTab('leftover')}
-                >
-                  Sisa <span className="nso-v2-count-pill">{leftoverCount}</span>
-                </button>
-              </div>
+          <section className="card nso-v2-card" id="closing" style={{ display: 'grid', gap: 12 }}>
+            <div className="nso-v3-seg-tabs cols-3" role="tablist" aria-label="Submenu Evidence">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={closingSubTab === 'photos'}
+                className={`nso-v3-seg-tab ${closingSubTab === 'photos' ? 'active' : ''}`}
+                onClick={() => setClosingSubTab('photos')}
+              >
+                <Camera size={14} />
+                <span>Foto</span>
+                <span className="nso-v3-seg-count">{totalPhotosCount}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={closingSubTab === 'summary'}
+                className={`nso-v3-seg-tab ${closingSubTab === 'summary' ? 'active' : ''}`}
+                onClick={() => setClosingSubTab('summary')}
+              >
+                <ClipboardList size={14} />
+                <span>Summary</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={closingSubTab === 'leftover'}
+                className={`nso-v3-seg-tab ${closingSubTab === 'leftover' ? 'active' : ''}`}
+                onClick={() => setClosingSubTab('leftover')}
+              >
+                <Package size={14} />
+                <span>Sisa</span>
+                <span className="nso-v3-seg-count">{leftoverCount}</span>
+              </button>
             </div>
 
             {/* SUB-TAB 1: FOTO */}
             {closingSubTab === 'photos' ? (
               <div className="nso-v2-photo-panel">
-                <div className="nso-v2-photo-buckets" role="tablist" aria-label="Kategori Foto">
-                  <button type="button" className={`nso-v2-bucket-btn ${photoBucket === 'doc' ? 'active' : ''}`} onClick={() => setPhotoBucket('doc')}>
+                <div className="nso-v3-bucket-grid" role="tablist" aria-label="Kategori Foto">
+                  <button type="button" className={`nso-v3-bucket ${photoBucket === 'doc' ? 'active' : ''}`} onClick={() => setPhotoBucket('doc')}>
+                    <Images size={16} />
                     <b>Dokumentasi</b>
-                    <small>{report.documentationPhotos.length} foto • 1:1</small>
+                    <small>{report.documentationPhotos.length} • 1:1</small>
                   </button>
-                  <button type="button" className={`nso-v2-bucket-btn ${photoBucket === 'layout' ? 'active' : ''}`} onClick={() => setPhotoBucket('layout')}>
-                    <b>Layout Counter</b>
-                    <small>{report.layoutCounterPhotos.length} foto • 3:4</small>
+                  <button type="button" className={`nso-v3-bucket ${photoBucket === 'layout' ? 'active' : ''}`} onClick={() => setPhotoBucket('layout')}>
+                    <LayoutGrid size={16} />
+                    <b>Layout</b>
+                    <small>{report.layoutCounterPhotos.length} • 3:4</small>
                   </button>
-                  <button type="button" className={`nso-v2-bucket-btn ${photoBucket === 'planogram' ? 'active' : ''}`} onClick={() => setPhotoBucket('planogram')}>
+                  <button type="button" className={`nso-v3-bucket ${photoBucket === 'planogram' ? 'active' : ''}`} onClick={() => setPhotoBucket('planogram')}>
+                    <Grid3x3 size={16} />
                     <b>Planogram</b>
-                    <small>{report.planogramPhotos.length} foto • 3:4</small>
+                    <small>{report.planogramPhotos.length} • 3:4</small>
                   </button>
                 </div>
 
@@ -2455,32 +2634,40 @@ export default function FacilitatorEditor() {
             {closingSubTab === 'summary' ? (
               <div id="summary" style={{ display: 'grid', gap: 12 }}>
                 <div style={{ padding: 12, borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc', display: 'grid', gap: 10 }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <b style={{ fontSize: 13.5, color: '#0f172a' }}>Checklist Kesiapan</b>
-                      <span
-                        className="nso-v2-mini-tag"
-                        style={
-                          readinessIssues.length === 0
-                            ? { background: '#dcfce7', color: '#15803d', padding: '3px 8px', fontSize: 11 }
-                            : { background: '#fef3c7', color: '#b45309', padding: '3px 8px', fontSize: 11 }
-                        }
-                      >
-                        {readinessIssues.length === 0 ? 'Semua OK' : `${readinessIssues.length} belum OK`}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                      <button
-                        type="button"
-                        className={`nso-v3-icon-btn ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
-                        onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
-                      >
-                        {report.readinessChecklistEnabled ? 'Link ON' : 'Link OFF'}
-                      </button>
-                      <button type="button" className="nso-v3-icon-btn blue" onClick={openChecklistQr}>QR</button>
-                      <Link className="nso-v3-icon-btn" href={`/checklist/${report.audienceToken}`} target="_blank">Buka</Link>
-                      <Link className="nso-v3-icon-btn primary" href={`/facilitator/${report.id}/checklist`}>Setting</Link>
-                    </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <b style={{ fontSize: 13.5, color: '#0f172a' }}>Checklist Kesiapan</b>
+                    <span
+                      className="nso-v2-mini-tag"
+                      style={
+                        readinessIssues.length === 0
+                          ? { background: '#dcfce7', color: '#15803d', padding: '3px 8px', fontSize: 11 }
+                          : { background: '#fef3c7', color: '#b45309', padding: '3px 8px', fontSize: 11 }
+                      }
+                    >
+                      {readinessIssues.length === 0 ? 'Semua OK' : `${readinessIssues.length} belum OK`}
+                    </span>
+                  </div>
+                  <div className="nso-v3-btn-grid cols-4">
+                    <button
+                      type="button"
+                      className={`nso-v3-icon-btn compact ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
+                      onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
+                    >
+                      <Power size={13} />
+                      <span>{report.readinessChecklistEnabled ? 'ON' : 'OFF'}</span>
+                    </button>
+                    <button type="button" className="nso-v3-icon-btn blue compact" onClick={openChecklistQr}>
+                      <QrCode size={13} />
+                      <span>QR</span>
+                    </button>
+                    <Link className="nso-v3-icon-btn compact" href={`/checklist/${report.audienceToken}`} target="_blank">
+                      <ExternalLink size={13} />
+                      <span>Buka</span>
+                    </Link>
+                    <Link className="nso-v3-icon-btn primary compact" href={`/facilitator/${report.id}/checklist`}>
+                      <Settings size={13} />
+                      <span>Setting</span>
+                    </Link>
                   </div>
                   {readinessIssues.length > 0 ? (
                     <div className="readiness-issue-box" style={{ margin: 0 }}>
@@ -2489,19 +2676,19 @@ export default function FacilitatorEditor() {
                   ) : null}
                 </div>
 
-                {/* Compact Expand-on-Tap Summary List (Replaces 16 stacked textareas) */}
+                {/* Compact Expand-on-Tap Summary List */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <b style={{ fontSize: 13.5, color: '#0f172a' }}>Summary ({report.summaryItems.length} poin)</b>
                   <button
                     type="button"
-                    className="nso-v3-icon-btn"
-                    style={{ height: 30, fontSize: 11.5 }}
+                    className="nso-v3-icon-btn compact"
                     onClick={() => {
                       const anyOpen = report.summaryItems.some((item) => openSummaryIds[item.id]);
                       setOpenSummaryIds(anyOpen ? {} : Object.fromEntries(report.summaryItems.map((item) => [item.id, true])));
                     }}
                   >
-                    {report.summaryItems.some((item) => openSummaryIds[item.id]) ? 'Tutup Semua' : 'Buka Semua'}
+                    {report.summaryItems.some((item) => openSummaryIds[item.id]) ? <ChevronsUp size={13} /> : <ChevronsDown size={13} />}
+                    <span>{report.summaryItems.some((item) => openSummaryIds[item.id]) ? 'Tutup' : 'Buka'}</span>
                   </button>
                 </div>
 
@@ -2518,10 +2705,12 @@ export default function FacilitatorEditor() {
                           aria-expanded={isOpen}
                           onClick={() => setOpenSummaryIds((prev) => ({ ...prev, [item.id]: !isOpen }))}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                            <span style={{ color: filled ? '#059669' : '#94a3b8', fontWeight: 900, fontSize: 13 }}>
-                              {filled ? '✓' : '○'}
-                            </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: 1 }}>
+                            {filled ? (
+                              <CheckCircle2 size={15} style={{ color: '#059669', flexShrink: 0 }} />
+                            ) : (
+                              <Circle size={15} style={{ color: '#cbd5e1', flexShrink: 0 }} />
+                            )}
                             <div style={{ minWidth: 0, flex: 1 }}>
                               <b style={{ display: 'block', fontSize: 13, color: '#0f172a' }}>{item.jenis}</b>
                               {preview ? (
@@ -2531,9 +2720,7 @@ export default function FacilitatorEditor() {
                               ) : null}
                             </div>
                           </div>
-                          <span style={{ fontSize: 11.5, fontWeight: 700, color: '#2563eb', flexShrink: 0 }}>
-                            {isOpen ? 'Tutup ▲' : 'Edit ▾'}
-                          </span>
+                          {isOpen ? <ChevronUp size={15} style={{ color: '#2563eb', flexShrink: 0 }} /> : <ChevronDown size={15} style={{ color: '#64748b', flexShrink: 0 }} />}
                         </button>
                         {isOpen ? (
                           <div className="nso-v3-summary-editor">
@@ -2574,41 +2761,49 @@ export default function FacilitatorEditor() {
 
             {/* SUB-TAB 3: SISA PRODUK */}
             {closingSubTab === 'leftover' ? (
-              <div id="leftover" style={{ display: 'grid', gap: 12 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div id="leftover" style={{ display: 'grid', gap: 10 }}>
+                <div style={{ display: 'grid', gap: 8 }}>
                   <b style={{ fontSize: 13.5, color: '#0f172a' }}>Sisa Produk ({leftoverCount})</b>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  <div className="nso-v3-btn-grid cols-3">
                     <button
                       type="button"
-                      className={`nso-v3-icon-btn ${report.leftoverInputEnabled ? 'soft-green' : ''}`}
+                      className={`nso-v3-icon-btn compact ${report.leftoverInputEnabled ? 'soft-green' : ''}`}
                       onClick={() => patch((r) => ({ ...r, leftoverInputEnabled: !r.leftoverInputEnabled }))}
                     >
-                      {report.leftoverInputEnabled ? 'Link ON' : 'Link OFF'}
+                      <Power size={13} />
+                      <span>{report.leftoverInputEnabled ? 'Link ON' : 'Link OFF'}</span>
                     </button>
-                    <button type="button" className="nso-v3-icon-btn blue" onClick={openLeftoverQr}>QR Sisa</button>
-                    <Link className="nso-v3-icon-btn" href={`/leftover/${report.audienceToken}`} target="_blank">Buka</Link>
+                    <button type="button" className="nso-v3-icon-btn blue compact" onClick={openLeftoverQr}>
+                      <QrCode size={13} />
+                      <span>QR Sisa</span>
+                    </button>
+                    <Link className="nso-v3-icon-btn compact" href={`/leftover/${report.audienceToken}`} target="_blank">
+                      <ExternalLink size={13} />
+                      <span>Buka</span>
+                    </Link>
                   </div>
                 </div>
 
                 {/* Master Data Quick Search */}
                 <div className="nso-v2-search-box" style={{ marginBottom: 0 }}>
-                  <div className="nso-v2-search-head">
-                    <label htmlFor="nso-leftover-master-search">Tambah dari Master Produk</label>
-                    <div className="nso-v2-cat-pills">
-                      {(['ALL', 'Beverage', 'Kitchen', 'Grocery'] as const).map((cat) => (
+                  <div className="nso-v3-btn-grid cols-4" style={{ marginBottom: 8 }}>
+                    {(['ALL', 'Beverage', 'Kitchen', 'Grocery'] as const).map((cat) => {
+                      const CatIcon = cat === 'ALL' ? Layers : cat === 'Beverage' ? Coffee : cat === 'Kitchen' ? Utensils : ShoppingBag;
+                      return (
                         <button
                           type="button"
                           key={cat}
-                          className={`nso-v2-cat-pill ${leftoverCategoryFilter === cat ? 'active' : ''}`}
+                          className={`nso-v3-icon-btn compact ${leftoverCategoryFilter === cat ? 'primary' : ''}`}
                           onClick={() => setLeftoverCategoryFilter(cat)}
                         >
-                          {cat === 'ALL' ? 'Semua' : cat}
+                          <CatIcon size={12} />
+                          <span>{cat === 'ALL' ? 'Semua' : cat}</span>
                         </button>
-                      ))}
-                    </div>
+                      );
+                    })}
                   </div>
                   <div className="nso-v2-search-input-wrap">
-                    <span aria-hidden="true" style={{ color: '#64748b' }}>⌕</span>
+                    <Search size={14} style={{ color: '#64748b', flexShrink: 0 }} />
                     <input
                       id="nso-leftover-master-search"
                       type="search"
@@ -2627,7 +2822,9 @@ export default function FacilitatorEditor() {
                       }}
                     />
                     {leftoverSearchQuery ? (
-                      <button type="button" className="nso-v3-icon-btn" style={{ height: 26, fontSize: 11 }} onClick={() => setLeftoverSearchQuery('')}>✕</button>
+                      <button type="button" className="nso-v3-icon-btn square" style={{ width: 26, height: 26 }} onClick={() => setLeftoverSearchQuery('')} aria-label="Hapus pencarian">
+                        <X size={13} />
+                      </button>
                     ) : null}
                   </div>
 
@@ -2652,8 +2849,9 @@ export default function FacilitatorEditor() {
                                 {existingLine ? ` • Qty: ${existingLine.qty || 0}` : ''}
                               </small>
                             </div>
-                            <span className={`nso-v3-icon-btn ${existingLine ? 'soft-green' : 'primary'}`} style={{ height: 26, fontSize: 11 }}>
-                              {existingLine ? '+1' : '+ Tambah'}
+                            <span className={`nso-v3-icon-btn compact ${existingLine ? 'soft-green' : 'primary'}`}>
+                              <Plus size={12} />
+                              <span>{existingLine ? '1' : 'Tambah'}</span>
                             </span>
                           </button>
                         );
@@ -2661,10 +2859,10 @@ export default function FacilitatorEditor() {
                       {leftoverSearchQuery.trim() && leftoverSearchResults.length === 0 ? (
                         <button type="button" className="nso-v2-suggestion-item" onClick={() => addManualLeftover(leftoverSearchQuery)}>
                           <div>
-                            <b>+ Tambah manual &ldquo;{leftoverSearchQuery.trim()}&rdquo;</b>
+                            <b>Tambah manual &ldquo;{leftoverSearchQuery.trim()}&rdquo;</b>
                             <small>Tidak ada di master data</small>
                           </div>
-                          <span className="nso-v3-icon-btn blue" style={{ height: 26, fontSize: 11 }}>Manual</span>
+                          <span className="nso-v3-icon-btn blue compact"><Plus size={12} /><span>Manual</span></span>
                         </button>
                       ) : null}
                     </div>
@@ -2680,7 +2878,7 @@ export default function FacilitatorEditor() {
                     const isEditing = editingLeftoverId === item.id;
                     return (
                       <div className="nso-v2-leftover-row" key={item.id}>
-                        <div style={{ flex: 1, minWidth: 200 }}>
+                        <div style={{ flex: 1, minWidth: 180 }}>
                           {isEditing ? (
                             <ProductSelect
                               master={productMaster}
@@ -2699,16 +2897,17 @@ export default function FacilitatorEditor() {
                             />
                           ) : (
                             <div>
-                              <b style={{ fontSize: 13.5, color: '#0f172a' }}>{item.product || 'Produk belum dipilih'}</b>
-                              <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+                              <b style={{ fontSize: 13, color: '#0f172a' }}>{item.product || 'Produk belum dipilih'}</b>
+                              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
                                 {item.category || '-'} • {item.article || '-'} • {item.source === 'crew' ? 'Crew' : 'Fasilitator'}
                               </div>
                             </div>
                           )}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                          <button type="button" className="nso-v3-icon-btn" style={{ height: 32, fontSize: 11 }} onClick={() => setEditingLeftoverId(isEditing ? null : item.id)}>
-                            {isEditing ? 'Selesai' : 'Ganti'}
+                          <button type="button" className="nso-v3-icon-btn compact" onClick={() => setEditingLeftoverId(isEditing ? null : item.id)}>
+                            {isEditing ? <Check size={12} /> : <RefreshCw size={12} />}
+                            <span>{isEditing ? 'Selesai' : 'Ganti'}</span>
                           </button>
                           <div className="nso-v2-qty-stepper">
                             <button
@@ -2723,7 +2922,7 @@ export default function FacilitatorEditor() {
                                 }))
                               }
                             >
-                              −
+                              <Minus size={13} />
                             </button>
                             <input
                               aria-label="Qty sisa"
@@ -2761,13 +2960,14 @@ export default function FacilitatorEditor() {
                                 }))
                               }
                             >
-                              +
+                              <Plus size={13} />
                             </button>
                           </div>
                           <button
                             type="button"
-                            className="nso-v3-icon-btn danger"
-                            style={{ height: 32, padding: '0 9px' }}
+                            className="nso-v3-icon-btn danger square"
+                            style={{ width: 32, height: 32 }}
+                            aria-label={`Hapus ${item.product}`}
                             onClick={() => {
                               if (!confirm(`Hapus sisa produk "${item.product}"?`)) return;
                               patch((r) => ({
@@ -2777,7 +2977,7 @@ export default function FacilitatorEditor() {
                               }));
                             }}
                           >
-                            ✕
+                            <Trash2 size={13} />
                           </button>
                         </div>
                       </div>
@@ -2799,7 +2999,10 @@ export default function FacilitatorEditor() {
                 <p className="eyebrow" style={{ marginBottom: 2 }}>QR Live</p>
                 <h2 style={{ margin: 0, fontSize: 17, color: '#0f172a' }}>{report.storeName}</h2>
               </div>
-              <button type="button" className="nso-v3-icon-btn" onClick={() => setShowQrHub(false)}>✕ Tutup</button>
+              <button type="button" className="nso-v3-icon-btn compact" onClick={() => setShowQrHub(false)}>
+                <X size={14} />
+                <span>Tutup</span>
+              </button>
             </div>
 
             <div style={{ display: 'grid', gap: 8 }}>
@@ -2809,18 +3012,27 @@ export default function FacilitatorEditor() {
                   <div style={{ fontSize: 11.5, color: '#64748b' }}>Input profil &amp; foto crew</div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <Link className="nso-v3-icon-btn" href={`/audience/${report.audienceToken}`} target="_blank">Buka</Link>
-                  <button type="button" className="nso-v3-icon-btn primary" onClick={() => { setShowQrHub(false); openAudienceQr(); }}>QR</button>
+                  <Link className="nso-v3-icon-btn compact" href={`/audience/${report.audienceToken}`} target="_blank">
+                    <ExternalLink size={13} />
+                    <span>Buka</span>
+                  </Link>
+                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openAudienceQr(); }}>
+                    <QrCode size={13} />
+                    <span>QR</span>
+                  </button>
                 </div>
               </div>
 
               <div className="nso-v2-hub-row">
                 <div>
                   <b style={{ fontSize: 13, color: '#0f172a' }}>2. QR Timer Customer {selectedSpeedGroup ? `(${selectedSpeedGroup.title})` : ''}</b>
-                  <div style={{ fontSize: 11.5, color: '#64748b' }}>{activeGroup ? `Aktif: ${activeGroup.title}` : 'Aktifkan di Fase 4'}</div>
+                  <div style={{ fontSize: 11.5, color: '#64748b' }}>{activeGroup ? `Aktif: ${activeGroup.title}` : 'Aktifkan di Team'}</div>
                 </div>
                 {selectedSpeedGroup ? (
-                  <button type="button" className="nso-v3-icon-btn primary" onClick={() => { setShowQrHub(false); openGroupQr(selectedSpeedGroup); }}>QR</button>
+                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openGroupQr(selectedSpeedGroup); }}>
+                    <QrCode size={13} />
+                    <span>QR</span>
+                  </button>
                 ) : null}
               </div>
 
@@ -2830,10 +3042,14 @@ export default function FacilitatorEditor() {
                   <div style={{ fontSize: 11.5, color: '#64748b' }}>Link {report.readinessChecklistEnabled ? 'Aktif' : 'Nonaktif'}</div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className={`nso-v3-icon-btn ${report.readinessChecklistEnabled ? 'soft-green' : ''}`} onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}>
-                    {report.readinessChecklistEnabled ? 'ON' : 'OFF'}
+                  <button type="button" className={`nso-v3-icon-btn compact ${report.readinessChecklistEnabled ? 'soft-green' : ''}`} onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}>
+                    <Power size={13} />
+                    <span>{report.readinessChecklistEnabled ? 'ON' : 'OFF'}</span>
                   </button>
-                  <button type="button" className="nso-v3-icon-btn primary" onClick={() => { setShowQrHub(false); openChecklistQr(); }}>QR</button>
+                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openChecklistQr(); }}>
+                    <QrCode size={13} />
+                    <span>QR</span>
+                  </button>
                 </div>
               </div>
 
@@ -2843,10 +3059,14 @@ export default function FacilitatorEditor() {
                   <div style={{ fontSize: 11.5, color: '#64748b' }}>Link {report.leftoverInputEnabled ? 'Aktif' : 'Nonaktif'}</div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className={`nso-v3-icon-btn ${report.leftoverInputEnabled ? 'soft-green' : ''}`} onClick={() => patch((r) => ({ ...r, leftoverInputEnabled: !r.leftoverInputEnabled }))}>
-                    {report.leftoverInputEnabled ? 'ON' : 'OFF'}
+                  <button type="button" className={`nso-v3-icon-btn compact ${report.leftoverInputEnabled ? 'soft-green' : ''}`} onClick={() => patch((r) => ({ ...r, leftoverInputEnabled: !r.leftoverInputEnabled }))}>
+                    <Power size={13} />
+                    <span>{report.leftoverInputEnabled ? 'ON' : 'OFF'}</span>
                   </button>
-                  <button type="button" className="nso-v3-icon-btn primary" onClick={() => { setShowQrHub(false); openLeftoverQr(); }}>QR</button>
+                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openLeftoverQr(); }}>
+                    <QrCode size={13} />
+                    <span>QR</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -2863,12 +3083,18 @@ export default function FacilitatorEditor() {
                 <p className="eyebrow" style={{ marginBottom: 2 }}>Kelengkapan Laporan</p>
                 <h2 style={{ margin: 0, fontSize: 17, color: '#0f172a' }}>{progress.percent}% ({progress.completed}/{progress.total})</h2>
               </div>
-              <button type="button" className="nso-v3-icon-btn" onClick={() => setShowProgressModal(false)}>✕ Tutup</button>
+              <button type="button" className="nso-v3-icon-btn compact" onClick={() => setShowProgressModal(false)}>
+                <X size={14} />
+                <span>Tutup</span>
+              </button>
             </div>
             <div style={{ display: 'grid', gap: 6, maxHeight: '55vh', overflowY: 'auto' }}>
               {progress.checks.map((item) => (
                 <button key={item.label} type="button" className={`nso-v2-progress-item ${item.ok ? 'done' : 'missing'}`} onClick={() => jumpToItem(item)}>
-                  <span>{item.ok ? '✓' : '○'} {item.label}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    {item.ok ? <CheckCircle2 size={14} style={{ color: '#059669' }} /> : <Circle size={14} style={{ color: '#d97706' }} />}
+                    <span>{item.label}</span>
+                  </span>
                   <span style={{ color: item.ok ? '#059669' : '#2563eb', fontWeight: 800, fontSize: 11.5 }}>{item.ok ? 'OK' : 'Isi →'}</span>
                 </button>
               ))}
@@ -2913,7 +3139,7 @@ function PhotoBucketPanel({
       </div>
       {photos.length === 0 ? (
         <div style={{ padding: 22, borderRadius: 12, border: '1.5px dashed #cbd5e1', background: '#f8fafc', textAlign: 'center', color: '#64748b', fontSize: 12.5 }}>
-          Belum ada foto. Klik &ldquo;+ Tambah Foto&rdquo; di atas.
+          Belum ada foto. Klik tombol Camera atau Gallery di atas.
         </div>
       ) : (
         <div className="photo-list">
@@ -2926,14 +3152,14 @@ function PhotoBucketPanel({
                   <ImageInput storeId={storeId} label="Crop" aspect={aspect} existingImageUrl={photo} editOnly onUploaded={(urls) => onReplace(index, urls[0])} />
                   <button
                     type="button"
-                    className="nso-v3-icon-btn danger"
-                    style={{ height: 32, padding: '0 9px', fontSize: 11 }}
+                    className="nso-v3-icon-btn danger compact"
                     onClick={() => {
                       if (!confirm('Hapus foto ini?')) return;
                       onDelete(index);
                     }}
                   >
-                    Hapus
+                    <Trash2 size={12} />
+                    <span>Hapus</span>
                   </button>
                 </div>
               </div>

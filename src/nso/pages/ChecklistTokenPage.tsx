@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from '@nso/routerShim';
+import { Filter, Printer, Search, X } from 'lucide-react';
 import { findReportByToken, saveReport } from '@nso/lib/localStore';
 import {
   applyReadinessToSummary,
@@ -341,7 +342,10 @@ export default function StoreReadinessChecklistPage() {
           </div>
         </div>
         <div className="nso-v3-topbar-actions">
-          <button className="nso-v3-icon-btn blue" type="button" onClick={() => window.print()}>Print PDF</button>
+          <button className="nso-v3-icon-btn blue" type="button" onClick={() => window.print()}>
+            <Printer size={14} />
+            <span>PDF</span>
+          </button>
         </div>
       </header>
 
@@ -380,7 +384,7 @@ export default function StoreReadinessChecklistPage() {
 
           <div className="nso-v3-checklist-bar">
             <div className="nso-v3-checklist-search">
-              <span aria-hidden="true" style={{ color: '#64748b' }}>⌕</span>
+              <Search size={15} style={{ color: '#64748b', flexShrink: 0 }} />
               <input
                 type="search"
                 value={searchQuery}
@@ -388,7 +392,9 @@ export default function StoreReadinessChecklistPage() {
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
               {searchQuery ? (
-                <button type="button" className="nso-v3-icon-btn" style={{ height: 24, padding: '0 6px', fontSize: 11 }} onClick={() => setSearchQuery('')}>✕</button>
+                <button type="button" className="nso-v3-icon-btn square" style={{ width: 26, height: 26 }} onClick={() => setSearchQuery('')} aria-label="Hapus pencarian">
+                  <X size={13} />
+                </button>
               ) : null}
             </div>
             <button
@@ -396,7 +402,8 @@ export default function StoreReadinessChecklistPage() {
               className={`nso-v3-icon-btn ${onlyPending ? 'primary' : ''}`}
               onClick={() => setOnlyPending((v) => !v)}
             >
-              {onlyPending ? `✓ Belum OK (${summary.pending})` : `Hanya Belum OK (${summary.pending})`}
+              <Filter size={14} />
+              <span>Belum OK ({summary.pending})</span>
             </button>
           </div>
         </section>
