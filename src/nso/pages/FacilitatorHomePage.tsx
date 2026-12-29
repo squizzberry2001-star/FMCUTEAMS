@@ -165,10 +165,14 @@ export default function FacilitatorHome() {
       const ref = doc(firebaseDb, 'settings', 'globalUsers');
       await setDoc(ref, { users: arrayUnion({ nik: cleanNik, name: cleanName }) }, { merge: true });
 
-      const raw = localStorage.getItem('nso-regional-bestie-extra-users');
-      const users = raw ? JSON.parse(raw) : [];
-      users.push({ nik: cleanNik, name: cleanName });
-      localStorage.setItem('nso-regional-bestie-extra-users', JSON.stringify(users));
+      try {
+        const raw = localStorage.getItem('nso-regional-bestie-extra-users');
+        const users = raw ? JSON.parse(raw) : [];
+        users.push({ nik: cleanNik, name: cleanName });
+        localStorage.setItem('nso-regional-bestie-extra-users', JSON.stringify(users));
+      } catch {
+        // Ignore localStorage quota warning; NIK is already saved to Firebase Firestore above
+      }
 
       setNewNikInput('');
       setNewNikNameInput('');

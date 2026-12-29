@@ -5,7 +5,7 @@ import { NsoLink as Link } from '@nso/routerShim';
 import { useParams } from '@nso/routerShim';
 import { AppHeader } from '@nso/components/AppHeader';
 import { Field } from '@nso/components/Field';
-import { getReport, saveReport } from '@nso/lib/localStore';
+import { getReport, saveReport, evictNsoLocalStorageReports } from '@nso/lib/localStore';
 import { loadRemoteReport, remoteDb, upsertRemoteReport } from '@nso/lib/remoteStore';
 import { makeSpeedGroup, makeTransaction, syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { uid } from '@nso/lib/normalize';
@@ -276,7 +276,13 @@ export default function ProductAdminPage() {
         productMaster: report.productMaster,
         updatedAt: new Date().toISOString()
       };
-      localStorage.setItem('nso_global_template', JSON.stringify(templateData));
+      const serialized = JSON.stringify(templateData);
+      try {
+        localStorage.setItem('nso_global_template', serialized);
+      } catch {
+        evictNsoLocalStorageReports(report.id, 0);
+        localStorage.setItem('nso_global_template', serialized);
+      }
       alert('Template bawaan berhasil disimpan! Semua report NSO baru akan menggunakan produk dan kelompok ini.');
     } catch (e) {
       alert('Gagal menyimpan template: ' + String(e));
