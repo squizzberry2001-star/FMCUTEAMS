@@ -35,6 +35,8 @@ type StoreRow = {
   storeKey: string;
   audienceToken: string;
   accessCode?: string;
+  facilitator?: string;
+  facilitator2?: string;
   updatedAt: string;
   reportData?: ReportData;
 };
@@ -69,13 +71,15 @@ function storesCollectionRef() {
   return collection(firebaseDb, STORES_COLLECTION);
 }
 
-function rowToHistory(row: StoreRow) {
+function rowToHistory(row: StoreRow): StoreHistoryItem {
   return {
     id: row.id,
     storeName: row.storeName,
     storeKey: row.storeKey,
     audienceToken: row.audienceToken,
     accessCode: normalizedPin(row.accessCode),
+    facilitator: text(row.facilitator || row.reportData?.general?.facilitator),
+    facilitator2: text(row.facilitator2 || row.reportData?.general?.facilitator2),
     updatedAt: row.updatedAt
   };
 }
@@ -87,6 +91,8 @@ function docToRow(id: string, data: DocumentData | undefined): StoreRow | null {
   const storeName = text(data.storeName || reportData?.storeName);
   const storeKey = text(data.storeKey || reportData?.storeKey || reportData?.general?.storeCode || storeName);
   const audienceToken = text(data.audienceToken || reportData?.audienceToken);
+  const facilitator = text(data.facilitator || reportData?.general?.facilitator);
+  const facilitator2 = text(data.facilitator2 || reportData?.general?.facilitator2);
   const updatedAt = text(data.updatedAt || reportData?.updatedAt) || nowIso();
   if (!storeId || !storeName || !audienceToken) return null;
   return {
@@ -95,6 +101,8 @@ function docToRow(id: string, data: DocumentData | undefined): StoreRow | null {
     storeKey: storeKey || normalizeStoreName(storeName),
     audienceToken,
     accessCode: normalizedPin(data.accessCode || reportData?.accessCode),
+    facilitator,
+    facilitator2,
     updatedAt,
     reportData: reportData ? normalizeReport({ ...reportData, id: storeId, storeName, storeKey: storeKey || reportData.storeKey, audienceToken, updatedAt }) : undefined
   };
@@ -435,6 +443,8 @@ function buildStoreEnvelope(cleanedForFirestore: ReportData) {
     storeKey: cleanedForFirestore.storeKey || normalizeStoreName(cleanedForFirestore.storeName),
     audienceToken: cleanedForFirestore.audienceToken,
     accessCode: normalizedPin(cleanedForFirestore.accessCode),
+    facilitator: text(cleanedForFirestore.general?.facilitator),
+    facilitator2: text(cleanedForFirestore.general?.facilitator2),
     updatedAt: cleanedForFirestore.updatedAt,
     reportData: cleanedForFirestore
   };

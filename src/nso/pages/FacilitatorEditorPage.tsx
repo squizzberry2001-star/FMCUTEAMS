@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
 import {
   ArrowLeft,
@@ -9,6 +9,8 @@ import {
   CheckCheck,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ChevronsDown,
   ChevronsUp,
@@ -26,6 +28,7 @@ import {
   Images,
   Layers,
   LayoutGrid,
+  Loader2,
   MessageSquarePlus,
   Minimize2,
   Minus,
@@ -51,7 +54,9 @@ import {
   UserPlus,
   Users,
   Utensils,
-  X
+  X,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { PinAccessModal } from '@nso/components/PinAccessModal';
@@ -75,7 +80,11 @@ import {
   SpeedMetric
 } from '@nso/lib/types';
 import { getReport, saveReport } from '@nso/lib/localStore';
-import { convex, loadRemoteReport, mergeRemoteAudienceData, subscribeReport, upsertRemoteReport } from '@nso/lib/remoteStore';
+import { convex, loadRemoteReport, mergeRemoteAudienceData, subscribeReport, uploadMedia, upsertRemoteReport } from '@nso/lib/remoteStore';
+
+const PhotoEditModal = lazy(() =>
+  import('../../components/visit/PhotoEditModal').then((m) => ({ default: m.PhotoEditModal }))
+);
 import { buildRoleComposition, makeCrew, makeSpeedGroup, makeTransaction, roleSlotsForMode, syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { msToTimer, normalizeStoreName, uid } from '@nso/lib/normalize';
 import { calculateSuggestPosition, formatStandard, ICE_TEA_STANDARD_MS, isBaristaOk, isCashierOk, KSK_STANDARD_MS, timerClassName, timerTextToMs } from '@nso/lib/evaluation';
@@ -3265,6 +3274,12 @@ export default function FacilitatorEditor() {
   );
 }
 
+async function dataUrlToImageFile(dataUrl: string, filename: string): Promise<File> {
+  const response = await fetch(dataUrl);
+  const blob = await response.blob();
+  return new File([blob], filename, { type: blob.type || 'image/jpeg' });
+}
+
 function PhotoBucketPanel({
   id,
   title,
@@ -3284,6 +3299,63 @@ function PhotoBucketPanel({
   onReplace: (index: number, url: string) => void;
   onDelete: (index: number) => void;
 }) {
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const [zoomed, setZoomed] = useState(false);
+
+  const shortBadge = title.toLowerCase().includes('layout')
+    ? 'Layout'
+    : title.toLowerCase().includes('planogram')
+      ? 'Planogram'
+      : 'Dokumentasi';
+
+  useEffect(() => {
+    if (previewIndex === null) return;
+    setZoomed(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewIndex(null);
+      else if (e.key === 'ArrowLeft') setPreviewIndex((curr) => (curr !== null && curr > 0 ? curr - 1 : curr));
+      else if (e.key === 'ArrowRight') setPreviewIndex((curr) => (curr !== null && curr < photos.length - 1 ? curr + 1 : curr));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewIndex, photos.length]);
+
+  async function handleSaveEditedPhoto(index: number, editedDataUrl: string) {
+    setEditingIndex(null);
+    if (!editedDataUrl) return;
+    if (!editedDataUrl.startsWith('data:image')) {
+      onReplace(index, editedDataUrl);
+      return;
+    }
+    setUploadingIndex(index);
+    try {
+      const file = await dataUrlToImageFile(editedDataUrl, `nso-edit-${Date.now()}.jpg`);
+      const uploadedUrl = await uploadMedia(file, storeId);
+      if (!uploadedUrl || uploadedUrl.length < 10) throw new Error('URL hasil upload foto kosong.');
+      onReplace(index, uploadedUrl);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Gagal menyimpan hasil edit foto.');
+    } finally {
+      setUploadingIndex(null);
+    }
+  }
+
+  const editingPhotoUrl =
+    editingIndex !== null && photos[editingIndex]
+      ? photos[editingIndex].includes('drive.google.com/uc?export=view&id=')
+        ? resolveDriveUrl(photos[editingIndex])
+        : photos[editingIndex]
+      : '';
+
+  const previewPhotoUrl =
+    previewIndex !== null && photos[previewIndex]
+      ? photos[previewIndex].includes('drive.google.com/uc?export=view&id=')
+        ? resolveDriveUrl(photos[previewIndex])
+        : photos[previewIndex]
+      : '';
+
   return (
     <div id={id} style={{ display: 'grid', gap: 12 }}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -3293,36 +3365,178 @@ function PhotoBucketPanel({
         </div>
         <ImageInput storeId={storeId} label="+ Tambah Foto" multiple aspect={aspect} onUploaded={onAdd} />
       </div>
+
       {photos.length === 0 ? (
         <div style={{ padding: 22, borderRadius: 12, border: '1.5px dashed #cbd5e1', background: '#f8fafc', textAlign: 'center', color: '#64748b', fontSize: 12.5 }}>
           Belum ada foto. Klik tombol Camera atau Gallery di atas.
         </div>
       ) : (
-        <div className="photo-list">
+        <div className="nso-v3-photo-grid">
           {photos.map((photo, index) => {
             const displayUrl = photo.includes('drive.google.com/uc?export=view&id=') ? resolveDriveUrl(photo) : photo;
+            const isSavingThis = uploadingIndex === index;
             return (
-              <div className="photo-card" key={`${photo}-${index}`} style={{ background: '#ffffff', borderColor: '#e2e8f0' }}>
-                <img src={displayUrl} alt={title} style={aspect === 'square' ? { aspectRatio: '1/1' } : undefined} />
-                <div className="photo-card-actions" style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <ImageInput storeId={storeId} label="Crop" aspect={aspect} existingImageUrl={photo} editOnly onUploaded={(urls) => onReplace(index, urls[0])} />
-                  <button
-                    type="button"
-                    className="nso-v3-icon-btn danger compact"
-                    onClick={() => {
-                      if (!confirm('Hapus foto ini?')) return;
-                      onDelete(index);
-                    }}
-                  >
-                    <Trash2 size={12} />
-                    <span>Hapus</span>
-                  </button>
-                </div>
+              <div className={`nso-v3-photo-tile ${aspect === 'square' ? 'square' : ''}`} key={`${photo}-${index}`}>
+                <button
+                  type="button"
+                  className="nso-v3-photo-tap"
+                  onClick={() => setPreviewIndex(index)}
+                  title="Klik untuk perbesar foto"
+                  aria-label={`Perbesar foto ${index + 1}`}
+                >
+                  <img src={displayUrl} alt={`${title} ${index + 1}`} />
+                </button>
+
+                <button
+                  type="button"
+                  className="nso-v3-photo-corner-btn edit"
+                  disabled={isSavingThis}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingIndex(index);
+                  }}
+                  title="Edit foto"
+                  aria-label={`Edit foto ${index + 1}`}
+                >
+                  <Pencil size={14} strokeWidth={2.3} />
+                </button>
+
+                <button
+                  type="button"
+                  className="nso-v3-photo-corner-btn delete"
+                  disabled={isSavingThis}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!confirm('Hapus foto ini?')) return;
+                    if (previewIndex === index) setPreviewIndex(null);
+                    onDelete(index);
+                  }}
+                  title="Hapus foto"
+                  aria-label={`Hapus foto ${index + 1}`}
+                >
+                  <Trash2 size={14} strokeWidth={2.3} />
+                </button>
+
+                {isSavingThis ? (
+                  <div className="nso-v3-photo-saving">
+                    <Loader2 size={20} className="ct-spin" />
+                    <span>Menyimpan...</span>
+                  </div>
+                ) : null}
               </div>
             );
           })}
         </div>
       )}
+
+      {/* Full-Screen Image Lightbox (Click-to-Zoom) */}
+      {previewIndex !== null && previewPhotoUrl ? (
+        <div className="nso-v3-lightbox" role="dialog" aria-modal="true" aria-label={`Preview ${title}`} onClick={() => setPreviewIndex(null)}>
+          <div className="nso-v3-lightbox-head" onClick={(e) => e.stopPropagation()}>
+            <div className="nso-v3-lightbox-title">
+              <b>{title}</b>
+              <span>Foto {previewIndex + 1} dari {photos.length}</span>
+            </div>
+            <div className="nso-v3-lightbox-actions">
+              <button
+                type="button"
+                className="nso-v3-lb-btn square"
+                onClick={() => setZoomed((v) => !v)}
+                title={zoomed ? 'Perkecil' : 'Perbesar'}
+                aria-label={zoomed ? 'Perkecil gambar' : 'Perbesar gambar'}
+              >
+                {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
+              </button>
+              <button
+                type="button"
+                className="nso-v3-lb-btn"
+                onClick={() => {
+                  const targetIdx = previewIndex;
+                  setPreviewIndex(null);
+                  setEditingIndex(targetIdx);
+                }}
+              >
+                <Pencil size={14} />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
+                className="nso-v3-lb-btn square"
+                onClick={() => setPreviewIndex(null)}
+                aria-label="Tutup preview"
+              >
+                <X size={17} />
+              </button>
+            </div>
+          </div>
+
+          <div className="nso-v3-lightbox-stage" onClick={() => setPreviewIndex(null)}>
+            <img
+              src={previewPhotoUrl}
+              alt={`${title} ${previewIndex + 1}`}
+              className={`nso-v3-lightbox-img ${zoomed ? 'zoomed' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomed((v) => !v);
+              }}
+            />
+          </div>
+
+          {photos.length > 1 && previewIndex > 0 ? (
+            <button
+              type="button"
+              className="nso-v3-lb-nav prev"
+              aria-label="Foto sebelumnya"
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomed(false);
+                setPreviewIndex((curr) => (curr !== null && curr > 0 ? curr - 1 : curr));
+              }}
+            >
+              <ChevronLeft size={20} />
+            </button>
+          ) : null}
+
+          {photos.length > 1 && previewIndex < photos.length - 1 ? (
+            <button
+              type="button"
+              className="nso-v3-lb-nav next"
+              aria-label="Foto berikutnya"
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomed(false);
+                setPreviewIndex((curr) => (curr !== null && curr < photos.length - 1 ? curr + 1 : curr));
+              }}
+            >
+              <ChevronRight size={20} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Full Photo Editor Modal (Crop, Rotate 90°, Markup/Coretan, Ganti Foto) */}
+      {editingIndex !== null && editingPhotoUrl ? (
+        <Suspense
+          fallback={
+            <div className="nso-v3-lightbox" style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+              <Loader2 size={26} className="ct-spin" />
+              <span style={{ fontSize: 13, fontWeight: 700 }}>Membuka editor foto...</span>
+            </div>
+          }
+        >
+          <PhotoEditModal
+            photo={{ id: `nso-${id}-${editingIndex}`, photoUrl: editingPhotoUrl, caption: title, timestamp: '', gpsLocation: '' }}
+            index={editingIndex}
+            isCa={false}
+            badgeLabel={shortBadge}
+            onSave={(updated) => {
+              const targetIdx = editingIndex;
+              void handleSaveEditedPhoto(targetIdx, updated.photoUrl);
+            }}
+            onClose={() => setEditingIndex(null)}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

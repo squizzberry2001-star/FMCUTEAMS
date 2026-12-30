@@ -349,6 +349,8 @@ export function upsertHistory(report: ReportData) {
     storeKey: report.storeKey,
     audienceToken: report.audienceToken,
     accessCode: normalizeStoredPin(report.accessCode),
+    facilitator: String(report.general?.facilitator ?? '').trim(),
+    facilitator2: String(report.general?.facilitator2 ?? '').trim(),
     updatedAt: report.updatedAt,
   });
   saveHistory(items);

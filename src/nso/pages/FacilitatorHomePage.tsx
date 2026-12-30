@@ -1,7 +1,7 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Cloud, FileText, FolderOpen, KeyRound, LockOpen, Plus, RefreshCw, Save, Shuffle, Trash2, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, Check, Cloud, FileText, FolderOpen, KeyRound, LockOpen, Plus, RefreshCw, Save, Shuffle, Trash2, User, UserPlus, X } from 'lucide-react';
 import { PinAccessModal } from '@nso/components/PinAccessModal';
 import { createBlankReport } from '@nso/lib/reportDefaults';
 import { deleteReport, getHistory, saveReport, saveHistory, getReport } from '@nso/lib/localStore';
@@ -128,7 +128,9 @@ export default function FacilitatorHome() {
     return items.filter(
       (item) =>
         item.storeName.toLowerCase().includes(q) ||
-        (item.storeKey || '').toLowerCase().includes(q)
+        (item.storeKey || '').toLowerCase().includes(q) ||
+        (item.facilitator || '').toLowerCase().includes(q) ||
+        (item.facilitator2 || '').toLowerCase().includes(q)
     );
   }, [items, historySearch]);
 
@@ -641,7 +643,7 @@ export default function FacilitatorHome() {
               type="search"
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
-              placeholder="Cari store..."
+              placeholder="Cari store / fasilitator..."
               style={{ width: 'min(220px, 100%)', minHeight: 34, padding: '6px 10px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 12.5, background: '#f8fafc' }}
             />
           </div>
@@ -659,7 +661,12 @@ export default function FacilitatorHome() {
               </div>
             ) : null}
 
-            {!loadingHistory && filteredHistory.map((item) => (
+            {!loadingHistory && filteredHistory.map((item) => {
+              const localFallback = !item.facilitator ? getReport(item.id) : null;
+              const fac1 = (item.facilitator || localFallback?.general?.facilitator || '').trim();
+              const fac2 = (item.facilitator2 || localFallback?.general?.facilitator2 || '').trim();
+              const facilitatorLabel = [fac1, fac2].filter(Boolean).join(' & ');
+              return (
               <div
                 key={item.id}
                 style={{
@@ -676,8 +683,13 @@ export default function FacilitatorHome() {
               >
                 <div style={{ minWidth: 0, flex: '1 1 180px' }}>
                   <div style={{ fontSize: 13.5, fontWeight: 800, color: '#0f172a' }}>{item.storeName}</div>
-                  <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
-                    Update: {formatHistoryDate(item.updatedAt)}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 8px', fontSize: 11.5, color: '#64748b', marginTop: 3 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: facilitatorLabel ? '#334155' : '#94a3b8', fontWeight: facilitatorLabel ? 700 : 600 }}>
+                      <User size={11} style={{ color: '#059669', flexShrink: 0 }} />
+                      <span>{facilitatorLabel || 'Fasilitator belum diisi'}</span>
+                    </span>
+                    <span style={{ color: '#cbd5e1' }}>•</span>
+                    <span>Update: {formatHistoryDate(item.updatedAt)}</span>
                   </div>
                 </div>
                 <div className="nso-v3-btn-grid cols-3" style={{ flex: '1 1 220px', maxWidth: 280 }}>
@@ -707,7 +719,8 @@ export default function FacilitatorHome() {
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       </div>

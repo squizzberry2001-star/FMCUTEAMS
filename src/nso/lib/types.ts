@@ -266,5 +266,7 @@ export interface StoreHistoryItem {
   storeKey: string;
   audienceToken: string;
   accessCode?: string;
+  facilitator?: string;
+  facilitator2?: string;
   updatedAt: string;
 }

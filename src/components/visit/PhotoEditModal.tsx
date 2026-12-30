@@ -22,6 +22,7 @@ interface PhotoEditModalProps {
   photo: EvidencePhoto;
   index: number;
   isCa: boolean;
+  badgeLabel?: string;
   onSave: (updated: { photoUrl: string; caption: string; isFreshReplacement?: boolean }) => void;
   onClose: () => void;
 }
@@ -53,6 +54,7 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   photo,
   index,
   isCa,
+  badgeLabel,
   onSave,
   onClose,
 }) => {
@@ -690,8 +692,8 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   return (
     <div className="fixed inset-0 z-[999999] bg-slate-950 text-white flex flex-col w-full h-full animate-in fade-in select-none touch-none">
       {/* 1. TOP APP BAR (LIQUID GLASS FLOATING HEADER) */}
-      <header className="h-14 sm:h-16 px-3 sm:px-6 bg-slate-900/90 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-3 shrink-0 z-30">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="min-h-14 sm:min-h-16 pt-[env(safe-area-inset-top,0px)] px-3 sm:px-6 bg-slate-900/95 border-b border-white/10 flex items-center justify-between gap-3 shrink-0 z-30">
+        <div className="flex items-center gap-2.5 min-w-0 py-2">
           <button
             type="button"
             onClick={onClose}
@@ -706,7 +708,7 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
                 Edit Foto #{index + 1}
               </h2>
               <span className="text-[10px] sm:text-xs font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
-                {isCa ? 'Hasil CA' : 'Temuan Lapangan'}
+                {badgeLabel || (isCa ? 'Hasil CA' : 'Temuan Lapangan')}
               </span>
             </div>
             <p className="text-[10px] text-slate-400 font-medium truncate hidden sm:block">
