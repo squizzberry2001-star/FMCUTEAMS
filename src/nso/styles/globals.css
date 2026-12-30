@@ -11142,3 +11142,37 @@ table.app-table td {
 .nso-v3-lb-nav.next {
   right: 12px;
 }
+
+/* Single Photo Tile Layout for Cover & Crew Cards */
+.nso-v3-single-photo-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.nso-v3-single-tile {
+  width: 140px;
+  flex-shrink: 0;
+}
+
+.nso-v3-single-tile.cover {
+  width: 164px;
+  aspect-ratio: 4 / 3;
+}
+
+.nso-v3-single-tile.crew {
+  width: 118px;
+  aspect-ratio: 3 / 4;
+}
+
+.nso-v3-single-photo-side {
+  flex: 1;
+  min-width: 170px;
+  display: grid;
+  gap: 8px;
+}

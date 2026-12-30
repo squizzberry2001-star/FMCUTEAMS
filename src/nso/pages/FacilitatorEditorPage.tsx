@@ -1993,18 +1993,26 @@ export default function FacilitatorEditor() {
               </>
             )}
 
-            {/* Cover Photo Card (Always accessible in 1 tap) */}
-            <div className="field">
-              <label>Foto Cover</label>
-              <div className="cover-upload-box" style={{ background: '#f8fafc', borderColor: '#e2e8f0' }}>
+            {/* Cover Photo Card (Edit, Hapus, Perbesar + Upload) */}
+            <div className="nso-v3-gap-group">
+              <span className="nso-v3-gap-heading">Foto Cover</span>
+              <div className="nso-v3-single-photo-wrap">
                 {report.general.coverPhotoUrl ? (
-                  <img src={resolveDriveUrl(report.general.coverPhotoUrl)} alt="Cover" className="cover-thumb" />
+                  <SinglePhotoTile
+                    photoUrl={report.general.coverPhotoUrl}
+                    title={`Foto Cover — ${report.storeName}`}
+                    badgeLabel="Cover Store"
+                    storeId={report.id}
+                    variant="cover"
+                    onReplace={(nextUrl) => patch((r) => ({ ...r, general: { ...r.general, coverPhotoUrl: nextUrl } }))}
+                    onDelete={() => patch((r) => ({ ...r, general: { ...r.general, coverPhotoUrl: '' } }))}
+                  />
                 ) : (
-                  <div className="cover-thumb empty">Belum Upload</div>
+                  <div className="cover-thumb empty" style={{ width: 130, height: 96, borderRadius: 12 }}>Belum Upload</div>
                 )}
-                <div>
+                <div className="nso-v3-single-photo-side">
                   <div className={`upload-status ${report.general.coverPhotoUrl ? 'ok' : ''}`}>
-                    {report.general.coverPhotoUrl ? 'Cover sudah diupload' : 'Cover belum diupload'}
+                    {report.general.coverPhotoUrl ? 'Cover siap • Tap foto untuk perbesar' : 'Cover belum diupload'}
                   </div>
                   <ImageInput
                     highRes
@@ -2129,14 +2137,59 @@ export default function FacilitatorEditor() {
                         </div>
                         {isOpen ? (
                           <div className="nso-v2-accordion-body">
-                            <div className="grid grid-4">
+                            <div className="grid grid-3">
                               <Field label="Nama"><input value={crew.name} placeholder="NAMA LENGKAP" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, name: e.target.value.toUpperCase() } : c)) }))} /></Field>
                               <Field label="NIK"><input value={crew.nik} placeholder="Contoh: 2024001" inputMode="numeric" pattern="[0-9]*" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, nik: e.target.value.replace(/\D/g, '') } : c)) }))} /></Field>
                               <Field label="Level"><select value={crew.level} onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, level: e.target.value as any } : c)) }))}>{CREW_LEVELS.map((level) => <option key={level}>{level}</option>)}</select></Field>
-                              <div className="field">
-                                <label>Foto</label>
-                                {fromParticipant && imageUrl ? <span className="upload-status ok small-status">Dari peserta</span> : null}
-                                <ImageInput storeId={report.id} label={imageUrl ? 'Ganti Foto' : 'Upload Foto'} aspect="portrait" existingImageUrl={imageUrl} onUploaded={(urls) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, photoUrl: urls[0] } : c)) }))} />
+                            </div>
+                            <div className="nso-v3-gap-group">
+                              <span className="nso-v3-gap-heading">Foto Crew</span>
+                              <div className="nso-v3-single-photo-wrap">
+                                {imageUrl ? (
+                                  <SinglePhotoTile
+                                    photoUrl={imageUrl}
+                                    title={`Foto Crew — ${crew.name || 'Crew'}`}
+                                    badgeLabel="Foto Crew"
+                                    storeId={report.id}
+                                    variant="crew"
+                                    onReplace={(nextUrl) =>
+                                      patch((r) => ({
+                                        ...r,
+                                        crews: r.crews.map((c) =>
+                                          c.id === crew.id ? { ...c, photoUrl: nextUrl, groomingPhotoUrl: nextUrl } : c
+                                        ),
+                                      }))
+                                    }
+                                    onDelete={() =>
+                                      patch((r) => ({
+                                        ...r,
+                                        crews: r.crews.map((c) =>
+                                          c.id === crew.id ? { ...c, photoUrl: '', groomingPhotoUrl: '' } : c
+                                        ),
+                                      }))
+                                    }
+                                  />
+                                ) : null}
+                                <div className="nso-v3-single-photo-side">
+                                  {fromParticipant && imageUrl ? (
+                                    <span className="upload-status ok small-status">Dari peserta • Tap foto untuk perbesar</span>
+                                  ) : imageUrl ? (
+                                    <span className="upload-status ok small-status">Foto siap • Tap foto untuk perbesar</span>
+                                  ) : null}
+                                  <ImageInput
+                                    storeId={report.id}
+                                    label={imageUrl ? 'Ganti Foto' : 'Upload Foto'}
+                                    aspect="portrait"
+                                    onUploaded={(urls) =>
+                                      patch((r) => ({
+                                        ...r,
+                                        crews: r.crews.map((c) =>
+                                          c.id === crew.id ? { ...c, photoUrl: urls[0], groomingPhotoUrl: urls[0] } : c
+                                        ),
+                                      }))
+                                    }
+                                  />
+                                </div>
                               </div>
                             </div>
                             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
@@ -3278,6 +3331,188 @@ async function dataUrlToImageFile(dataUrl: string, filename: string): Promise<Fi
   const response = await fetch(dataUrl);
   const blob = await response.blob();
   return new File([blob], filename, { type: blob.type || 'image/jpeg' });
+}
+
+function SinglePhotoTile({
+  photoUrl,
+  title,
+  badgeLabel,
+  storeId,
+  variant,
+  onReplace,
+  onDelete,
+}: {
+  photoUrl: string;
+  title: string;
+  badgeLabel: string;
+  storeId: string;
+  variant: 'cover' | 'crew';
+  onReplace: (nextUrl: string) => void;
+  onDelete: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
+
+  const displayUrl =
+    (photoUrl.includes('drive.google.com/uc?export=view&id=') ? resolveDriveUrl(photoUrl) : photoUrl) || photoUrl;
+
+  useEffect(() => {
+    if (!previewOpen) return;
+    setZoomed(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewOpen]);
+
+  async function handleSaveEdited(editedDataUrl: string) {
+    setEditing(false);
+    if (!editedDataUrl) return;
+    if (!editedDataUrl.startsWith('data:image')) {
+      onReplace(editedDataUrl);
+      return;
+    }
+    setUploading(true);
+    try {
+      const file = await dataUrlToImageFile(editedDataUrl, `nso-${variant}-${Date.now()}.jpg`);
+      const uploadedUrl = await uploadMedia(file, storeId);
+      if (!uploadedUrl || uploadedUrl.length < 10) throw new Error('URL hasil upload foto kosong.');
+      onReplace(uploadedUrl);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Gagal menyimpan hasil edit foto.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <>
+      <div className={`nso-v3-photo-tile nso-v3-single-tile ${variant}`}>
+        <button
+          type="button"
+          className="nso-v3-photo-tap"
+          onClick={() => setPreviewOpen(true)}
+          title="Klik untuk perbesar foto"
+          aria-label={`Perbesar ${title}`}
+        >
+          <img src={displayUrl} alt={title} />
+        </button>
+
+        <button
+          type="button"
+          className="nso-v3-photo-corner-btn edit"
+          disabled={uploading}
+          onClick={(e) => {
+            e.stopPropagation();
+            setEditing(true);
+          }}
+          title="Edit foto"
+          aria-label={`Edit ${title}`}
+        >
+          <Pencil size={14} strokeWidth={2.3} />
+        </button>
+
+        <button
+          type="button"
+          className="nso-v3-photo-corner-btn delete"
+          disabled={uploading}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!confirm(`Hapus ${title}?`)) return;
+            setPreviewOpen(false);
+            onDelete();
+          }}
+          title="Hapus foto"
+          aria-label={`Hapus ${title}`}
+        >
+          <Trash2 size={14} strokeWidth={2.3} />
+        </button>
+
+        {uploading ? (
+          <div className="nso-v3-photo-saving">
+            <Loader2 size={20} className="ct-spin" />
+            <span>Menyimpan...</span>
+          </div>
+        ) : null}
+      </div>
+
+      {previewOpen ? (
+        <div className="nso-v3-lightbox" role="dialog" aria-modal="true" aria-label={`Preview ${title}`} onClick={() => setPreviewOpen(false)}>
+          <div className="nso-v3-lightbox-head" onClick={(e) => e.stopPropagation()}>
+            <div className="nso-v3-lightbox-title">
+              <b>{title}</b>
+              <span>Tap gambar untuk {zoomed ? 'perkecil' : 'perbesar'}</span>
+            </div>
+            <div className="nso-v3-lightbox-actions">
+              <button
+                type="button"
+                className="nso-v3-lb-btn square"
+                onClick={() => setZoomed((v) => !v)}
+                title={zoomed ? 'Perkecil' : 'Perbesar'}
+                aria-label={zoomed ? 'Perkecil gambar' : 'Perbesar gambar'}
+              >
+                {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
+              </button>
+              <button
+                type="button"
+                className="nso-v3-lb-btn"
+                onClick={() => {
+                  setPreviewOpen(false);
+                  setEditing(true);
+                }}
+              >
+                <Pencil size={14} />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
+                className="nso-v3-lb-btn square"
+                onClick={() => setPreviewOpen(false)}
+                aria-label="Tutup preview"
+              >
+                <X size={17} />
+              </button>
+            </div>
+          </div>
+
+          <div className="nso-v3-lightbox-stage" onClick={() => setPreviewOpen(false)}>
+            <img
+              src={displayUrl}
+              alt={title}
+              className={`nso-v3-lightbox-img ${zoomed ? 'zoomed' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomed((v) => !v);
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {editing ? (
+        <Suspense
+          fallback={
+            <div className="nso-v3-lightbox" style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+              <Loader2 size={26} className="ct-spin" />
+              <span style={{ fontSize: 13, fontWeight: 700 }}>Membuka editor foto...</span>
+            </div>
+          }
+        >
+          <PhotoEditModal
+            photo={{ id: `nso-${variant}-${storeId}`, photoUrl: displayUrl, caption: title, timestamp: '', gpsLocation: '' }}
+            index={0}
+            isCa={false}
+            badgeLabel={badgeLabel}
+            onSave={(updated) => void handleSaveEdited(updated.photoUrl)}
+            onClose={() => setEditing(false)}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
 }
 
 function PhotoBucketPanel({
