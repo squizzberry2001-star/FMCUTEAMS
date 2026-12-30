@@ -314,6 +314,7 @@ export default function FacilitatorHome() {
   }, []);
 
   function revealSecretPanel() {
+    if (showSecretAuthModal || showSecretPanel) return;
     if (secretTapResetTimerRef.current !== null) {
       window.clearTimeout(secretTapResetTimerRef.current);
     }
@@ -741,7 +742,9 @@ export default function FacilitatorHome() {
           role="dialog"
           aria-modal="true"
           aria-label="Akses Panel Superuser NSO"
-          onClick={() => !secretAuthLoading && setShowSecretAuthModal(false)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !secretAuthLoading) setShowSecretAuthModal(false);
+          }}
         >
           <form
             className="modal-card pin-access-card"
@@ -790,22 +793,22 @@ export default function FacilitatorHome() {
           }}
         >
           <div className="modal-card secret-code-panel" onClick={(event) => event.stopPropagation()}>
-            <div className="section-header compact-header">
-              <div>
-                <p className="eyebrow">Panel Rahasia</p>
+            <div className="nso-v3-modal-head" style={{ marginBottom: 12 }}>
+              <div className="nso-v3-modal-title">
+                <span className="nso-v3-modal-eyebrow">Panel Rahasia</span>
                 <h2>Kode History Store</h2>
               </div>
               <button
-                className="nso-v3-icon-btn compact"
+                className="nso-v3-icon-btn square"
                 type="button"
+                aria-label="Tutup panel rahasia"
                 onClick={() => {
                   setShowSecretPanel(false);
                   setEditingPinItemId(null);
                   setShowAddNikForm(false);
                 }}
               >
-                <X size={14} />
-                <span>Tutup</span>
+                <X size={16} />
               </button>
             </div>
             {secretPanelNotice ? <p className="notice" style={{ marginBottom: 12 }}>{secretPanelNotice}</p> : null}
