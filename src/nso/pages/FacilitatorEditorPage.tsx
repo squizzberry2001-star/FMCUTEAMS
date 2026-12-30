@@ -519,17 +519,23 @@ function ProductSelect({ master, value, onChange }: { master: ProductMasterItem[
   const grocery = filtered.filter((item) => item.category === 'Grocery');
 
   return (
-    <div className="product-search-select">
-      <div className="product-search-row">
-        <span aria-hidden="true">⌕</span>
+    <div className="nso-v3-ps-wrap">
+      <div className="nso-v3-ps-search">
+        <Search size={14} className="nso-v3-ps-ico" />
         <input
           type="search"
           value={query}
           placeholder="Cari nama produk / kode artikel..."
           onChange={(event) => setQuery(event.target.value)}
         />
+        {query ? (
+          <button type="button" className="nso-v3-ps-clear" aria-label="Hapus pencarian" onClick={() => setQuery('')}>
+            <X size={12} />
+          </button>
+        ) : null}
       </div>
       <select
+        className="nso-v3-slot-select nso-v3-ps-select"
         value={selected?.id ?? ''}
         onChange={(event) => {
           const item = master.find((option) => option.id === event.target.value);
@@ -545,15 +551,16 @@ function ProductSelect({ master, value, onChange }: { master: ProductMasterItem[
         {grocery.length ? <optgroup label="Grocery">{grocery.map((item) => <option key={item.id} value={item.id}>{productDisplayName(item)}</option>)}</optgroup> : null}
       </select>
       {normalizedQuery && filtered.length ? (
-        <div className="product-suggestion-list">
+        <div className="nso-v3-ps-sugs">
           {filtered.slice(0, 6).map((item) => (
-            <button type="button" key={item.id} onClick={() => { onChange(item); setQuery(''); }}>
-              <b>{item.name}</b><small>{item.category} • {item.article || '-'}</small>
+            <button type="button" key={item.id} className="nso-v3-ps-sug" onClick={() => { onChange(item); setQuery(''); }}>
+              <b>{item.name}</b>
+              <span>{item.category} • {item.article || '-'}</span>
             </button>
           ))}
         </div>
       ) : null}
-      {normalizedQuery && !filtered.length ? <small className="product-search-empty">Produk tidak ditemukan.</small> : null}
+      {normalizedQuery && !filtered.length ? <small className="nso-v3-ps-empty">Produk tidak ditemukan.</small> : null}
     </div>
   );
 }
@@ -1038,6 +1045,7 @@ export default function FacilitatorEditor() {
   const [leftoverCategoryFilter, setLeftoverCategoryFilter] = useState<'ALL' | ProductCategory>('ALL');
   const [leftoverNotice, setLeftoverNotice] = useState('');
   const [editingLeftoverId, setEditingLeftoverId] = useState<string | null>(null);
+  const [editingTrxProductId, setEditingTrxProductId] = useState<string | null>(null);
 
   // Team, Crew & Speed state
   const [openCrewIds, setOpenCrewIds] = useState<Record<string, boolean>>({});
@@ -1560,9 +1568,11 @@ export default function FacilitatorEditor() {
     const transaction = group.transactions.find((trx) => trx.id === trxId);
     const first = productMaster[0];
     if (!transaction || !first) return;
+    const newId = uid('prd');
     updateTransaction(group, trxId, {
-      products: [...transaction.products, { id: uid('prd'), product: first.name, article: first.article, category: first.category, qty: 1 }]
+      products: [...transaction.products, { id: newId, product: first.name, article: first.article, category: first.category, qty: 1 }]
     });
+    setEditingTrxProductId(newId);
   }
 
   function deleteProduct(group: SpeedAccuracyGroup, trxId: string, productId: string) {
@@ -2510,41 +2520,96 @@ export default function FacilitatorEditor() {
                               </div>
 
                               {showQuickTeamProducts ? (
-                                <div style={{ paddingTop: 10, borderTop: '1px solid #e2e8f0', display: 'grid', gap: 8 }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                <div className="nso-v3-prod-section">
+                                  <div className="nso-v3-prod-head">
                                     <b style={{ fontSize: 12.5, color: '#0f172a' }}>Produk ({trx.products.length})</b>
                                     <button type="button" className="nso-v3-icon-btn soft-green compact" onClick={() => addProduct(group, trx.id)}>
                                       <Plus size={13} />
                                       <span>Produk</span>
                                     </button>
                                   </div>
-                                  {trx.products.map((prd) => (
-                                    <div className="nso-v2-leftover-row" key={prd.id}>
-                                      <div style={{ flex: 1, minWidth: 200 }}>
-                                        <ProductSelect
-                                          master={productMaster}
-                                          value={prd.product}
-                                          onChange={(selected) => updateProduct(group, trx.id, prd.id, { product: selected.name, article: selected.article, category: selected.category })}
-                                        />
-                                      </div>
-                                      <div className="nso-v2-qty-stepper">
-                                        <button type="button" aria-label="Kurangi qty" onClick={() => updateProduct(group, trx.id, prd.id, { qty: Math.max(1, (prd.qty || 1) - 1) })}><Minus size={13} /></button>
-                                        <input
-                                          aria-label="Qty produk"
-                                          inputMode="numeric"
-                                          value={prd.qty || ''}
-                                          onChange={(e) => {
-                                            const raw = e.target.value.replace(/\D/g, '');
-                                            updateProduct(group, trx.id, prd.id, { qty: raw ? Math.max(1, Number(raw)) : 1 });
-                                          }}
-                                        />
-                                        <button type="button" aria-label="Tambah qty" onClick={() => updateProduct(group, trx.id, prd.id, { qty: (prd.qty || 1) + 1 })}><Plus size={13} /></button>
-                                        <button type="button" className="nso-v3-icon-btn danger square" style={{ width: 32, height: 32 }} onClick={() => deleteProduct(group, trx.id, prd.id)} aria-label="Hapus produk">
-                                          <Trash2 size={13} />
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ))}
+                                  <div className="nso-v3-prod-list">
+                                    {trx.products.map((prd) => {
+                                      const isEditingProd = editingTrxProductId === prd.id;
+                                      return (
+                                        <div className={`nso-v3-prod-card ${isEditingProd ? 'editing' : ''}`} key={prd.id}>
+                                          <div className="nso-v3-prod-main">
+                                            <button
+                                              type="button"
+                                              className="nso-v3-prod-info"
+                                              onClick={() => setEditingTrxProductId(isEditingProd ? null : prd.id)}
+                                              title="Tap untuk ganti produk"
+                                            >
+                                              <span className="nso-v3-prod-name">{prd.product || 'Pilih produk'}</span>
+                                              <span className="nso-v3-prod-meta">
+                                                <span>{prd.category || '-'}{prd.article ? ` • ${prd.article}` : ''}</span>
+                                                <span className="nso-v3-prod-swap-hint">{isEditingProd ? '• Tutup' : '• Ganti'}</span>
+                                              </span>
+                                            </button>
+
+                                            <div className="nso-v3-prod-controls">
+                                              <div className="lo-stepper">
+                                                <button
+                                                  type="button"
+                                                  className="lo-step-btn"
+                                                  aria-label="Kurangi qty"
+                                                  disabled={(prd.qty || 1) <= 1}
+                                                  onClick={() => updateProduct(group, trx.id, prd.id, { qty: Math.max(1, (prd.qty || 1) - 1) })}
+                                                >
+                                                  <Minus size={13} strokeWidth={2.5} />
+                                                </button>
+                                                <input
+                                                  className="lo-qty-input"
+                                                  aria-label="Qty produk"
+                                                  inputMode="numeric"
+                                                  value={prd.qty || ''}
+                                                  onChange={(e) => {
+                                                    const raw = e.target.value.replace(/\D/g, '');
+                                                    updateProduct(group, trx.id, prd.id, { qty: raw ? Math.max(1, Number(raw)) : 1 });
+                                                  }}
+                                                />
+                                                <button
+                                                  type="button"
+                                                  className="lo-step-btn plus"
+                                                  aria-label="Tambah qty"
+                                                  onClick={() => updateProduct(group, trx.id, prd.id, { qty: (prd.qty || 1) + 1 })}
+                                                >
+                                                  <Plus size={13} strokeWidth={2.5} />
+                                                </button>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                className="lo-del-btn"
+                                                onClick={() => {
+                                                  if (editingTrxProductId === prd.id) setEditingTrxProductId(null);
+                                                  deleteProduct(group, trx.id, prd.id);
+                                                }}
+                                                aria-label="Hapus produk"
+                                                title="Hapus produk"
+                                              >
+                                                <Trash2 size={14} />
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {isEditingProd ? (
+                                            <ProductSelect
+                                              master={productMaster}
+                                              value={prd.product}
+                                              onChange={(selected) => {
+                                                updateProduct(group, trx.id, prd.id, {
+                                                  product: selected.name,
+                                                  article: selected.article,
+                                                  category: selected.category,
+                                                });
+                                                setEditingTrxProductId(null);
+                                              }}
+                                            />
+                                          ) : null}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
                                 </div>
                               ) : null}
                             </div>
@@ -2906,116 +2971,123 @@ export default function FacilitatorEditor() {
                 </div>
 
                 {/* Recorded Leftover List */}
-                <div style={{ display: 'grid', gap: 8 }}>
+                <div className="nso-v3-prod-list">
                   {(report.leftoverProducts ?? []).length === 0 ? (
                     <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>Belum ada sisa produk dicatat.</p>
                   ) : null}
                   {(report.leftoverProducts ?? []).map((item) => {
                     const isEditing = editingLeftoverId === item.id;
                     return (
-                      <div className="nso-v2-leftover-row" key={item.id}>
-                        <div style={{ flex: 1, minWidth: 180 }}>
-                          {isEditing ? (
-                            <ProductSelect
-                              master={productMaster}
-                              value={item.product}
-                              onChange={(selected) => {
-                                patch((r) => ({
-                                  ...r,
-                                  leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                    line.id === item.id
-                                      ? { ...line, product: selected.name, article: selected.article, category: selected.category, source: 'facilitator', updatedAt: new Date().toISOString() }
-                                      : line
-                                  )
-                                }));
-                                setEditingLeftoverId(null);
-                              }}
-                            />
-                          ) : (
-                            <div>
-                              <b style={{ fontSize: 13, color: '#0f172a' }}>{item.product || 'Produk belum dipilih'}</b>
-                              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                                {item.category || '-'} • {item.article || '-'} • {item.source === 'crew' ? 'Crew' : 'Fasilitator'}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                          <button type="button" className="nso-v3-icon-btn compact" onClick={() => setEditingLeftoverId(isEditing ? null : item.id)}>
-                            {isEditing ? <Check size={12} /> : <RefreshCw size={12} />}
-                            <span>{isEditing ? 'Selesai' : 'Ganti'}</span>
+                      <div className={`nso-v3-prod-card ${isEditing ? 'editing' : ''}`} key={item.id}>
+                        <div className="nso-v3-prod-main">
+                          <button
+                            type="button"
+                            className="nso-v3-prod-info"
+                            onClick={() => setEditingLeftoverId(isEditing ? null : item.id)}
+                            title="Tap untuk ganti produk"
+                          >
+                            <span className="nso-v3-prod-name">{item.product || 'Produk belum dipilih'}</span>
+                            <span className="nso-v3-prod-meta">
+                              <span>{item.category || '-'}{item.article ? ` • ${item.article}` : ''} • {item.source === 'crew' ? 'Crew' : 'Fasilitator'}</span>
+                              <span className="nso-v3-prod-swap-hint">{isEditing ? '• Tutup' : '• Ganti'}</span>
+                            </span>
                           </button>
-                          <div className="nso-v2-qty-stepper">
-                            <button
-                              type="button"
-                              aria-label="Kurangi qty"
-                              onClick={() =>
-                                patch((r) => ({
-                                  ...r,
-                                  leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                    line.id === item.id ? { ...line, qty: Math.max(1, (line.qty || 1) - 1), source: 'facilitator', updatedAt: new Date().toISOString() } : line
-                                  )
-                                }))
-                              }
-                            >
-                              <Minus size={13} />
-                            </button>
-                            <input
-                              aria-label="Qty sisa"
-                              inputMode="numeric"
-                              value={item.qty || ''}
-                              onChange={(event) => {
-                                const raw = event.target.value.replace(/\D/g, '');
-                                patch((r) => ({
-                                  ...r,
-                                  leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                    line.id === item.id ? { ...line, qty: raw ? Math.max(1, Number(raw)) : 0, source: 'facilitator', updatedAt: new Date().toISOString() } : line
-                                  )
-                                }));
-                              }}
-                              onBlur={() => {
-                                if (!item.qty || item.qty < 1) {
+
+                          <div className="nso-v3-prod-controls">
+                            <div className="lo-stepper">
+                              <button
+                                type="button"
+                                className="lo-step-btn"
+                                aria-label="Kurangi qty"
+                                disabled={(item.qty || 1) <= 1}
+                                onClick={() =>
                                   patch((r) => ({
                                     ...r,
                                     leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                      line.id === item.id ? { ...line, qty: 1, source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                      line.id === item.id ? { ...line, qty: Math.max(1, (line.qty || 1) - 1), source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                    )
+                                  }))
+                                }
+                              >
+                                <Minus size={13} strokeWidth={2.5} />
+                              </button>
+                              <input
+                                className="lo-qty-input"
+                                aria-label="Qty sisa"
+                                inputMode="numeric"
+                                value={item.qty || ''}
+                                onChange={(event) => {
+                                  const raw = event.target.value.replace(/\D/g, '');
+                                  patch((r) => ({
+                                    ...r,
+                                    leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
+                                      line.id === item.id ? { ...line, qty: raw ? Math.max(1, Number(raw)) : 0, source: 'facilitator', updatedAt: new Date().toISOString() } : line
                                     )
                                   }));
+                                }}
+                                onBlur={() => {
+                                  if (!item.qty || item.qty < 1) {
+                                    patch((r) => ({
+                                      ...r,
+                                      leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
+                                        line.id === item.id ? { ...line, qty: 1, source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                      )
+                                    }));
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="lo-step-btn plus"
+                                aria-label="Tambah qty"
+                                onClick={() =>
+                                  patch((r) => ({
+                                    ...r,
+                                    leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
+                                      line.id === item.id ? { ...line, qty: (line.qty || 0) + 1, source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                    )
+                                  }))
                                 }
-                              }}
-                            />
+                              >
+                                <Plus size={13} strokeWidth={2.5} />
+                              </button>
+                            </div>
                             <button
                               type="button"
-                              aria-label="Tambah qty"
-                              onClick={() =>
+                              className="lo-del-btn"
+                              aria-label={`Hapus ${item.product}`}
+                              title="Hapus sisa produk"
+                              onClick={() => {
+                                if (!confirm(`Hapus sisa produk "${item.product}"?`)) return;
                                 patch((r) => ({
                                   ...r,
-                                  leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                    line.id === item.id ? { ...line, qty: (line.qty || 0) + 1, source: 'facilitator', updatedAt: new Date().toISOString() } : line
-                                  )
-                                }))
-                              }
+                                  leftoverProducts: (r.leftoverProducts ?? []).filter((line) => line.id !== item.id),
+                                  deletedLeftoverIds: Array.from(new Set([...(r.deletedLeftoverIds ?? []), item.id]))
+                                }));
+                              }}
                             >
-                              <Plus size={13} />
+                              <Trash2 size={14} />
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            className="nso-v3-icon-btn danger square"
-                            style={{ width: 32, height: 32 }}
-                            aria-label={`Hapus ${item.product}`}
-                            onClick={() => {
-                              if (!confirm(`Hapus sisa produk "${item.product}"?`)) return;
+                        </div>
+
+                        {isEditing ? (
+                          <ProductSelect
+                            master={productMaster}
+                            value={item.product}
+                            onChange={(selected) => {
                               patch((r) => ({
                                 ...r,
-                                leftoverProducts: (r.leftoverProducts ?? []).filter((line) => line.id !== item.id),
-                                deletedLeftoverIds: Array.from(new Set([...(r.deletedLeftoverIds ?? []), item.id]))
+                                leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
+                                  line.id === item.id
+                                    ? { ...line, product: selected.name, article: selected.article, category: selected.category, source: 'facilitator', updatedAt: new Date().toISOString() }
+                                    : line
+                                )
                               }));
+                              setEditingLeftoverId(null);
                             }}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
+                          />
+                        ) : null}
                       </div>
                     );
                   })}

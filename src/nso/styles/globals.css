@@ -8264,7 +8264,10 @@ table.app-table td {
 /* All-Transactions Live Overview Rows (Phase 4 Mission Control) */
 .nso-v3-trx-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .nso-v3-trx-card {
@@ -8272,6 +8275,9 @@ table.app-table td {
   border-radius: 12px;
   background: #ffffff;
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .nso-v3-trx-card.open {
@@ -8319,7 +8325,226 @@ table.app-table td {
   border-top: 1px solid #f1f5f9;
   background: #f8fafc;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.nso-v3-trx-body > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* Compact Transaction Product Rows & Isolated ProductSelect */
+.nso-v3-prod-section {
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.nso-v3-prod-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nso-v3-prod-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  min-width: 0;
+}
+
+.nso-v3-prod-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.nso-v3-prod-card.editing {
+  border-color: #93c5fd;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.06);
+}
+
+.nso-v3-prod-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nso-v3-prod-info {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+}
+
+.nso-v3-prod-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+}
+
+.nso-v3-prod-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  line-height: 1.2;
+}
+
+.nso-v3-prod-swap-hint {
+  color: #2563eb;
+  font-weight: 700;
+}
+
+.nso-v3-prod-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nso-v3-ps-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+}
+
+.nso-v3-ps-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 8px 0 10px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.nso-v3-ps-search:focus-within {
+  border-color: #059669;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.12);
+}
+
+.nso-v3-ps-ico {
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.nso-v3-ps-search input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+  height: 100%;
+  font-size: 12.5px;
+  color: #0f172a;
+}
+
+.nso-v3-ps-clear {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 0;
+  background: #e2e8f0;
+  color: #475569;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.nso-v3-ps-select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  height: 38px !important;
+  min-height: 38px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nso-v3-ps-sugs {
+  display: grid;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.nso-v3-ps-sug {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nso-v3-ps-sug:hover {
+  background: #ecfdf5;
+  border-color: #86efac;
+}
+
+.nso-v3-ps-sug b {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.nso-v3-ps-sug span {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.nso-v3-ps-empty {
+  font-size: 11.5px;
+  color: #94a3b8;
+  padding: 2px 4px;
 }
 
 /* Compact Expand-on-Tap Summary List (Phase 5) */
