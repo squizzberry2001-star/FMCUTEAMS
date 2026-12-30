@@ -485,16 +485,18 @@ function QrModal({ title, url, onClose }: { title: string; url: string; onClose:
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card qr-modal" onClick={(event) => event.stopPropagation()}>
-        <div className="section-header compact-header">
-          <h2 style={{ margin: 0, fontSize: 17, color: '#0f172a' }}>{title}</h2>
-          <button type="button" className="nso-v3-icon-btn compact" onClick={onClose}>
-            <X size={14} />
-            <span>Tutup</span>
+        <div className="nso-v3-modal-head">
+          <div className="nso-v3-modal-title">
+            <span className="nso-v3-modal-eyebrow">Scan QR</span>
+            <h2>{title}</h2>
+          </div>
+          <button type="button" className="nso-v3-icon-btn square" onClick={onClose} aria-label="Tutup">
+            <X size={16} />
           </button>
         </div>
-        <QRCodeCanvas value={url} size={300} includeMargin />
+        <QRCodeCanvas value={url} size={260} includeMargin />
         <div style={{ display: 'flex', gap: 8, width: '100%' }}>
-          <input readOnly value={url} onFocus={(event) => event.currentTarget.select()} style={{ flex: 1, fontSize: 12 }} />
+          <input readOnly value={url} onFocus={(event) => event.currentTarget.select()} style={{ flex: 1, minWidth: 0, fontSize: 12 }} />
           <button type="button" className="nso-v3-icon-btn blue" onClick={copyLink}>
             {copied ? <Check size={14} /> : <Copy size={14} />}
             <span>{copied ? 'Disalin' : 'Salin'}</span>
@@ -2458,36 +2460,45 @@ export default function FacilitatorEditor() {
                                 </Field>
                               </div>
 
-                              <Field label="Gap Finding">
-                                <div className="gap-finding-checkboxes">
-                                  <label className={`gap-check-label ${isLearning ? 'active' : ''}`}>
-                                    <input
-                                      type="checkbox"
-                                      checked={isLearning}
-                                      onChange={(e) => {
-                                        const nextLearning = e.target.checked;
-                                        const nextGap = formatTransactionGapFinding(nextLearning, isNonLearning);
-                                        const nextCorr = computeTransactionCorrection(nextLearning, isNonLearning, trx.correction);
-                                        updateTransaction(group, trx.id, { gapFinding: nextGap, correction: nextCorr });
-                                      }}
-                                    />
+                              <div className="nso-v3-gap-group">
+                                <span className="nso-v3-gap-heading">Gap Finding</span>
+                                <div className="nso-v3-gap-grid">
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={isLearning}
+                                    className={`nso-v3-gap-option ${isLearning ? 'active learning' : ''}`}
+                                    onClick={() => {
+                                      const nextLearning = !isLearning;
+                                      const nextGap = formatTransactionGapFinding(nextLearning, isNonLearning);
+                                      const nextCorr = computeTransactionCorrection(nextLearning, isNonLearning, trx.correction);
+                                      updateTransaction(group, trx.id, { gapFinding: nextGap, correction: nextCorr });
+                                    }}
+                                  >
+                                    <span className="nso-v3-gap-box" aria-hidden="true">
+                                      <Check size={12} strokeWidth={3} />
+                                    </span>
                                     <span>Learning</span>
-                                  </label>
-                                  <label className={`gap-check-label ${isNonLearning ? 'active' : ''}`}>
-                                    <input
-                                      type="checkbox"
-                                      checked={isNonLearning}
-                                      onChange={(e) => {
-                                        const nextNonLearning = e.target.checked;
-                                        const nextGap = formatTransactionGapFinding(isLearning, nextNonLearning);
-                                        const nextCorr = computeTransactionCorrection(isLearning, nextNonLearning, trx.correction);
-                                        updateTransaction(group, trx.id, { gapFinding: nextGap, correction: nextCorr });
-                                      }}
-                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={isNonLearning}
+                                    className={`nso-v3-gap-option ${isNonLearning ? 'active non-learning' : ''}`}
+                                    onClick={() => {
+                                      const nextNonLearning = !isNonLearning;
+                                      const nextGap = formatTransactionGapFinding(isLearning, nextNonLearning);
+                                      const nextCorr = computeTransactionCorrection(isLearning, nextNonLearning, trx.correction);
+                                      updateTransaction(group, trx.id, { gapFinding: nextGap, correction: nextCorr });
+                                    }}
+                                  >
+                                    <span className="nso-v3-gap-box" aria-hidden="true">
+                                      <Check size={12} strokeWidth={3} />
+                                    </span>
                                     <span>Non Learning</span>
-                                  </label>
+                                  </button>
                                 </div>
-                              </Field>
+                              </div>
 
                               <div className="grid grid-2 compact-transaction-fields">
                                 <Field label="Catatan">
@@ -3018,77 +3029,126 @@ export default function FacilitatorEditor() {
       {/* UNIFIED QR HUB MODAL */}
       {showQrHub ? (
         <div className="modal-backdrop" onClick={() => setShowQrHub(false)}>
-          <div className="modal-card" style={{ width: 'min(520px, 100%)', display: 'grid', gap: 12 }} onClick={(e) => e.stopPropagation()}>
-            <div className="section-header compact-header" style={{ marginBottom: 0 }}>
-              <div>
-                <p className="eyebrow" style={{ marginBottom: 2 }}>QR Live</p>
-                <h2 style={{ margin: 0, fontSize: 17, color: '#0f172a' }}>{report.storeName}</h2>
+          <div className="modal-card" style={{ width: 'min(480px, 100%)', padding: 16, display: 'grid', gap: 12 }} onClick={(e) => e.stopPropagation()}>
+            <div className="nso-v3-modal-head">
+              <div className="nso-v3-modal-title">
+                <span className="nso-v3-modal-eyebrow">QR Live</span>
+                <h2>{report.storeName}</h2>
               </div>
-              <button type="button" className="nso-v3-icon-btn compact" onClick={() => setShowQrHub(false)}>
-                <X size={14} />
-                <span>Tutup</span>
+              <button type="button" className="nso-v3-icon-btn square" onClick={() => setShowQrHub(false)} aria-label="Tutup">
+                <X size={16} />
               </button>
             </div>
 
-            <div style={{ display: 'grid', gap: 8 }}>
-              <div className="nso-v2-hub-row">
-                <div>
-                  <b style={{ fontSize: 13, color: '#0f172a' }}>1. QR Peserta</b>
-                  <div style={{ fontSize: 11.5, color: '#64748b' }}>Input profil &amp; foto crew</div>
+            <div className="nso-v3-qr-list">
+              <div className="nso-v3-qr-row active">
+                <div className="nso-v3-qr-info">
+                  <span className="nso-v3-qr-icon"><Users size={16} /></span>
+                  <div className="nso-v3-qr-text">
+                    <b>QR Peserta</b>
+                    <span>Profil &amp; foto crew</span>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <Link className="nso-v3-icon-btn compact" href={`/audience/${report.audienceToken}`} target="_blank">
+                <div className="nso-v3-qr-actions">
+                  <Link
+                    className="nso-v3-icon-btn compact"
+                    href={`/audience/${report.audienceToken}`}
+                    target="_blank"
+                    title="Buka link peserta"
+                    aria-label="Buka link peserta"
+                    style={{ width: 32, padding: 0 }}
+                  >
                     <ExternalLink size={13} />
-                    <span>Buka</span>
                   </Link>
-                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openAudienceQr(); }}>
+                  <button
+                    type="button"
+                    className="nso-v3-icon-btn primary compact nso-v3-qr-btn"
+                    onClick={() => { setShowQrHub(false); openAudienceQr(); }}
+                  >
                     <QrCode size={13} />
                     <span>QR</span>
                   </button>
                 </div>
               </div>
 
-              <div className="nso-v2-hub-row">
-                <div>
-                  <b style={{ fontSize: 13, color: '#0f172a' }}>2. QR Timer Customer {selectedSpeedGroup ? `(${selectedSpeedGroup.title})` : ''}</b>
-                  <div style={{ fontSize: 11.5, color: '#64748b' }}>{activeGroup ? `Aktif: ${activeGroup.title}` : 'Aktifkan di Team'}</div>
+              <div className={`nso-v3-qr-row ${activeGroup ? 'active' : ''}`}>
+                <div className="nso-v3-qr-info">
+                  <span className="nso-v3-qr-icon"><Timer size={16} /></span>
+                  <div className="nso-v3-qr-text">
+                    <b>QR Timer Customer</b>
+                    <span className={activeGroup ? 'is-on' : ''}>
+                      {activeGroup ? `Aktif • ${activeGroup.title}` : selectedSpeedGroup ? `${selectedSpeedGroup.title} • Nonaktif` : 'Aktifkan di Team'}
+                    </span>
+                  </div>
                 </div>
-                {selectedSpeedGroup ? (
-                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openGroupQr(selectedSpeedGroup); }}>
-                    <QrCode size={13} />
-                    <span>QR</span>
-                  </button>
-                ) : null}
+                <div className="nso-v3-qr-actions">
+                  {selectedSpeedGroup ? (
+                    <button
+                      type="button"
+                      className="nso-v3-icon-btn primary compact nso-v3-qr-btn"
+                      onClick={() => { setShowQrHub(false); openGroupQr(selectedSpeedGroup); }}
+                    >
+                      <QrCode size={13} />
+                      <span>QR</span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
 
-              <div className="nso-v2-hub-row">
-                <div>
-                  <b style={{ fontSize: 13, color: '#0f172a' }}>3. QR Checklist Kesiapan</b>
-                  <div style={{ fontSize: 11.5, color: '#64748b' }}>Link {report.readinessChecklistEnabled ? 'Aktif' : 'Nonaktif'}</div>
+              <div className={`nso-v3-qr-row ${report.readinessChecklistEnabled ? 'active' : ''}`}>
+                <div className="nso-v3-qr-info">
+                  <span className="nso-v3-qr-icon"><ClipboardCheck size={16} /></span>
+                  <div className="nso-v3-qr-text">
+                    <b>QR Checklist</b>
+                    <span className={report.readinessChecklistEnabled ? 'is-on' : ''}>
+                      {report.readinessChecklistEnabled ? 'Link Aktif' : 'Link Nonaktif'}
+                    </span>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className={`nso-v3-icon-btn compact ${report.readinessChecklistEnabled ? 'soft-green' : ''}`} onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}>
-                    <Power size={13} />
+                <div className="nso-v3-qr-actions">
+                  <button
+                    type="button"
+                    className={`nso-v3-icon-btn compact nso-v3-toggle-btn ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
+                    onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
+                  >
+                    <Power size={12} />
                     <span>{report.readinessChecklistEnabled ? 'ON' : 'OFF'}</span>
                   </button>
-                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openChecklistQr(); }}>
+                  <button
+                    type="button"
+                    className="nso-v3-icon-btn primary compact nso-v3-qr-btn"
+                    onClick={() => { setShowQrHub(false); openChecklistQr(); }}
+                  >
                     <QrCode size={13} />
                     <span>QR</span>
                   </button>
                 </div>
               </div>
 
-              <div className="nso-v2-hub-row">
-                <div>
-                  <b style={{ fontSize: 13, color: '#0f172a' }}>4. QR Sisa Produk</b>
-                  <div style={{ fontSize: 11.5, color: '#64748b' }}>Link {report.leftoverInputEnabled ? 'Aktif' : 'Nonaktif'}</div>
+              <div className={`nso-v3-qr-row ${report.leftoverInputEnabled ? 'active' : ''}`}>
+                <div className="nso-v3-qr-info">
+                  <span className="nso-v3-qr-icon"><Package size={16} /></span>
+                  <div className="nso-v3-qr-text">
+                    <b>QR Sisa Produk</b>
+                    <span className={report.leftoverInputEnabled ? 'is-on' : ''}>
+                      {report.leftoverInputEnabled ? 'Link Aktif' : 'Link Nonaktif'}
+                    </span>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className={`nso-v3-icon-btn compact ${report.leftoverInputEnabled ? 'soft-green' : ''}`} onClick={() => patch((r) => ({ ...r, leftoverInputEnabled: !r.leftoverInputEnabled }))}>
-                    <Power size={13} />
+                <div className="nso-v3-qr-actions">
+                  <button
+                    type="button"
+                    className={`nso-v3-icon-btn compact nso-v3-toggle-btn ${report.leftoverInputEnabled ? 'soft-green' : ''}`}
+                    onClick={() => patch((r) => ({ ...r, leftoverInputEnabled: !r.leftoverInputEnabled }))}
+                  >
+                    <Power size={12} />
                     <span>{report.leftoverInputEnabled ? 'ON' : 'OFF'}</span>
                   </button>
-                  <button type="button" className="nso-v3-icon-btn primary compact" onClick={() => { setShowQrHub(false); openLeftoverQr(); }}>
+                  <button
+                    type="button"
+                    className="nso-v3-icon-btn primary compact nso-v3-qr-btn"
+                    onClick={() => { setShowQrHub(false); openLeftoverQr(); }}
+                  >
                     <QrCode size={13} />
                     <span>QR</span>
                   </button>
@@ -3102,15 +3162,14 @@ export default function FacilitatorEditor() {
       {/* PROGRESS & JUMP-TO-MISSING MODAL */}
       {showProgressModal && progress ? (
         <div className="modal-backdrop" onClick={() => setShowProgressModal(false)}>
-          <div className="modal-card" style={{ width: 'min(460px, 100%)', display: 'grid', gap: 10 }} onClick={(e) => e.stopPropagation()}>
-            <div className="section-header compact-header" style={{ marginBottom: 0 }}>
-              <div>
-                <p className="eyebrow" style={{ marginBottom: 2 }}>Kelengkapan Laporan</p>
-                <h2 style={{ margin: 0, fontSize: 17, color: '#0f172a' }}>{progress.percent}% ({progress.completed}/{progress.total})</h2>
+          <div className="modal-card" style={{ width: 'min(460px, 100%)', padding: 16, display: 'grid', gap: 10 }} onClick={(e) => e.stopPropagation()}>
+            <div className="nso-v3-modal-head">
+              <div className="nso-v3-modal-title">
+                <span className="nso-v3-modal-eyebrow">Kelengkapan Laporan</span>
+                <h2>{progress.percent}% ({progress.completed}/{progress.total})</h2>
               </div>
-              <button type="button" className="nso-v3-icon-btn compact" onClick={() => setShowProgressModal(false)}>
-                <X size={14} />
-                <span>Tutup</span>
+              <button type="button" className="nso-v3-icon-btn square" onClick={() => setShowProgressModal(false)} aria-label="Tutup">
+                <X size={16} />
               </button>
             </div>
             <div style={{ display: 'grid', gap: 6, maxHeight: '55vh', overflowY: 'auto' }}>
