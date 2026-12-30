@@ -815,6 +815,156 @@ export async function claimAudienceTransaction(token: string, payload: { groupId
   await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyClaim);
 }
 
+export type AutoClaimResult = {
+  status: 'claimed' | 'existing' | 'completed' | 'all_taken';
+  transactionId: string;
+  report: ReportData;
+};
+
+/**
+ * Atomically selects & locks the first available transaction in a group for this device.
+ * Safe under concurrent QR scans from multiple customers simultaneously.
+ */
+export async function autoClaimAudienceTransaction(
+  token: string,
+  payload: { groupId: string; deviceId: string; allowNextAfterCompleted?: boolean }
+): Promise<AutoClaimResult> {
+  const groupId = text(payload.groupId);
+  const deviceId = text(payload.deviceId);
+  const allowNextAfterCompleted = Boolean(payload.allowNextAfterCompleted);
+  if (!groupId || !deviceId) throw new Error('Payload transaksi tidak lengkap.');
+
+  let outcome: Omit<AutoClaimResult, 'report'> = { status: 'all_taken', transactionId: '' };
+
+  const applyAutoClaim = (reportData: ReportData): ReportData => {
+    const group = groupById(reportData, groupId);
+    if (!group?.timerEnabled) throw new Error('Simulasi belum dimulai oleh fasilitator.');
+    const transactions = Array.isArray(group.transactions) ? group.transactions : [];
+
+    // 1. Resume an active (unrecorded) transaction already locked by this device
+    const ownActive = transactions.find(
+      (trx: any) => trx?.lockedByDeviceId === deviceId && !String(trx?.actualTime ?? '').trim()
+    );
+    if (ownActive) {
+      outcome = { status: 'existing', transactionId: ownActive.id };
+      return reportData;
+    }
+
+    // 2. If this device already completed a transaction in this group, show its receipt unless explicitly taking the next one
+    if (!allowNextAfterCompleted) {
+      const ownCompleted = [...transactions]
+        .reverse()
+        .find(
+          (trx: any) =>
+            (trx?.capturedByDeviceId === deviceId || trx?.lockedByDeviceId === deviceId) &&
+            String(trx?.actualTime ?? '').trim()
+        );
+      if (ownCompleted) {
+        outcome = { status: 'completed', transactionId: ownCompleted.id };
+        return reportData;
+      }
+    }
+
+    // 3. Auto-select the first available (unclaimed & unrecorded) transaction in this group
+    const firstFree = transactions.find(
+      (trx: any) => !String(trx?.actualTime ?? '').trim() && !String(trx?.lockedByDeviceId ?? '').trim()
+    );
+    if (!firstFree) {
+      outcome = { status: 'all_taken', transactionId: '' };
+      return reportData;
+    }
+
+    outcome = { status: 'claimed', transactionId: firstFree.id };
+    return updateGroupTransaction(reportData, groupId, firstFree.id, (current) => ({
+      ...current,
+      lockedByDeviceId: deviceId,
+      lockedAt: nowIso(),
+      actualTimeClearedAt: undefined,
+    }));
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Link timer tidak valid.');
+    const nextReport = applyAutoClaim(local);
+    saveReport(nextReport);
+    return { ...outcome, report: nextReport };
+  }
+
+  const savedReport = await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyAutoClaim);
+  return { ...outcome, report: savedReport };
+}
+
+/**
+ * Atomically switches a device's lock from one unrecorded transaction to another available transaction
+ * (only allowed before timer has started/recorded).
+ */
+export async function switchAudienceTransaction(
+  token: string,
+  payload: { groupId: string; fromTransactionId?: string; toTransactionId: string; deviceId: string }
+): Promise<ReportData> {
+  const groupId = text(payload.groupId);
+  const fromTransactionId = text(payload.fromTransactionId);
+  const toTransactionId = text(payload.toTransactionId);
+  const deviceId = text(payload.deviceId);
+  if (!groupId || !toTransactionId || !deviceId) throw new Error('Payload transaksi tidak lengkap.');
+
+  const applySwitch = (reportData: ReportData): ReportData => {
+    const group = groupById(reportData, groupId);
+    if (!group?.timerEnabled) throw new Error('Simulasi belum dimulai oleh fasilitator.');
+    const target = transactionById(group, toTransactionId);
+    if (!target) throw new Error('Transaksi tidak ditemukan.');
+    if (String(target.actualTime ?? '').trim()) throw new Error('Transaksi ini sudah terekam.');
+    if (target.lockedByDeviceId && target.lockedByDeviceId !== deviceId) {
+      throw new Error('Transaksi sudah dipilih customer lain.');
+    }
+
+    const ts = nowIso();
+    const speedGroups = getGroups(reportData).map((g) => {
+      if (g?.id !== groupId) return g;
+      return {
+        ...g,
+        transactions: (Array.isArray(g.transactions) ? g.transactions : []).map((trx: any) => {
+          if (
+            fromTransactionId &&
+            fromTransactionId !== toTransactionId &&
+            trx?.id === fromTransactionId &&
+            trx?.lockedByDeviceId === deviceId &&
+            !String(trx?.actualTime ?? '').trim()
+          ) {
+            return {
+              ...trx,
+              lockedByDeviceId: undefined,
+              lockedAt: undefined,
+              actualTimeClearedAt: ts,
+            };
+          }
+          if (trx?.id === toTransactionId) {
+            return {
+              ...trx,
+              lockedByDeviceId: deviceId,
+              lockedAt: trx.lockedAt || ts,
+              actualTimeClearedAt: undefined,
+            };
+          }
+          return trx;
+        }),
+      };
+    });
+    return syncCrewDependentRows({ ...reportData, speedGroups, updatedAt: ts });
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) throw new Error('Link timer tidak valid.');
+    const nextReport = applySwitch(local);
+    saveReport(nextReport);
+    return nextReport;
+  }
+
+  return await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applySwitch);
+}
+
 export async function submitAudienceTransactionNote(token: string, payload: { groupId: string; transactionId: string; deviceId: string; keterangan: string }) {
   const groupId = text(payload.groupId);
   const transactionId = text(payload.transactionId);

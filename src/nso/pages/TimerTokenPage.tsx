@@ -1,22 +1,76 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  Lock,
+  MessageSquare,
+  Pause,
+  Play,
+  ReceiptText,
+  RotateCcw,
+  ShoppingBag,
+  Square,
+} from 'lucide-react';
 import { useParams, useSearchParams } from '@nso/routerShim';
 import { ReportData, TimerRecord } from '@nso/lib/types';
 import { findReportByToken } from '@nso/lib/localStore';
-import { claimAudienceTransaction, getPublicStoreByToken, submitAudienceTimer, submitAudienceTransactionNote, subscribeReportByToken } from '@nso/lib/remoteStore';
+import {
+  autoClaimAudienceTransaction,
+  getPublicStoreByToken,
+  submitAudienceTimer,
+  submitAudienceTransactionNote,
+  subscribeReportByToken,
+  switchAudienceTransaction,
+} from '@nso/lib/remoteStore';
 import { msToTimer, uid } from '@nso/lib/normalize';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 
 const SERVICE_CATEGORIES = [
-  { key: 'Service', label: 'Service', placeholder: 'Tidak Senyum, Tidak Salam, Tidak Ramah, Tidak Sopan, Tidak Eye Contact' },
-  { key: 'Promosi', label: 'Promosi', placeholder: 'Tidak Up selling, Tidak Cross Selling, Tidak Suggestive Selling' },
-  { key: 'Pengetahuan Produk', label: 'Pengetahuan Produk', placeholder: 'Penjelasan produk kurang jelas' },
-  { key: 'Transaksi', label: 'Transaksi', placeholder: 'Tidak menawarkan kantong, tidak menyebut total belanja, salah input' },
-  { key: 'Barang yang diterima', label: 'Barang yang diterima', placeholder: 'Tidak ada supplies, request salah, kelengkapan produk kurang, penyajian salah' }
+  {
+    key: 'Service',
+    shortLabel: 'Service',
+    label: 'Service',
+    placeholder: 'Contoh: Tidak senyum, kurang ramah, tidak eye contact',
+    quickTags: ['Tidak senyum', 'Tidak salam', 'Kurang ramah', 'Tidak eye contact'],
+  },
+  {
+    key: 'Promosi',
+    shortLabel: 'Promosi',
+    label: 'Promosi',
+    placeholder: 'Contoh: Tidak upselling, tidak menawarkan promo',
+    quickTags: ['Tidak upselling', 'Tidak cross selling', 'Tidak suggestive selling'],
+  },
+  {
+    key: 'Pengetahuan Produk',
+    shortLabel: 'Produk',
+    label: 'Pengetahuan Produk',
+    placeholder: 'Contoh: Penjelasan produk kurang jelas',
+    quickTags: ['Penjelasan kurang jelas', 'Kurang paham produk'],
+  },
+  {
+    key: 'Transaksi',
+    shortLabel: 'Transaksi',
+    label: 'Transaksi',
+    placeholder: 'Contoh: Tidak tawarkan kantong, tidak sebut total, salah input',
+    quickTags: ['Tidak tawarkan kantong', 'Tidak sebut total', 'Salah input'],
+  },
+  {
+    key: 'Barang yang diterima',
+    shortLabel: 'Pesanan',
+    label: 'Barang yang diterima',
+    placeholder: 'Contoh: Request salah, kelengkapan kurang, tanpa supplies',
+    quickTags: ['Request salah', 'Produk kurang lengkap', 'Penyajian salah', 'Tanpa supplies'],
+  },
 ] as const;
 
 type ServiceCategoryKey = (typeof SERVICE_CATEGORIES)[number]['key'];
+type FeedbackTabKey = ServiceCategoryKey | 'Catatan';
 type ServiceRatings = Record<ServiceCategoryKey, { selected: boolean; desc: string }>;
 
 function makeEmptyRatings(): ServiceRatings {
@@ -38,15 +92,30 @@ function formalizeNote(value: string) {
 }
 
 function serializeRatings(ratings: ServiceRatings, extraOption: string) {
-  const rows = SERVICE_CATEGORIES
-    .map((category) => {
-      const value = ratings[category.key];
-      if (!value.desc.trim()) return '';
-      return `${category.label}: ${formalizeNote(value.desc.trim())}`;
-    })
-    .filter(Boolean);
+  const rows = SERVICE_CATEGORIES.map((category) => {
+    const value = ratings[category.key];
+    if (!value.desc.trim()) return '';
+    return `${category.label}: ${formalizeNote(value.desc.trim())}`;
+  }).filter(Boolean);
   if (extraOption.trim()) rows.push(`Opsi tambahan: ${formalizeNote(extraOption.trim())}`);
   return rows.join('\n');
+}
+
+function toggleTagInText(current: string, tag: string): string {
+  const parts = current
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const exists = parts.some((p) => p.toLowerCase() === tag.toLowerCase());
+  const next = exists ? parts.filter((p) => p.toLowerCase() !== tag.toLowerCase()) : [...parts, tag];
+  return next.join(', ');
+}
+
+function hasTagInText(current: string, tag: string): boolean {
+  return current
+    .split(',')
+    .map((p) => p.trim().toLowerCase())
+    .includes(tag.toLowerCase());
 }
 
 let memoryDeviceId = '';
@@ -140,8 +209,10 @@ function normalizeCrewName(value?: string) {
 function groupCustomerVisibleNames(group: ReportData['speedGroups'][number]) {
   return [
     ...(group.roleAssignments?.Cashier ?? []),
-    ...(group.roleAssignments?.Support ?? [])
-  ].map(normalizeCrewName).filter(Boolean);
+    ...(group.roleAssignments?.Support ?? []),
+  ]
+    .map(normalizeCrewName)
+    .filter(Boolean);
 }
 
 export default function CustomerTimerPage() {
@@ -149,24 +220,36 @@ export default function CustomerTimerPage() {
   const searchParams = useSearchParams();
   const token = params.token;
   const queryGroupId = searchParams.get('group') ?? '';
+
   const [report, setReport] = useState<ReportData | null>(null);
-  const [message, setMessage] = useState('Loading timer customer...');
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [message, setMessage] = useState('');
+  const [errorBanner, setErrorBanner] = useState('');
+
   const [selectedTransactionId, setSelectedTransactionId] = useState('');
   const [lockedTransactionId, setLockedTransactionId] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [customerReady, setCustomerReady] = useState(false);
+  const [claiming, setClaiming] = useState(false);
+  const [allTaken, setAllTaken] = useState(false);
+
+  const [customerName, setCustomerName] = useState('CUSTOMER');
   const [selectedCashierCrewId, setSelectedCashierCrewId] = useState('');
   const [keterangan, setKeterangan] = useState('');
   const [serviceRatings, setServiceRatings] = useState<ServiceRatings>(() => makeEmptyRatings());
   const [extraOption, setExtraOption] = useState('');
+  const [activeFeedbackTab, setActiveFeedbackTab] = useState<FeedbackTabKey | null>(null);
+  const [checkedProducts, setCheckedProducts] = useState<Record<string, boolean>>({});
+
   const [running, setRunning] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [confirmStop, setConfirmStop] = useState(false);
   const [countdown, setCountdown] = useState(30);
   const [busy, setBusy] = useState(false);
   const [noteSaving, setNoteSaving] = useState(false);
+  const [noteSavedFlash, setNoteSavedFlash] = useState(false);
+
   const startRef = useRef<number | null>(null);
   const savingRef = useRef(false);
+  const autoClaimInFlightRef = useRef(false);
   const deviceIdRef = useRef('');
   const lastSelectedRef = useRef('');
   const noteDebounceRef = useRef<number | null>(null);
@@ -183,25 +266,29 @@ export default function CustomerTimerPage() {
   function applyLoadedReport(loaded: ReportData | null, fromRealtime = false) {
     const synced = loaded ? syncCrewDependentRows(loaded) : null;
     setReport(synced);
-    const enabledGroups = synced?.speedGroups.filter((group) => group.timerEnabled) ?? [];
-    const active = (queryGroupId ? enabledGroups.find((group) => group.id === queryGroupId) : null) ?? enabledGroups[0] ?? null;
-    if (!synced) setMessage('Link timer tidak valid atau database Firebase belum aktif.');
-    else if (!active) setMessage('Simulasi belum dimulai oleh Fasilitator.');
-    else if (!fromRealtime || (!running && !confirmStop)) {
-      setMessage(fromRealtime ? 'Data timer terupdate realtime.' : 'Timer customer siap.');
+    setInitialLoading(false);
+    if (!synced) {
+      setErrorBanner('Link timer tidak valid atau koneksi database belum aktif.');
+    } else if (!fromRealtime) {
+      setErrorBanner('');
     }
   }
 
   async function load(fromRealtime = false) {
     let loaded: ReportData | null = null;
-    try { loaded = await getPublicStoreByToken(token); } catch { /* fallback */ }
+    try {
+      loaded = await getPublicStoreByToken(token);
+    } catch {
+      /* fallback */
+    }
     loaded = loaded ?? findReportByToken(token);
     applyLoadedReport(loaded, fromRealtime);
   }
 
   useEffect(() => {
     deviceIdRef.current = getDeviceId();
-    load();
+    setInitialLoading(true);
+    void load();
     const unsubscribe = subscribeReportByToken(token, (liveReport) => {
       if (liveReport) applyLoadedReport(liveReport, true);
       else void load(true);
@@ -243,49 +330,35 @@ export default function CustomerTimerPage() {
       const filtered = report.crews.filter((crew) => cashierNames.has(normalizeCrewName(crew.name)));
       if (filtered.length) return filtered;
     }
-    const assignedNames = new Set(Object.values(activeGroup.roleAssignments ?? {}).flat().map(normalizeCrewName).filter(Boolean));
+    const assignedNames = new Set(
+      Object.values(activeGroup.roleAssignments ?? {})
+        .flat()
+        .map(normalizeCrewName)
+        .filter(Boolean)
+    );
     if (assignedNames.size) return report.crews.filter((crew) => assignedNames.has(normalizeCrewName(crew.name)));
     return [];
   }, [report, activeGroup]);
 
-  useEffect(() => {
-    if (!activeGroup) {
-      setSelectedTransactionId('');
-      setLockedTransactionId('');
-      setCustomerReady(false);
-      setElapsed(0);
-      setRunning(false);
-      setConfirmStop(false);
-      startRef.current = null;
-      return;
-    }
-    const devId = ensureDeviceId();
-    const lockKey = `regional-bestie-timer-lock:${token}:${activeGroup.id}`;
-    const storedLock = safeStorageGet(lockKey);
-    const storedTrx = storedLock ? activeGroup.transactions.find((trx) => trx.id === storedLock) : undefined;
-    const storedUsable = Boolean(
-      storedTrx &&
-        (!storedTrx.lockedByDeviceId || storedTrx.lockedByDeviceId === devId) &&
-        !storedTrx.actualTime
-    );
-    const ownedInCloud = !storedUsable
-      ? activeGroup.transactions.find((trx) => trx.lockedByDeviceId === devId && !trx.actualTime)
-      : undefined;
-    const nextLocked = storedUsable ? storedLock : (ownedInCloud?.id ?? '');
-    if (nextLocked && nextLocked !== storedLock) {
-      safeStorageSet(lockKey, nextLocked);
-    }
+  // Helper to apply a selected transaction and restore persisted timer state if any
+  function applySelectedTransaction(group: ReportData['speedGroups'][number], trxId: string) {
+    const lockKey = `regional-bestie-timer-lock:${token}:${group.id}`;
+    if (trxId) safeStorageSet(lockKey, trxId);
+    else safeStorageRemove(lockKey);
 
-    setLockedTransactionId(nextLocked);
-    setSelectedTransactionId(nextLocked);
-    lastSelectedRef.current = nextLocked;
-    const nextTransaction = activeGroup.transactions.find((trx) => trx.id === nextLocked);
+    setLockedTransactionId(trxId);
+    setSelectedTransactionId(trxId);
+    lastSelectedRef.current = trxId;
+
+    const nextTransaction = group.transactions.find((trx) => trx.id === trxId);
     setKeterangan(nextTransaction?.keterangan && nextTransaction.keterangan !== '-' ? nextTransaction.keterangan : '');
     setServiceRatings(makeEmptyRatings());
     setExtraOption('');
+    setActiveFeedbackTab(null);
+    setCheckedProducts({});
 
-    const savedState = nextLocked ? readPersistedTimerState(token, activeGroup.id) : null;
-    if (savedState && savedState.transactionId === nextLocked && !nextTransaction?.actualTime) {
+    const savedState = trxId ? readPersistedTimerState(token, group.id) : null;
+    if (savedState && savedState.transactionId === trxId && !nextTransaction?.actualTime) {
       if (savedState.running && savedState.startedAtMs != null) {
         startRef.current = savedState.startedAtMs;
         setElapsed(Math.max(0, Date.now() - savedState.startedAtMs));
@@ -298,15 +371,136 @@ export default function CustomerTimerPage() {
         setConfirmStop(false);
       }
     } else {
-      setElapsed(0);
       startRef.current = null;
+      setElapsed(0);
       setRunning(false);
       setConfirmStop(false);
     }
+  }
 
-    setCustomerReady(true);
-    setCustomerName((current) => current || 'CUSTOMER');
-  }, [activeGroup?.id, token]);
+  // Signature of transaction slots availability for reactive auto-claim when facilitator adds/resets slots
+  const groupSlotsSignature = useMemo(() => {
+    if (!activeGroup) return '';
+    return activeGroup.transactions
+      .map((trx) => `${trx.id}:${trx.lockedByDeviceId || ''}:${trx.actualTime || ''}`)
+      .join('|');
+  }, [activeGroup]);
+
+  // Reset local state when switching to a different active group or when simulation stops
+  const prevGroupIdRef = useRef<string>('');
+  useEffect(() => {
+    const nextGroupId = activeGroup?.id ?? '';
+    if (prevGroupIdRef.current !== nextGroupId) {
+      prevGroupIdRef.current = nextGroupId;
+      autoClaimInFlightRef.current = false;
+      setAllTaken(false);
+      setErrorBanner('');
+      setMessage('');
+      if (!activeGroup) {
+        setLockedTransactionId('');
+        setSelectedTransactionId('');
+        setElapsed(0);
+        setRunning(false);
+        setConfirmStop(false);
+        startRef.current = null;
+      }
+    }
+  }, [activeGroup?.id]);
+
+  // AUTOMATIC TRANSACTION SELECTION:
+  // Automatically claims the first available transaction (dynamically matching whatever count of transactions exist)
+  // or resumes this device's existing/completed transaction seamlessly.
+  useEffect(() => {
+    if (!activeGroup || !activeGroup.timerEnabled) return;
+    if (running || confirmStop || savingRef.current || busy || autoClaimInFlightRef.current) return;
+
+    const devId = ensureDeviceId();
+    const transactions = activeGroup.transactions;
+    if (!transactions.length) {
+      setLockedTransactionId('');
+      setSelectedTransactionId('');
+      setAllTaken(true);
+      return;
+    }
+
+    // Check if our current selected/locked transaction is still valid in this group
+    const currentTrx = lockedTransactionId ? transactions.find((trx) => trx.id === lockedTransactionId) : undefined;
+    const currentStillOwned = Boolean(
+      currentTrx &&
+        (currentTrx.lockedByDeviceId === devId || currentTrx.capturedByDeviceId === devId)
+    );
+    if (currentStillOwned) {
+      setAllTaken(false);
+      return;
+    }
+
+    // If we had a lock that disappeared (facilitator deleted or reset it), clear local pointer first
+    if (lockedTransactionId && !currentStillOwned) {
+      setLockedTransactionId('');
+      setSelectedTransactionId('');
+    }
+
+    // Check if there is any own active, own completed, or free slot before triggering Firestore transaction
+    const ownActive = transactions.find((trx) => trx.lockedByDeviceId === devId && !trx.actualTime);
+    const ownCompleted = [...transactions]
+      .reverse()
+      .find((trx) => (trx.capturedByDeviceId === devId || trx.lockedByDeviceId === devId) && trx.actualTime);
+    const firstFree = transactions.find((trx) => !trx.actualTime && !trx.lockedByDeviceId);
+
+    if (!ownActive && !ownCompleted && !firstFree) {
+      setAllTaken(true);
+      return;
+    }
+
+    // Fast path: already owned/completed in live snapshot — bind immediately without extra write
+    if (ownActive) {
+      setAllTaken(false);
+      applySelectedTransaction(activeGroup, ownActive.id);
+      return;
+    }
+    if (ownCompleted) {
+      setAllTaken(false);
+      applySelectedTransaction(activeGroup, ownCompleted.id);
+      return;
+    }
+
+    // Atomic auto-claim first available slot
+    let cancelled = false;
+    autoClaimInFlightRef.current = true;
+    setClaiming(true);
+    setErrorBanner('');
+
+    void autoClaimAudienceTransaction(token, {
+      groupId: activeGroup.id,
+      deviceId: devId,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const synced = syncCrewDependentRows(res.report);
+        setReport(synced);
+        const updatedGroup = synced.speedGroups.find((g) => g.id === activeGroup.id) ?? activeGroup;
+        if (res.status === 'all_taken' || !res.transactionId) {
+          setAllTaken(true);
+          setLockedTransactionId('');
+          setSelectedTransactionId('');
+        } else {
+          setAllTaken(false);
+          applySelectedTransaction(updatedGroup, res.transactionId);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setErrorBanner(err instanceof Error ? err.message : 'Gagal memilih transaksi otomatis.');
+      })
+      .finally(() => {
+        autoClaimInFlightRef.current = false;
+        if (!cancelled) setClaiming(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGroup?.id, activeGroup?.timerEnabled, groupSlotsSignature, lockedTransactionId, running, confirmStop, busy, token]);
 
   const activeTransaction = useMemo(() => {
     if (!activeGroup) return null;
@@ -325,10 +519,8 @@ export default function CustomerTimerPage() {
     }
   }, [cashierCrewOptions, selectedCashierCrewId]);
 
-
   useEffect(() => {
     if (!activeGroup) return;
-    setCustomerReady(true);
     setCustomerName((current) => current || 'CUSTOMER');
     if (!selectedCashierCrewId && cashierCrewOptions[0]?.id) {
       setSelectedCashierCrewId(cashierCrewOptions[0].id);
@@ -367,8 +559,14 @@ export default function CustomerTimerPage() {
   const groupEnabled = Boolean(activeGroup?.timerEnabled || (lockedTransactionId && (running || confirmStop)));
   const transactionRecorded = Boolean(activeTransaction?.actualTime);
   const ownedByOther = Boolean(activeTransaction?.lockedByDeviceId && activeTransaction.lockedByDeviceId !== currentDevId);
-  const canStart = Boolean(customerReady && groupEnabled && activeTransaction && !transactionRecorded && !ownedByOther && !running && !confirmStop && lockedTransactionId);
-  const canSendNote = Boolean(customerReady && groupEnabled && activeTransaction && !ownedByOther && lockedTransactionId);
+  const canStart = Boolean(groupEnabled && activeTransaction && !transactionRecorded && !ownedByOther && !running && !confirmStop && lockedTransactionId && !claiming);
+  const canSendNote = Boolean(groupEnabled && activeTransaction && !ownedByOther && lockedTransactionId);
+  const canSwitchSlot = Boolean(groupEnabled && !running && !confirmStop && !busy && !claiming && (elapsed === 0 || transactionRecorded));
+
+  const nextAvailableTransaction = useMemo(() => {
+    if (!activeGroup) return null;
+    return activeGroup.transactions.find((trx) => !trx.actualTime && !trx.lockedByDeviceId) ?? null;
+  }, [activeGroup]);
 
   useEffect(() => {
     if (!confirmStop) return;
@@ -395,7 +593,6 @@ export default function CustomerTimerPage() {
 
   useEffect(() => {
     const note = serializeRatings(serviceRatings, extraOption);
-    // Do NOT overwrite an existing loaded transaction note with empty string when ratings haven't been selected yet!
     if (!note.trim()) return;
     setKeterangan(note);
     if (!canSendNote || busy || savingRef.current) return;
@@ -405,7 +602,7 @@ export default function CustomerTimerPage() {
     const timer = window.setTimeout(() => {
       noteDebounceRef.current = null;
       void sendNote(note, true);
-    }, 1200);
+    }, 1000);
     noteDebounceRef.current = timer;
     return () => {
       window.clearTimeout(timer);
@@ -413,55 +610,69 @@ export default function CustomerTimerPage() {
     };
   }, [serviceRatings, extraOption, canSendNote, busy]);
 
-  // Customer profile step is intentionally skipped; timer starts directly from transaction selection.
-
-  async function chooseTransaction(transactionId: string) {
-    if (!activeGroup || running || busy) return false;
+  async function switchToTransaction(targetTransactionId: string) {
+    if (!activeGroup || !canSwitchSlot || targetTransactionId === selectedTransactionId) return;
     const devId = ensureDeviceId();
-    if (lockedTransactionId && lockedTransactionId !== transactionId) {
-      setMessage('Transaksi lain sudah terkunci di device ini.');
-      return false;
-    }
-    const transaction = activeGroup.transactions.find((trx) => trx.id === transactionId);
-    if (!transaction) return false;
-    if (transaction.actualTime) { setMessage('Transaksi ini sudah terekam.'); return false; }
-    if (transaction.lockedByDeviceId && transaction.lockedByDeviceId !== devId) { setMessage('Transaksi sudah dipilih customer lain.'); return false; }
+    const target = activeGroup.transactions.find((trx) => trx.id === targetTransactionId);
+    if (!target || target.actualTime || (target.lockedByDeviceId && target.lockedByDeviceId !== devId)) return;
+
     setBusy(true);
+    setErrorBanner('');
     try {
-      await claimAudienceTransaction(token, { groupId: activeGroup.id, transactionId, deviceId: devId });
-      const lockKey = `regional-bestie-timer-lock:${token}:${activeGroup.id}`;
-      safeStorageSet(lockKey, transactionId);
-      setLockedTransactionId(transactionId);
-      setSelectedTransactionId(transactionId);
-      setKeterangan(transaction.keterangan && transaction.keterangan !== '-' ? transaction.keterangan : '');
-      setMessage('Transaksi dipilih. Tekan PLAY di atas untuk mulai timer.');
-      return true;
+      const updated = await switchAudienceTransaction(token, {
+        groupId: activeGroup.id,
+        fromTransactionId: transactionRecorded ? '' : lockedTransactionId,
+        toTransactionId: targetTransactionId,
+        deviceId: devId,
+      });
+      const synced = syncCrewDependentRows(updated);
+      setReport(synced);
+      const nextGroup = synced.speedGroups.find((g) => g.id === activeGroup.id) ?? activeGroup;
+      setAllTaken(false);
+      applySelectedTransaction(nextGroup, targetTransactionId);
+      setMessage('');
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Gagal memilih transaksi.');
-      return false;
+      setErrorBanner(error instanceof Error ? error.message : 'Gagal berpindah transaksi.');
     } finally {
       setBusy(false);
     }
   }
 
-  async function enterTimer() {
-    setCustomerName((customerName.trim() || 'CUSTOMER').toUpperCase());
-    setCustomerReady(true);
-    setMessage('Pilih nomor transaksi, lalu tap angka timer untuk mulai.');
+  async function takeNextTransaction() {
+    if (!activeGroup || busy || claiming || running || confirmStop) return;
+    const devId = ensureDeviceId();
+    setBusy(true);
+    setErrorBanner('');
+    try {
+      const res = await autoClaimAudienceTransaction(token, {
+        groupId: activeGroup.id,
+        deviceId: devId,
+        allowNextAfterCompleted: true,
+      });
+      const synced = syncCrewDependentRows(res.report);
+      setReport(synced);
+      const nextGroup = synced.speedGroups.find((g) => g.id === activeGroup.id) ?? activeGroup;
+      if (res.status === 'all_taken' || !res.transactionId) {
+        setMessage('Semua transaksi pada kelompok ini sudah terpakai.');
+      } else {
+        setAllTaken(false);
+        applySelectedTransaction(nextGroup, res.transactionId);
+        setMessage('');
+      }
+    } catch (error) {
+      setErrorBanner(error instanceof Error ? error.message : 'Gagal mengambil transaksi berikutnya.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function start() {
-    if (!canStart) {
-      if (!customerReady) setMessage('Pilih nomor transaksi terlebih dahulu.');
-      else if (!groupEnabled) setMessage('Timer belum diaktifkan fasilitator untuk kelompok ini.');
-      else if (!lockedTransactionId || !activeTransaction) setMessage('Pilih nomor transaksi (1-4) terlebih dahulu sebelum tekan PLAY.');
-      else if (ownedByOther) setMessage('Transaksi sudah dipilih customer lain.');
-      else if (transactionRecorded) setMessage('Waktu transaksi ini sudah terekam dan tidak bisa diubah.');
-      return;
-    }
+    if (!canStart) return;
+    window.navigator?.vibrate?.(30);
     const startedAtMs = Date.now() - elapsed;
     startRef.current = startedAtMs;
     setRunning(true);
+    setErrorBanner('');
     if (activeGroup) {
       savePersistedTimerState(token, activeGroup.id, {
         transactionId: lockedTransactionId,
@@ -470,11 +681,12 @@ export default function CustomerTimerPage() {
         running: true,
       });
     }
-    setMessage(elapsed ? 'Timer dilanjutkan.' : 'Timer berjalan. Tekan Stop setelah transaksi selesai.');
+    setMessage('');
   }
 
   function pauseTimer() {
     if (!running || startRef.current === null) return;
+    window.navigator?.vibrate?.(25);
     const total = Math.max(0, Date.now() - startRef.current);
     startRef.current = null;
     setElapsed(total);
@@ -489,32 +701,14 @@ export default function CustomerTimerPage() {
         running: false,
       });
     }
-    setMessage('Timer dipause. Tekan tombol Play untuk lanjut.');
-  }
-
-  function restartTimer() {
-    if (!customerReady) return;
-    const ok = confirm('Konfirmasi Fasilitator: mulai ulang timer dari 00:00?');
-    if (!ok) return;
-    const nextStart = running ? Date.now() : null;
-    startRef.current = nextStart;
-    setElapsed(0);
-    setConfirmStop(false);
-    confirmStopDeadlineRef.current = null;
-    if (activeGroup && lockedTransactionId) {
-      savePersistedTimerState(token, activeGroup.id, {
-        transactionId: lockedTransactionId,
-        startedAtMs: nextStart,
-        pausedElapsedMs: 0,
-        running,
-      });
-    }
-    setMessage(running ? 'Timer dimulai ulang dari 00:00.' : 'Timer sudah di-reset ke 00:00.');
+    setMessage('');
   }
 
   function requestStop() {
-    if (!running || confirmStop) return;
-    const total = Math.max(0, Date.now() - (startRef.current ?? Date.now()));
+    if (confirmStop) return;
+    if (!running && elapsed === 0) return;
+    window.navigator?.vibrate?.(40);
+    const total = running && startRef.current !== null ? Math.max(0, Date.now() - startRef.current) : elapsed;
     startRef.current = null;
     setElapsed(total);
     setRunning(false);
@@ -529,7 +723,6 @@ export default function CustomerTimerPage() {
         running: false,
       });
     }
-    setMessage('Konfirmasi stop. Timer dijeda. Jika tidak dibatalkan, waktu tersimpan otomatis dalam 30 detik.');
   }
 
   function cancelStop() {
@@ -547,7 +740,6 @@ export default function CustomerTimerPage() {
         running: true,
       });
     }
-    setMessage('Timer dilanjutkan.');
   }
 
   async function sendNote(note = keterangan, silent = false) {
@@ -556,10 +748,17 @@ export default function CustomerTimerPage() {
     const devId = ensureDeviceId();
     setNoteSaving(true);
     try {
-      await submitAudienceTransactionNote(token, { groupId: activeGroup.id, transactionId: activeTransaction.id, deviceId: devId, keterangan: note });
-      if (!silent) setMessage('Penilaian pelayanan tersimpan.');
+      await submitAudienceTransactionNote(token, {
+        groupId: activeGroup.id,
+        transactionId: activeTransaction.id,
+        deviceId: devId,
+        keterangan: note,
+      });
+      setNoteSavedFlash(true);
+      window.setTimeout(() => setNoteSavedFlash(false), 1800);
+      if (!silent) setMessage('Feedback tersimpan.');
     } catch (error) {
-      if (!silent) setMessage(error instanceof Error ? error.message : 'Gagal menyimpan penilaian.');
+      if (!silent) setErrorBanner(error instanceof Error ? error.message : 'Gagal menyimpan feedback.');
     } finally {
       setNoteSaving(false);
     }
@@ -580,8 +779,12 @@ export default function CustomerTimerPage() {
     setRunning(false);
     setConfirmStop(false);
     setElapsed(total);
-    setMessage('Menyimpan waktu ke fasilitator...');
-    const currentCustomerName = customerName.trim().toUpperCase() || `CUSTOMER ${activeGroup.transactions.findIndex((trx) => trx.id === activeTransaction.id) + 1}`;
+    setMessage('Menyimpan waktu...');
+    setErrorBanner('');
+
+    const currentCustomerName =
+      customerName.trim().toUpperCase() ||
+      `CUSTOMER ${activeGroup.transactions.findIndex((trx) => trx.id === activeTransaction.id) + 1}`;
     const note = serializeRatings(serviceRatings, extraOption).trim() || keterangan.trim();
     const record: TimerRecord = {
       id: uid('timer'),
@@ -600,17 +803,17 @@ export default function CustomerTimerPage() {
       keterangan: note,
       deviceId: devId,
       cashierCrewId: selectedCashierCrewId,
-      cashierCrewName: selectedCashierCrew?.name ?? ''
+      cashierCrewName: selectedCashierCrew?.name ?? '',
     };
 
     try {
       await submitAudienceTimer(token, record);
       savePersistedTimerState(token, activeGroup.id, null);
-      setMessage(`Waktu tersimpan: ${record.elapsedText}. Transaksi ini terkunci dan tidak bisa direkam ulang.`);
+      setMessage('');
       await load(true);
     } catch (error) {
-      setMessage(
-        `${error instanceof Error ? error.message : 'Gagal menyimpan timer.'} Tap "Ya, Simpan" untuk coba kirim ulang.`
+      setErrorBanner(
+        `${error instanceof Error ? error.message : 'Gagal menyimpan timer.'} Tap "Ya, Simpan" untuk coba ulang.`
       );
       confirmStopDeadlineRef.current = null;
       setConfirmStop(true);
@@ -622,111 +825,499 @@ export default function CustomerTimerPage() {
 
   saveCurrentTimerRef.current = saveCurrentTimer;
 
-  if (!report) {
-    return <main className="audience-shell timer-shell"><section className="audience-card timer-empty"><p>{message}</p></section></main>;
-  }
-
-  if (!activeGroup) {
+  // Loading state
+  if (initialLoading && !report) {
     return (
-      <main className="audience-shell timer-shell">
-        <section className="audience-card timer-empty">
-          <p className="eyebrow">Timer Customer</p>
-          <h1>{report.storeName}</h1>
-          <div className="empty-simulation readable-empty">Simulasi belum dimulai oleh Fasilitator</div>
-          <p className="muted center-text">Halaman akan otomatis update ketika fasilitator mengaktifkan kelompok timer.</p>
-        </section>
+      <main className="nso-v3-page ct-page ct-centered">
+        <div className="ct-state-card">
+          <div className="ct-state-icon">
+            <Loader2 size={24} className="ct-spin" />
+          </div>
+          <h1>Memuat Timer Customer</h1>
+          <p>Menghubungkan ke sesi simulasi realtime...</p>
+        </div>
       </main>
     );
   }
 
+  // Invalid token / offline error state
+  if (!report) {
+    return (
+      <main className="nso-v3-page ct-page ct-centered">
+        <div className="ct-state-card">
+          <div className="ct-state-icon danger">
+            <AlertCircle size={24} />
+          </div>
+          <h1>Link Timer Tidak Valid</h1>
+          <p>{errorBanner || 'Periksa kembali QR Code dari fasilitator.'}</p>
+        </div>
+      </main>
+    );
+  }
+
+  // Waiting for facilitator to enable group simulation
+  if (!activeGroup) {
+    return (
+      <main className="nso-v3-page ct-page ct-centered">
+        <div className="ct-state-card">
+          <div className="ct-state-icon pulse">
+            <Clock size={24} />
+          </div>
+          <span className="ct-store-pill">{report.storeName}</span>
+          <h1>Menunggu Simulasi Dimulai</h1>
+          <p>Halaman akan otomatis aktif begitu fasilitator menyalakan timer kelompok.</p>
+        </div>
+      </main>
+    );
+  }
+
+  const totalSlots = activeGroup.transactions.length;
+  const currentTransactionIndex = activeTransaction
+    ? activeGroup.transactions.findIndex((trx) => trx.id === activeTransaction.id) + 1
+    : 0;
   const selectedProducts = activeTransaction?.products ?? [];
-  const customerMenuRows = activeTransaction
-    ? selectedProducts.map((item) => ({ ...item, transactionName: activeTransaction.label ?? '' }))
-    : [];
-  const currentTransactionIndex = activeTransaction ? activeGroup.transactions.findIndex((trx) => trx.id === activeTransaction.id) + 1 : 0;
+  const checkedCount = selectedProducts.filter((item) => checkedProducts[item.id]).length;
+  const displayTime = transactionRecorded && activeTransaction?.actualTime
+    ? activeTransaction.actualTime
+    : msToTimer(elapsed);
+
+  const timerTone = transactionRecorded
+    ? 'done'
+    : running
+      ? 'running'
+      : elapsed > 0
+        ? 'paused'
+        : 'idle';
+
+  const filledFeedbackCount =
+    SERVICE_CATEGORIES.filter((c) => Boolean(serviceRatings[c.key].desc.trim())).length +
+    (extraOption.trim() ? 1 : 0);
 
   return (
-    <main className="audience-shell timer-shell compact-timer-shell customer-minimal-shell">
-      <section className="audience-card timer-card-full timer-modern-card one-screen-timer customer-minimal-timer">
-        <div className="customer-floating-timer-controls">
-          <button type="button" className={`timer-display smooth-timer compact-timer-display futuristic-timer-display timer-tap-button customer-primary-timer ${running ? 'running' : ''}`} onClick={() => running ? requestStop() : start()}>
-            <span className="timer-play-stop">{running ? 'STOP' : 'PLAY'}</span>
-            {msToTimer(elapsed)}
-          </button>
-          <div className="actions timer-actions compact-actions single-pause-action customer-pause-row">
-            <button className="btn secondary" disabled={!running || confirmStop} onClick={pauseTimer}>Ⅱ Pause</button>
-            {message ? <span className="timer-tap-help">{message}</span> : null}
+    <main className="nso-v3-page ct-page">
+      {/* Pure-White Viewport-Fixed Minimalist Topbar (iOS 26 Blur-Proof) */}
+      <header className="ct-topbar">
+        <div className="ct-topbar-left">
+          <b className="ct-topbar-store">{report.storeName}</b>
+          <span className="ct-topbar-meta">
+            {activeGroup.title} • {activeGroup.modeLabel}
+          </span>
+        </div>
+
+        <div className="ct-topbar-right">
+          {running ? (
+            <button type="button" className="ct-live-chip running" onClick={requestStop} title="Tap untuk Stop">
+              <span className="ct-live-dot" />
+              <span>{msToTimer(elapsed)}</span>
+              <Square size={10} fill="currentColor" />
+            </button>
+          ) : transactionRecorded ? (
+            <span className="ct-live-chip done">
+              <Check size={12} strokeWidth={3} />
+              <span>Selesai</span>
+            </span>
+          ) : elapsed > 0 ? (
+            <span className="ct-live-chip paused">
+              <Pause size={11} />
+              <span>Jeda</span>
+            </span>
+          ) : (
+            <span className="ct-live-chip live">
+              <span className="ct-live-dot" />
+              <span>Live</span>
+            </span>
+          )}
+        </div>
+      </header>
+
+      <div className="ct-container">
+        {errorBanner ? (
+          <div className="ct-alert danger" role="alert">
+            <AlertCircle size={15} />
+            <span>{errorBanner}</span>
           </div>
-        </div>
-        <div className="customer-floating-timer-spacer" aria-hidden="true" />
-        <div className="customer-timer-stage stage-group">
-          <span>Nomor Kelompok</span>
-          <b>{activeGroup.title}</b>
-          <small>{activeGroup.modeLabel}</small>
-        </div>
-        <div className="customer-timer-stage stage-transaction">
-          <div className="timer-product-head"><b>Nomor Transaksi</b><span>{busy ? 'Mengunci...' : lockedTransactionId ? 'Terkunci' : 'Pilih'}</span></div>
-          <div className="transaction-toggle locked-toggle compact-trx-toggle timer-trx-toggle customer-trx-grid">
-            {activeGroup.transactions.map((transaction, index) => {
-              const isSelected = transaction.id === selectedTransactionId;
-              const lockedByOther = Boolean(transaction.lockedByDeviceId && transaction.lockedByDeviceId !== currentDevId);
-              const isRecorded = Boolean(transaction.actualTime);
-              const isFrozen = Boolean(lockedTransactionId && transaction.id !== lockedTransactionId);
-              return (
+        ) : null}
+
+        {/* 1. AUTO-SELECTED TRANSACTION BAR (Adapts dynamically to available transaction count) */}
+        <section className="ct-card ct-trx-card" aria-label="Transaksi Anda">
+          <div className="ct-card-head">
+            <div className="ct-card-title">
+              <ReceiptText size={15} />
+              <span>
+                {claiming
+                  ? 'Memilih Transaksi...'
+                  : activeTransaction
+                    ? `Transaksi ${currentTransactionIndex}`
+                    : 'Slot Transaksi'}
+              </span>
+            </div>
+            <span className={`ct-pill ${transactionRecorded ? 'ok' : activeTransaction ? 'emerald' : ''}`}>
+              {claiming
+                ? 'Auto...'
+                : transactionRecorded
+                  ? 'Terekam'
+                  : running
+                    ? 'Terkunci'
+                    : activeTransaction
+                      ? totalSlots > 1
+                        ? `Auto • ${currentTransactionIndex}/${totalSlots}`
+                        : 'Auto-dipilih'
+                      : `${totalSlots} slot`}
+            </span>
+          </div>
+
+          {totalSlots > 1 ? (
+            <div className="ct-trx-grid">
+              {activeGroup.transactions.map((transaction, index) => {
+                const isSelected = transaction.id === selectedTransactionId;
+                const lockedByOther = Boolean(transaction.lockedByDeviceId && transaction.lockedByDeviceId !== currentDevId);
+                const isRecorded = Boolean(transaction.actualTime);
+                const isClickable = Boolean(canSwitchSlot && !isSelected && !isRecorded && !lockedByOther);
+
+                return (
+                  <button
+                    type="button"
+                    key={transaction.id}
+                    className={`ct-trx-pill ${isSelected ? 'selected' : ''} ${isRecorded ? 'recorded' : ''} ${lockedByOther ? 'other' : ''}`}
+                    disabled={!isClickable && !isSelected}
+                    onClick={() => {
+                      if (isClickable) void switchToTransaction(transaction.id);
+                    }}
+                    title={
+                      isSelected
+                        ? `Transaksi ${index + 1} (Aktif)`
+                        : isRecorded
+                          ? `Transaksi ${index + 1} selesai (${transaction.actualTime})`
+                          : lockedByOther
+                            ? `Transaksi ${index + 1} sedang dipakai customer lain`
+                            : `Pindah ke Transaksi ${index + 1}`
+                    }
+                  >
+                    <span className="ct-trx-num">T{index + 1}</span>
+                    <span className="ct-trx-sub">
+                      {isRecorded ? (
+                        <>
+                          <Check size={10} strokeWidth={3} />
+                          <span>{transaction.actualTime}</span>
+                        </>
+                      ) : lockedByOther ? (
+                        <>
+                          <Lock size={9} />
+                          <span>Dipakai</span>
+                        </>
+                      ) : isSelected ? (
+                        <span>Aktif</span>
+                      ) : (
+                        <span>Kosong</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </section>
+
+        {/* 2. HERO MINIMALIST STOPWATCH CARD */}
+        <section className={`ct-card ct-timer-card ${timerTone}`}>
+          <div className="ct-timer-status-row">
+            <span className={`ct-status-badge ${timerTone}`}>
+              {claiming ? (
+                <>
+                  <Loader2 size={12} className="ct-spin" />
+                  <span>Menyiapkan slot transaksi...</span>
+                </>
+              ) : transactionRecorded ? (
+                <>
+                  <CheckCircle2 size={13} />
+                  <span>Waktu Tercatat</span>
+                </>
+              ) : running ? (
+                <>
+                  <span className="ct-pulse-dot" />
+                  <span>Sedang Berjalan</span>
+                </>
+              ) : elapsed > 0 ? (
+                <>
+                  <Pause size={12} />
+                  <span>Timer Dijeda</span>
+                </>
+              ) : allTaken ? (
+                <>
+                  <Lock size={12} />
+                  <span>Semua Transaksi Terpakai</span>
+                </>
+              ) : (
+                <>
+                  <Clock size={12} />
+                  <span>Siap Dimulai</span>
+                </>
+              )}
+            </span>
+          </div>
+
+          <div className="ct-timer-clock" aria-live="polite">
+            {displayTime}
+          </div>
+
+          {/* Context-aware clean symmetric action buttons */}
+          {allTaken && !activeTransaction ? (
+            <p className="ct-timer-hint">
+              Seluruh slot transaksi di {activeGroup.title} sedang digunakan atau sudah selesai. Halaman akan otomatis memilih jika ada slot baru.
+            </p>
+          ) : transactionRecorded ? (
+            <div className="ct-done-stack">
+              <div className="ct-done-banner">
+                <CheckCircle2 size={16} />
+                <span>Waktu Transaksi {currentTransactionIndex} terkirim ke fasilitator.</span>
+              </div>
+              {nextAvailableTransaction ? (
                 <button
                   type="button"
-                  key={transaction.id}
-                  className={`btn ${isSelected ? 'green' : 'secondary'} ${isRecorded ? 'recorded' : ''} ${lockedByOther ? 'locked-other' : ''}`}
-                  disabled={busy || running || confirmStop || isRecorded || lockedByOther || isFrozen}
-                  onClick={() => void chooseTransaction(transaction.id)}
+                  className="ct-btn secondary full"
+                  disabled={busy}
+                  onClick={() => void takeNextTransaction()}
                 >
-                  <span>{index + 1}</span>
-                  <small>{isRecorded ? transaction.actualTime : lockedByOther ? 'Dipakai' : isFrozen ? 'Freeze' : isSelected ? 'Dipilih' : 'Pilih'}</small>
+                  <ArrowRight size={15} />
+                  <span>Ambil Transaksi Berikutnya</span>
                 </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="timer-product-panel customer-product-panel customer-all-products">
-          <div className="timer-product-head"><b>List Produk Transaksi</b><span>{activeTransaction ? `Transaksi ${currentTransactionIndex}` : 'Pilih transaksi'}</span></div>
-          <div className="timer-product-list customer-product-list-all">
-            {customerMenuRows.length ? customerMenuRows.map((item) => (
-              <div className="timer-product-row" key={`${item.transactionName}-${item.id}`}><span>{!activeTransaction ? `${item.transactionName} - ` : ''}{item.product}</span><b>x{item.qty}</b></div>
-            )) : <p className="muted">Menu belum diatur oleh fasilitator.</p>}
-          </div>
-        </div>
-        <div className="service-rating-panel customer-feedback-panel">
-          <div className="timer-product-head"><b>Feedback Customer</b><span>{noteSaving ? 'Menyimpan...' : 'Realtime'}</span></div>
-          {SERVICE_CATEGORIES.map((category) => {
-            const value = serviceRatings[category.key];
-            return (
-              <div className="service-rating-row no-check-service-row" key={category.key}>
-                <label><b>{category.label}</b></label>
-                <input
-                  value={value.desc}
-                  placeholder={category.placeholder}
-                  onChange={(event) => setServiceRatings((current) => ({ ...current, [category.key]: { ...current[category.key], desc: event.target.value, selected: Boolean(event.target.value.trim()) } }))}
-                />
+              ) : null}
+            </div>
+          ) : running ? (
+            <div className="ct-action-row running">
+              <button type="button" className="ct-btn secondary" onClick={pauseTimer}>
+                <Pause size={16} />
+                <span>Jeda</span>
+              </button>
+              <button type="button" className="ct-btn danger" onClick={requestStop}>
+                <Square size={14} fill="currentColor" />
+                <span>Selesai</span>
+              </button>
+            </div>
+          ) : elapsed > 0 ? (
+            <div className="ct-action-row paused">
+              <button type="button" className="ct-btn primary" disabled={!canStart} onClick={start}>
+                <Play size={16} fill="currentColor" />
+                <span>Lanjutkan</span>
+              </button>
+              <button type="button" className="ct-btn danger-soft" onClick={requestStop}>
+                <Square size={14} fill="currentColor" />
+                <span>Selesai</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="ct-btn primary full"
+              disabled={!canStart}
+              onClick={start}
+            >
+              {claiming ? <Loader2 size={17} className="ct-spin" /> : <Play size={17} fill="currentColor" />}
+              <span>{claiming ? 'Menyiapkan...' : 'Mulai Timer'}</span>
+            </button>
+          )}
+
+          {message ? <p className="ct-timer-hint">{message}</p> : null}
+        </section>
+
+        {/* 3. ORDER MENU CHECKLIST (Auto-synced to selected transaction) */}
+        {activeTransaction ? (
+          <section className="ct-card ct-menu-card" aria-label="Pesanan Anda">
+            <div className="ct-card-head">
+              <div className="ct-card-title">
+                <ShoppingBag size={15} />
+                <span>Pesanan Transaksi {currentTransactionIndex}</span>
               </div>
-            );
-          })}
-          <div className="service-rating-row extra-option-row">
-            <label><b>Catatan</b></label>
-            <input value={extraOption} placeholder="Tambahkan feedback lain" onChange={(event) => setExtraOption(event.target.value)} />
-          </div>
-        </div>
-      </section>
+              <span className={`ct-pill ${selectedProducts.length > 0 && checkedCount === selectedProducts.length ? 'ok' : ''}`}>
+                {selectedProducts.length
+                  ? checkedCount > 0
+                    ? `${checkedCount}/${selectedProducts.length} diterima`
+                    : `${selectedProducts.length} item`
+                  : 'Kosong'}
+              </span>
+            </div>
+
+            {selectedProducts.length ? (
+              <div className="ct-menu-list">
+                {selectedProducts.map((item) => {
+                  const isChecked = Boolean(checkedProducts[item.id]);
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      className={`ct-menu-row ${isChecked ? 'checked' : ''}`}
+                      onClick={() =>
+                        setCheckedProducts((prev) => ({
+                          ...prev,
+                          [item.id]: !prev[item.id],
+                        }))
+                      }
+                    >
+                      <span className="ct-menu-check" aria-hidden="true">
+                        <Check size={12} strokeWidth={3} />
+                      </span>
+                      <span className="ct-menu-name">{item.product}</span>
+                      <span className="ct-menu-qty">×{item.qty}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="ct-empty-note">Menu belum diatur oleh fasilitator.</p>
+            )}
+          </section>
+        ) : null}
+
+        {/* 4. MINIMALIST CHIP-BASED REALTIME FEEDBACK */}
+        {activeTransaction ? (
+          <section className="ct-card ct-feedback-card" aria-label="Feedback Pelayanan">
+            <div className="ct-card-head">
+              <div className="ct-card-title">
+                <MessageSquare size={15} />
+                <span>Feedback Pelayanan</span>
+              </div>
+              <span className={`ct-pill ${noteSavedFlash ? 'ok' : ''}`}>
+                {noteSaving
+                  ? 'Menyimpan...'
+                  : noteSavedFlash
+                    ? 'Tersimpan'
+                    : filledFeedbackCount > 0
+                      ? `${filledFeedbackCount} diisi`
+                      : 'Opsional'}
+              </span>
+            </div>
+
+            <div className="ct-chip-grid" role="tablist" aria-label="Kategori feedback">
+              {SERVICE_CATEGORIES.map((category) => {
+                const filled = Boolean(serviceRatings[category.key].desc.trim());
+                const isOpen = activeFeedbackTab === category.key;
+                return (
+                  <button
+                    type="button"
+                    key={category.key}
+                    role="tab"
+                    aria-selected={isOpen}
+                    className={`ct-cat-chip ${isOpen ? 'open' : ''} ${filled ? 'filled' : ''}`}
+                    onClick={() => setActiveFeedbackTab((prev) => (prev === category.key ? null : category.key))}
+                  >
+                    {filled ? <span className="ct-cat-dot" aria-hidden="true" /> : null}
+                    <span>{category.shortLabel}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFeedbackTab === 'Catatan'}
+                className={`ct-cat-chip ${activeFeedbackTab === 'Catatan' ? 'open' : ''} ${extraOption.trim() ? 'filled' : ''}`}
+                onClick={() => setActiveFeedbackTab((prev) => (prev === 'Catatan' ? null : 'Catatan'))}
+              >
+                {extraOption.trim() ? <span className="ct-cat-dot" aria-hidden="true" /> : null}
+                <span>Lainnya</span>
+              </button>
+            </div>
+
+            {activeFeedbackTab ? (
+              <div className="ct-feedback-editor">
+                {activeFeedbackTab === 'Catatan' ? (
+                  <>
+                    <label className="ct-feedback-label" htmlFor="ct-extra-note">
+                      Catatan Tambahan
+                    </label>
+                    <input
+                      id="ct-extra-note"
+                      className="ct-feedback-input"
+                      value={extraOption}
+                      placeholder="Tambahkan catatan lain tentang pelayanan..."
+                      onChange={(event) => setExtraOption(event.target.value)}
+                    />
+                  </>
+                ) : (() => {
+                  const category = SERVICE_CATEGORIES.find((c) => c.key === activeFeedbackTab)!;
+                  const currentVal = serviceRatings[category.key].desc;
+                  return (
+                    <>
+                      <div className="ct-feedback-label">{category.label}</div>
+                      <div className="ct-quick-tags">
+                        {category.quickTags.map((tag) => {
+                          const active = hasTagInText(currentVal, tag);
+                          return (
+                            <button
+                              type="button"
+                              key={tag}
+                              className={`ct-qtag ${active ? 'active' : ''}`}
+                              onClick={() => {
+                                const next = toggleTagInText(currentVal, tag);
+                                setServiceRatings((curr) => ({
+                                  ...curr,
+                                  [category.key]: { desc: next, selected: Boolean(next.trim()) },
+                                }));
+                              }}
+                            >
+                              {active ? <Check size={11} strokeWidth={3} /> : null}
+                              <span>{tag}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        className="ct-feedback-input"
+                        value={currentVal}
+                        placeholder={category.placeholder}
+                        onChange={(event) =>
+                          setServiceRatings((curr) => ({
+                            ...curr,
+                            [category.key]: {
+                              desc: event.target.value,
+                              selected: Boolean(event.target.value.trim()),
+                            },
+                          }))
+                        }
+                      />
+                    </>
+                  );
+                })()}
+              </div>
+            ) : filledFeedbackCount > 0 || keterangan.trim() ? (
+              <div className="ct-feedback-preview">
+                {(filledFeedbackCount > 0 ? serializeRatings(serviceRatings, extraOption) : keterangan)
+                  .split('\n')
+                  .filter((line) => line.trim())
+                  .map((line, i) => (
+                    <div key={i} className="ct-feedback-line">
+                      {line}
+                    </div>
+                  ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+      </div>
+
+      {/* CLEAN MINIMALIST STOP CONFIRMATION MODAL */}
       {confirmStop ? (
-          <div className="modal-backdrop confirm-stop-backdrop">
-            <style>{`.confirm-stop-backdrop { z-index: 99999 !important; }`}</style>
-            <div className="modal-card confirm-save-modal">
-            <p className="eyebrow">Konfirmasi Stop</p>
-            <h2 className="stop-confirm-title">Apakah sudah menerima semua pesanan?</h2>
-            <div className="countdown-ring">{countdown}</div>
-            <p className="muted">Tekan Ya jika semua pesanan sudah diterima. Tekan Batal jika tombol stop tidak sengaja tertekan.</p>
-            <div className="actions">
-              <button className="btn green" type="button" onClick={saveCurrentTimer}>Ya, Simpan</button>
-              <button className="btn secondary" onClick={cancelStop}>Batal</button>
+        <div className="ct-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ct-stop-title">
+          <div className="ct-modal-card">
+            <div className="ct-modal-ring" aria-label={`Simpan otomatis dalam ${countdown} detik`}>
+              <b>{countdown}</b>
+              <small>dtk</small>
+            </div>
+            <div className="ct-modal-time">
+              Transaksi {currentTransactionIndex} • {msToTimer(elapsed)}
+            </div>
+            <h2 id="ct-stop-title">Semua pesanan sudah diterima?</h2>
+            <p>
+              Tekan <b>Ya, Simpan</b> jika pesanan sudah lengkap. Timer akan tersimpan otomatis saat hitungan habis.
+            </p>
+            <div className="ct-modal-actions">
+              <button type="button" className="ct-btn primary full" onClick={() => void saveCurrentTimer()}>
+                <Check size={16} strokeWidth={2.8} />
+                <span>Ya, Simpan Waktu</span>
+              </button>
+              <button type="button" className="ct-btn secondary full" onClick={cancelStop}>
+                <RotateCcw size={15} />
+                <span>Batal, Lanjut Timer</span>
+              </button>
             </div>
           </div>
         </div>
