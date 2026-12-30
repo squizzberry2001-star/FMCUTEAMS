@@ -2008,7 +2008,7 @@ export default function FacilitatorEditor() {
                     onDelete={() => patch((r) => ({ ...r, general: { ...r.general, coverPhotoUrl: '' } }))}
                   />
                 ) : (
-                  <div className="cover-thumb empty" style={{ width: 130, height: 96, borderRadius: 12 }}>Belum Upload</div>
+                  <div className="cover-thumb empty nso-v3-single-tile cover">Belum Upload</div>
                 )}
                 <div className="nso-v3-single-photo-side">
                   <div className={`upload-status ${report.general.coverPhotoUrl ? 'ok' : ''}`}>

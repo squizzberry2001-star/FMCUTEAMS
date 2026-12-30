@@ -11161,8 +11161,16 @@ table.app-table td {
 }
 
 .nso-v3-single-tile.cover {
-  width: 164px;
-  aspect-ratio: 4 / 3;
+  width: 100%;
+  height: 168px;
+  aspect-ratio: auto;
+}
+
+@media (min-width: 640px) {
+  .nso-v3-single-tile.cover {
+    width: 220px;
+    height: 140px;
+  }
 }
 
 .nso-v3-single-tile.crew {
