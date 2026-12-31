@@ -77,10 +77,23 @@ import {
   ReportData,
   SPEED_CASHIER_METRICS,
   SpeedAccuracyGroup,
-  SpeedMetric
+  SpeedMetric,
+  SyncedTimerStatus
 } from '@nso/lib/types';
 import { getReport, saveReport } from '@nso/lib/localStore';
-import { convex, loadRemoteReport, mergeRemoteAudienceData, subscribeReport, uploadMedia, upsertRemoteReport } from '@nso/lib/remoteStore';
+import {
+  convex,
+  loadRemoteReport,
+  mergeRemoteAudienceData,
+  resetFacilitatorTransaction,
+  setFacilitatorGroupTimer,
+  subscribeReport,
+  syncFacilitatorCrewTimer,
+  toggleFacilitatorPublicLink,
+  uploadMedia,
+  upsertRemoteReport
+} from '@nso/lib/remoteStore';
+import { computeSyncedElapsedMs, getServerNowIso, getServerNowMs, syncServerClock } from '@nso/lib/serverTime';
 
 const PhotoEditModal = lazy(() =>
   import('../../components/visit/PhotoEditModal').then((m) => ({ default: m.PhotoEditModal }))
@@ -378,54 +391,99 @@ function CrewTimerRow({
   value,
   standardMs,
   sopChecked,
+  timerStatus,
+  timerStartedAtMs,
+  timerAccumulatedMs,
   onToggleSop,
-  onSave
+  onSave,
+  onSyncTimer
 }: {
   label: string;
   value: string;
   standardMs: number;
   sopChecked: boolean;
+  timerStatus?: SyncedTimerStatus;
+  timerStartedAtMs?: number;
+  timerAccumulatedMs?: number;
   onToggleSop: (checked: boolean) => void;
   onSave: (value: string) => void;
+  onSyncTimer?: (state: {
+    status: SyncedTimerStatus;
+    startedAtMs?: number;
+    accumulatedMs?: number;
+    timeValue?: string;
+  }) => void;
 }) {
-  const [running, setRunning] = useState(false);
-  const [elapsed, setElapsed] = useState(timerTextToMs(value) ?? 0);
-  const startRef = useRef<number | null>(null);
+  const isRemoteRunning = timerStatus === 'running' && typeof timerStartedAtMs === 'number';
+  const [elapsed, setElapsed] = useState(() =>
+    isRemoteRunning
+      ? computeSyncedElapsedMs('running', timerStartedAtMs, timerAccumulatedMs)
+      : (timerTextToMs(value) ?? 0)
+  );
 
   useEffect(() => {
-    if (!running) setElapsed(timerTextToMs(value) ?? 0);
-  }, [value, running]);
-
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => {
-      if (startRef.current != null) setElapsed(Date.now() - startRef.current);
-    }, 90);
-    return () => window.clearInterval(timer);
-  }, [running]);
+    if (!isRemoteRunning) {
+      setElapsed(timerTextToMs(value) ?? 0);
+      return;
+    }
+    const tick = () => {
+      setElapsed(computeSyncedElapsedMs('running', timerStartedAtMs, timerAccumulatedMs, getServerNowMs()));
+    };
+    tick();
+    const timer = window.setInterval(tick, 90);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('focus', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('focus', tick);
+    };
+  }, [isRemoteRunning, timerStartedAtMs, timerAccumulatedMs, value]);
 
   function start() {
-    if (running) return;
-    startRef.current = Date.now() - elapsed;
-    setRunning(true);
+    if (isRemoteRunning) return;
+    window.navigator?.vibrate?.(30);
+    const baseMs = timerTextToMs(value) ?? 0;
+    const nowServerMs = getServerNowMs();
+    setElapsed(baseMs);
+    onSyncTimer?.({
+      status: 'running',
+      startedAtMs: nowServerMs,
+      accumulatedMs: baseMs
+    });
   }
 
   function stop() {
-    if (startRef.current == null) return;
-    const total = Date.now() - startRef.current;
-    startRef.current = null;
+    if (!isRemoteRunning) return;
+    window.navigator?.vibrate?.(35);
+    const total = computeSyncedElapsedMs('running', timerStartedAtMs, timerAccumulatedMs, getServerNowMs());
+    const formatted = msToTimer(total);
     setElapsed(total);
-    setRunning(false);
-    onSave(msToTimer(total));
+    if (onSyncTimer) {
+      onSyncTimer({
+        status: 'idle',
+        accumulatedMs: 0,
+        timeValue: formatted
+      });
+    } else {
+      onSave(formatted);
+    }
   }
 
   function reset() {
-    startRef.current = null;
     setElapsed(0);
-    setRunning(false);
-    onSave('');
+    if (onSyncTimer) {
+      onSyncTimer({
+        status: 'idle',
+        accumulatedMs: 0,
+        timeValue: ''
+      });
+    } else {
+      onSave('');
+    }
   }
 
+  const running = isRemoteRunning;
   const rawStatus = running ? 'running' : timerClassName(value, standardMs);
   const rowTone = rawStatus === 'running' ? 'running' : rawStatus === 'timer-ok' ? 'ok' : rawStatus === 'timer-over' ? 'over' : '';
 
@@ -806,7 +864,8 @@ function SpeedSlotCard({
   crews,
   onRoleChange,
   onCrewChange,
-  onChange
+  onChange,
+  onSyncCrewTimer
 }: {
   slotIndex: number;
   showSlotNumber: boolean;
@@ -818,6 +877,10 @@ function SpeedSlotCard({
   onRoleChange: (nextRole: 'cashier' | 'barista') => void;
   onCrewChange: (nextCrewId: string) => void;
   onChange: (patch: Partial<CrewSpeedRow>) => void;
+  onSyncCrewTimer: (
+    metric: 'ksk' | 'iceTea',
+    state: { status: SyncedTimerStatus; startedAtMs?: number; accumulatedMs?: number; timeValue?: string }
+  ) => void;
 }) {
   const crew = crews.find((item) => item.id === crewId);
   const allCrewNames = crews.map((c) => c.name);
@@ -950,16 +1013,24 @@ function SpeedSlotCard({
             value={row.kskTime}
             standardMs={KSK_STANDARD_MS}
             sopChecked={row.values['KSK Sesuai SOP'] === 'Y'}
+            timerStatus={row.kskTimerStatus}
+            timerStartedAtMs={row.kskTimerStartedAtMs}
+            timerAccumulatedMs={row.kskTimerAccumulatedMs}
             onToggleSop={(checked) => updateMetric('KSK Sesuai SOP', checked)}
-            onSave={(value) => onChange({ kskTime: value })}
+            onSave={(value) => onChange({ kskTime: value, kskTimerUpdatedAt: getServerNowIso() })}
+            onSyncTimer={(state) => onSyncCrewTimer('ksk', state)}
           />
           <CrewTimerRow
             label="ICE TEA"
             value={row.iceTeaTime}
             standardMs={ICE_TEA_STANDARD_MS}
             sopChecked={row.values['ICE TEA Sesuai SOP'] === 'Y'}
+            timerStatus={row.iceTeaTimerStatus}
+            timerStartedAtMs={row.iceTeaTimerStartedAtMs}
+            timerAccumulatedMs={row.iceTeaTimerAccumulatedMs}
             onToggleSop={(checked) => updateMetric('ICE TEA Sesuai SOP', checked)}
-            onSave={(value) => onChange({ iceTeaTime: value })}
+            onSave={(value) => onChange({ iceTeaTime: value, iceTeaTimerUpdatedAt: getServerNowIso() })}
+            onSyncTimer={(state) => onSyncCrewTimer('iceTea', state)}
           />
         </div>
       ) : null}
@@ -1104,7 +1175,7 @@ export default function FacilitatorEditor() {
     const loggedName = !fromRealtime ? getLoggedInFacilitatorName() : '';
     const shouldAutofillFac = Boolean(loggedName && !synced.general.facilitator.trim());
     const finalReport = shouldAutofillFac
-      ? { ...synced, general: { ...synced.general, facilitator: loggedName } }
+      ? { ...synced, generalUpdatedAt: getServerNowIso(), general: { ...synced.general, facilitator: loggedName } }
       : synced;
 
     if (!initCompactDoneRef.current) {
@@ -1133,8 +1204,8 @@ export default function FacilitatorEditor() {
     const local = getReport(id);
     let loaded: ReportData | null = null;
     if (remote && local) {
-      const localNewer = new Date(local.updatedAt).getTime() > new Date(remote.updatedAt).getTime();
-      loaded = localNewer ? mergeRemoteAudienceData(local, remote) : mergeRemoteAudienceData(remote, local);
+      // Cloud truth first; per-section & per-row timestamps automatically preserve any newer local offline edits
+      loaded = mergeRemoteAudienceData(remote, local);
     } else {
       loaded = remote ?? local;
     }
@@ -1187,6 +1258,20 @@ export default function FacilitatorEditor() {
     setLeftoverUrl(`${window.location.origin}/leftover/${report.audienceToken}`);
   }, [report?.audienceToken]);
 
+  // Keep client clock calibrated with server so live timers & multi-device timestamps stay synced
+  useEffect(() => {
+    void syncServerClock();
+    const onFocusOrOnline = () => {
+      void syncServerClock();
+    };
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
+    return () => {
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
+    };
+  }, []);
+
   // Flush unsaved debounced edits when leaving page
   useEffect(() => {
     const flushPending = () => {
@@ -1194,7 +1279,7 @@ export default function FacilitatorEditor() {
       hasPendingAutosaveRef.current = false;
       const synced = syncCrewDependentRows({
         ...latestReportRef.current,
-        updatedAt: new Date().toISOString()
+        updatedAt: getServerNowIso()
       });
       try { saveReport(synced); } catch { /* ignore */ }
       if (convex) {
@@ -1211,7 +1296,7 @@ export default function FacilitatorEditor() {
     };
   }, []);
 
-  // Debounced autosave (local first + Firebase Firestore)
+  // Debounced autosave (local first + Firebase Firestore, reflecting concurrent remote merges back into UI)
   useEffect(() => {
     if (!report) return;
     const snapshot = reportContentSignature(report);
@@ -1223,23 +1308,25 @@ export default function FacilitatorEditor() {
     }
     if (snapshot === lastSnapshotRef.current) return;
 
-    dirtyUntilRef.current = Date.now() + 3000;
+    dirtyUntilRef.current = Date.now() + 2600;
     hasPendingAutosaveRef.current = true;
 
     const timeout = window.setTimeout(async () => {
       hasPendingAutosaveRef.current = false;
       setSyncStatus('saving');
-      const synced = syncCrewDependentRows({ ...report, updatedAt: new Date().toISOString() });
+      const synced = syncCrewDependentRows({ ...report, updatedAt: getServerNowIso() });
       try {
         saveReport(synced);
       } catch (localErr) {
         console.warn('Gagal simpan lokal:', localErr);
       }
 
+      let committed: ReportData = synced;
       try {
         if (convex) {
           try {
-            await upsertRemoteReport(synced);
+            const saved = await upsertRemoteReport(synced);
+            if (saved) committed = saved;
             setStatus('Tersimpan');
             setSyncStatus('saved');
           } catch (e: any) {
@@ -1259,42 +1346,58 @@ export default function FacilitatorEditor() {
         setStatus('Gagal simpan');
         setSyncStatus('error');
       }
-      lastSnapshotRef.current = reportContentSignature(synced);
-      const saveDone = Date.now();
-      if (dirtyUntilRef.current < saveDone + 1500) {
-        dirtyUntilRef.current = saveDone + 1500;
+
+      const committedSig = reportContentSignature(committed);
+      lastSnapshotRef.current = committedSig;
+      // If transaction merged concurrent remote updates (e.g. customer timer / co-facilitator edit), reflect immediately
+      if (committedSig !== snapshot && !hasPendingAutosaveRef.current) {
+        skipAutosaveRef.current = true;
+        setReport(committed);
       }
-    }, 850);
+      const saveDone = Date.now();
+      if (dirtyUntilRef.current < saveDone + 900) {
+        dirtyUntilRef.current = saveDone + 900;
+      }
+    }, 750);
     return () => window.clearTimeout(timeout);
   }, [report]);
 
-  // Realtime Firestore subscription with active-field & clock-skew protection
+  // Realtime Firestore subscription: conflict-free per-section & per-row timestamp merge across all devices
   useEffect(() => {
+    const isActivelyTypingText = () => {
+      if (typeof document === 'undefined' || !document.activeElement) return false;
+      const el = document.activeElement as HTMLElement;
+      if (el.tagName === 'TEXTAREA') return true;
+      if (el.tagName === 'INPUT') {
+        const inputType = ((el as HTMLInputElement).type || 'text').toLowerCase();
+        return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range', 'color'].includes(inputType);
+      }
+      return false;
+    };
+
     const unsub = subscribeReport(id, (newData) => {
       const synced = syncCrewDependentRows(newData);
-      const isEditingField =
+      const hasLocalDraft =
+        hasPendingAutosaveRef.current ||
         Date.now() < dirtyUntilRef.current ||
-        Boolean(
-          typeof document !== 'undefined' &&
-            document.activeElement &&
-            ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
-        );
+        isActivelyTypingText();
 
       let didUpdate = false;
       setReport((current) => {
         if (!current) return current;
-        const currentIsNewer = new Date(current.updatedAt).getTime() > new Date(synced.updatedAt).getTime();
-        const merged =
-          isEditingField || currentIsNewer
-            ? mergeRemoteAudienceData(current, synced)
-            : mergeRemoteAudienceData(synced, current);
+        // Timestamp-aware merge preserves newer timers/toggles/edits from remote EVEN while typing locally
+        const merged = hasLocalDraft
+          ? mergeRemoteAudienceData(current, synced)
+          : mergeRemoteAudienceData(synced, current);
         const mergedSig = reportContentSignature(merged);
         if (mergedSig === reportContentSignature(current)) {
           return current;
         }
         didUpdate = true;
-        skipAutosaveRef.current = true;
-        lastSnapshotRef.current = mergedSig;
+        if (!hasPendingAutosaveRef.current) {
+          skipAutosaveRef.current = true;
+          lastSnapshotRef.current = mergedSig;
+        }
         try { saveReport(merged); } catch { /* ignore */ }
         return merged;
       });
@@ -1305,6 +1408,27 @@ export default function FacilitatorEditor() {
     });
     return unsub;
   }, [id]);
+
+  // Lightweight 500ms live clock ticker for viewing Customer Timers running live across devices
+  const [liveSimNowMs, setLiveSimNowMs] = useState(() => getServerNowMs());
+  const hasAnyLiveCustomerTimer = useMemo(
+    () =>
+      Boolean(
+        report?.speedGroups.some((g) =>
+          g.transactions.some((trx) => !trx.actualTime && trx.timerStatus === 'running' && typeof trx.timerStartedAtMs === 'number')
+        )
+      ),
+    [report?.speedGroups]
+  );
+
+  useEffect(() => {
+    if (!hasAnyLiveCustomerTimer) return;
+    setLiveSimNowMs(getServerNowMs());
+    const interval = window.setInterval(() => {
+      setLiveSimNowMs(getServerNowMs());
+    }, 500);
+    return () => window.clearInterval(interval);
+  }, [hasAnyLiveCustomerTimer]);
 
   // Live Master Product Data synced from Google Spreadsheet + any custom-uploaded store items
   const liveMaster = useLiveProductMaster();
@@ -1379,10 +1503,12 @@ export default function FacilitatorEditor() {
   }
 
   function applyMasterStore(store: MasterStore) {
+    const ts = getServerNowIso();
     patch((r) => ({
       ...r,
       storeName: store.name.toUpperCase(),
       storeKey: store.code.toUpperCase() || normalizeStoreName(store.name),
+      generalUpdatedAt: ts,
       general: {
         ...r.general,
         storeCode: store.code.toUpperCase(),
@@ -1396,21 +1522,73 @@ export default function FacilitatorEditor() {
   }
 
   function updateBehavior(crewId: string, nextRow: Partial<CrewBehaviorRow>) {
-    patch((r) => ({ ...r, behaviorRows: updateArrayItem(r.behaviorRows, crewId, nextRow) }));
+    const ts = getServerNowIso();
+    patch((r) => ({ ...r, behaviorRows: updateArrayItem(r.behaviorRows, crewId, { ...nextRow, updatedAt: ts }) }));
   }
 
   function setAllCrewsBehaviorOk(checkAll: boolean) {
     if (!checkAll && !confirm('Reset checklist behavior semua crew?')) return;
     window.navigator?.vibrate?.(40);
+    const ts = getServerNowIso();
     const fullValues = Object.fromEntries(BEHAVIOR_METRICS.map((m) => [m, checkAll ? 'Y' : 'N'])) as CrewBehaviorRow['values'];
     patch((r) => ({
       ...r,
-      behaviorRows: r.behaviorRows.map((row) => ({ ...row, values: { ...fullValues } }))
+      behaviorRows: r.behaviorRows.map((row) => ({ ...row, values: { ...fullValues }, updatedAt: ts }))
     }));
   }
 
   function updateSpeed(crewId: string, nextRow: Partial<CrewSpeedRow>) {
-    patch((r) => ({ ...r, speedRows: updateArrayItem(r.speedRows, crewId, nextRow) }));
+    const ts = getServerNowIso();
+    patch((r) => ({ ...r, speedRows: updateArrayItem(r.speedRows, crewId, { ...nextRow, updatedAt: ts }) }));
+  }
+
+  function handleSyncCrewTimer(
+    crewId: string,
+    metric: 'ksk' | 'iceTea',
+    state: { status: SyncedTimerStatus; startedAtMs?: number; accumulatedMs?: number; timeValue?: string }
+  ) {
+    const ts = getServerNowIso();
+    const rowPatch: Partial<CrewSpeedRow> =
+      metric === 'ksk'
+        ? {
+            ...(state.timeValue !== undefined ? { kskTime: state.timeValue } : {}),
+            kskTimerStatus: state.status,
+            kskTimerStartedAtMs: state.status === 'running' ? state.startedAtMs : undefined,
+            kskTimerAccumulatedMs: state.status === 'idle' ? undefined : Math.max(0, Math.round(state.accumulatedMs || 0)),
+            kskTimerUpdatedAt: ts,
+          }
+        : {
+            ...(state.timeValue !== undefined ? { iceTeaTime: state.timeValue } : {}),
+            iceTeaTimerStatus: state.status,
+            iceTeaTimerStartedAtMs: state.status === 'running' ? state.startedAtMs : undefined,
+            iceTeaTimerAccumulatedMs: state.status === 'idle' ? undefined : Math.max(0, Math.round(state.accumulatedMs || 0)),
+            iceTeaTimerUpdatedAt: ts,
+          };
+
+    dirtyUntilRef.current = Date.now() + 1800;
+    setReport((current) => {
+      if (!current) return current;
+      const next = syncCrewDependentRows({
+        ...current,
+        speedRows: updateArrayItem(current.speedRows, crewId, rowPatch),
+      });
+      if (convex) {
+        skipAutosaveRef.current = true;
+        lastSnapshotRef.current = reportContentSignature(next);
+      }
+      try { saveReport(next); } catch { /* ignore */ }
+      return next;
+    });
+
+    if (convex && report?.id) {
+      void syncFacilitatorCrewTimer(report.id, crewId, metric, state)
+        .then((saved) => {
+          if (!saved) return;
+          setStatus('Tersimpan');
+          setSyncStatus('saved');
+        })
+        .catch(() => {});
+    }
   }
 
   // Silent smart role auto-swap (zero alerts, zero locked options)
@@ -1470,6 +1648,7 @@ export default function FacilitatorEditor() {
     const nextOpenGroupId = remainingGroups.some((item) => item.id === openGroupId)
       ? openGroupId
       : remainingGroups.find((item) => item.timerEnabled)?.id ?? remainingGroups[0]?.id ?? '';
+    const ts = getServerNowIso();
 
     patch((r) => {
       const speedGroups = r.speedGroups.filter((item) => item.id !== group.id);
@@ -1478,6 +1657,7 @@ export default function FacilitatorEditor() {
         ...r,
         activeSpeedGroupId: hasActiveGroup ? r.activeSpeedGroupId : '',
         timerSessionActive: speedGroups.some((item) => item.timerEnabled),
+        timerSessionUpdatedAt: ts,
         timers: (r.timers ?? []).filter((t) => t.groupId !== group.id),
         deletedSpeedGroupIds: Array.from(new Set([...(r.deletedSpeedGroupIds ?? []), group.id])),
         speedGroups
@@ -1497,7 +1677,7 @@ export default function FacilitatorEditor() {
           })
         ) + 1
       : 1;
-    const created = makeTransaction(nextNum, undefined, productMaster);
+    const created = makeTransaction(nextNum, { updatedAt: getServerNowIso() }, productMaster);
     patch((r) => ({
       ...r,
       speedGroups: r.speedGroups.map((group) =>
@@ -1508,38 +1688,102 @@ export default function FacilitatorEditor() {
   }
 
   function updateGroup(groupId: string, nextGroup: Partial<SpeedAccuracyGroup>) {
-    patch((r) => ({ ...r, speedGroups: r.speedGroups.map((g) => (g.id === groupId ? { ...g, ...nextGroup } : g)) }));
+    const ts = getServerNowIso();
+    patch((r) => ({ ...r, speedGroups: r.speedGroups.map((g) => (g.id === groupId ? { ...g, ...nextGroup, updatedAt: ts } : g)) }));
+  }
+
+  function handleResetTransaction(groupId: string, trxId: string) {
+    const ts = getServerNowIso();
+    dirtyUntilRef.current = Date.now() + 1800;
+    setReport((current) => {
+      if (!current) return current;
+      const next = syncCrewDependentRows({
+        ...current,
+        timers: (current.timers ?? []).filter((timer) => timer.transactionId !== trxId),
+        speedGroups: current.speedGroups.map((g) => {
+          if (g.id !== groupId) return g;
+          return {
+            ...g,
+            transactions: g.transactions.map((trx) => {
+              if (trx.id !== trxId) return trx;
+              return {
+                ...trx,
+                actualTime: '',
+                capturedAt: undefined,
+                capturedByDeviceId: undefined,
+                lockedByDeviceId: undefined,
+                lockedAt: undefined,
+                timerStatus: 'idle',
+                timerStartedAtMs: undefined,
+                timerAccumulatedMs: undefined,
+                timerUpdatedAt: ts,
+                actualTimeClearedAt: ts,
+              };
+            }),
+          };
+        }),
+      });
+      if (convex) {
+        skipAutosaveRef.current = true;
+        lastSnapshotRef.current = reportContentSignature(next);
+      }
+      try { saveReport(next); } catch { /* ignore */ }
+      return next;
+    });
+
+    if (convex && report?.id) {
+      setSyncStatus('saving');
+      void resetFacilitatorTransaction(report.id, groupId, trxId)
+        .then(() => {
+          setStatus('Transaksi direset');
+          setSyncStatus('saved');
+        })
+        .catch(() => {
+          setSyncStatus('error');
+        });
+    }
   }
 
   function updateTransaction(groupOrId: SpeedAccuracyGroup | string, trxId: string, nextTransaction: Partial<SpeedAccuracyGroup['transactions'][number]>) {
     const groupId = typeof groupOrId === 'string' ? groupOrId : groupOrId.id;
     const hasActualTimeUpdate = Object.prototype.hasOwnProperty.call(nextTransaction, 'actualTime');
+    const hasKeteranganUpdate = Object.prototype.hasOwnProperty.call(nextTransaction, 'keterangan');
     const cleanedActual = hasActualTimeUpdate ? String(nextTransaction.actualTime ?? '').trim() : '';
-    const clearedNow = hasActualTimeUpdate && !cleanedActual ? new Date().toISOString() : undefined;
+    const ts = getServerNowIso();
+    const clearedNow = hasActualTimeUpdate && !cleanedActual ? ts : undefined;
+
+    if (clearedNow) {
+      handleResetTransaction(groupId, trxId);
+      return;
+    }
 
     patch((r) => ({
       ...r,
-      timers: clearedNow ? (r.timers ?? []).filter((timer) => timer.transactionId !== trxId) : r.timers,
       speedGroups: r.speedGroups.map((g) => {
         if (g.id !== groupId) return g;
         return {
           ...g,
           transactions: g.transactions.map((trx) => {
             if (trx.id !== trxId) return trx;
-            if (!hasActualTimeUpdate) return { ...trx, ...nextTransaction };
-            if (!cleanedActual) {
+            if (!hasActualTimeUpdate) {
               return {
                 ...trx,
                 ...nextTransaction,
-                actualTime: '',
-                capturedAt: undefined,
-                capturedByDeviceId: undefined,
-                lockedByDeviceId: undefined,
-                lockedAt: undefined,
-                actualTimeClearedAt: clearedNow
+                ...(hasKeteranganUpdate ? { noteUpdatedAt: ts } : {}),
+                updatedAt: ts,
               };
             }
-            return { ...trx, ...nextTransaction, actualTimeClearedAt: undefined };
+            return {
+              ...trx,
+              ...nextTransaction,
+              timerStatus: 'idle',
+              timerStartedAtMs: undefined,
+              timerAccumulatedMs: undefined,
+              timerUpdatedAt: ts,
+              capturedAt: ts,
+              actualTimeClearedAt: undefined,
+              updatedAt: ts,
+            };
           })
         };
       })
@@ -1549,12 +1793,77 @@ export default function FacilitatorEditor() {
   function setGroupTimer(groupId: string, enabled: boolean) {
     const group = report?.speedGroups.find((item) => item.id === groupId);
     if (enabled && group && !groupHasCompleteRoles(group)) return;
-    patch((r) => ({
-      ...r,
-      activeSpeedGroupId: enabled ? groupId : '',
-      timerSessionActive: enabled,
-      speedGroups: r.speedGroups.map((g) => ({ ...g, timerEnabled: enabled && g.id === groupId }))
-    }));
+    const ts = getServerNowIso();
+    dirtyUntilRef.current = Date.now() + 1800;
+
+    setReport((current) => {
+      if (!current) return current;
+      const next = syncCrewDependentRows({
+        ...current,
+        activeSpeedGroupId: enabled ? groupId : '',
+        timerSessionActive: enabled,
+        timerSessionUpdatedAt: ts,
+        speedGroups: current.speedGroups.map((g) => ({
+          ...g,
+          timerEnabled: enabled && g.id === groupId,
+          timerStateUpdatedAt: ts,
+        }))
+      });
+      if (convex) {
+        skipAutosaveRef.current = true;
+        lastSnapshotRef.current = reportContentSignature(next);
+      }
+      try { saveReport(next); } catch { /* ignore */ }
+      return next;
+    });
+
+    if (convex && report?.id) {
+      setSyncStatus('saving');
+      void setFacilitatorGroupTimer(report.id, groupId, enabled)
+        .then(() => {
+          setStatus(enabled ? 'Timer Live aktif' : 'Timer dihentikan');
+          setSyncStatus('saved');
+        })
+        .catch(() => {
+          setSyncStatus('error');
+        });
+    }
+  }
+
+  function togglePublicLink(field: 'readinessChecklistEnabled' | 'leftoverInputEnabled') {
+    if (!report) return;
+    const nextVal = !report[field];
+    const ts = getServerNowIso();
+    dirtyUntilRef.current = Date.now() + 1800;
+
+    setReport((current) => {
+      if (!current) return current;
+      const next = syncCrewDependentRows({
+        ...current,
+        [field]: nextVal,
+        ...(field === 'readinessChecklistEnabled'
+          ? { readinessEnabledUpdatedAt: ts }
+          : { leftoverEnabledUpdatedAt: ts }),
+      });
+      if (convex) {
+        skipAutosaveRef.current = true;
+        lastSnapshotRef.current = reportContentSignature(next);
+      }
+      try { saveReport(next); } catch { /* ignore */ }
+      return next;
+    });
+
+    if (convex && report.id) {
+      setSyncStatus('saving');
+      void toggleFacilitatorPublicLink(report.id, field, nextVal)
+        .then(() => {
+          setStatus('Tersimpan');
+          setSyncStatus('saved');
+        })
+        .catch(() => {
+          setSyncStatus('error');
+        });
+    }
   }
 
   function updateProduct(group: SpeedAccuracyGroup, trxId: string, productId: string, nextProduct: Partial<ProductLine>) {
@@ -1587,7 +1896,7 @@ export default function FacilitatorEditor() {
   }
 
   function addLeftoverFromMaster(item: ProductMasterItem) {
-    const nowIso = new Date().toISOString();
+    const nowIso = getServerNowIso();
     const existing = (report?.leftoverProducts ?? []).find(
       (line) =>
         line.product.trim().toLowerCase() === item.name.trim().toLowerCase() &&
@@ -1627,7 +1936,7 @@ export default function FacilitatorEditor() {
   function addManualLeftover(rawName: string) {
     const clean = rawName.trim();
     if (!clean) return;
-    const nowIso = new Date().toISOString();
+    const nowIso = getServerNowIso();
     patch((r) => ({
       ...r,
       leftoverProducts: [
@@ -1952,34 +2261,34 @@ export default function FacilitatorEditor() {
 
                 <div className="grid grid-2">
                   <Field label="Nama Store">
-                    <input required value={report.storeName} onChange={(e) => patch((r) => ({ ...r, storeName: e.target.value.toUpperCase(), storeKey: r.general.storeCode || normalizeStoreName(e.target.value) }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required value={report.storeName} onChange={(e) => patch((r) => ({ ...r, storeName: e.target.value.toUpperCase(), storeKey: r.general.storeCode || normalizeStoreName(e.target.value), generalUpdatedAt: getServerNowIso() }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="Kode Toko">
-                    <input required value={report.general.storeCode ?? ''} onChange={(e) => patch((r) => ({ ...r, storeKey: e.target.value.toUpperCase(), general: { ...r.general, storeCode: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required value={report.general.storeCode ?? ''} onChange={(e) => patch((r) => ({ ...r, storeKey: e.target.value.toUpperCase(), generalUpdatedAt: getServerNowIso(), general: { ...r.general, storeCode: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="Store Leader">
-                    <input required value={report.general.storeLeader} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, storeLeader: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required value={report.general.storeLeader} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, storeLeader: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="Store Type">
-                    <input required value={report.general.storeType} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, storeType: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required value={report.general.storeType} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, storeType: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="Area Manager">
-                    <input required value={report.general.areaManager} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, areaManager: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required value={report.general.areaManager} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, areaManager: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="Regional Manager">
-                    <input required value={report.general.regionalManager ?? ''} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, regionalManager: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required value={report.general.regionalManager ?? ''} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, regionalManager: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="MPA / MPS">
-                    <input required value={report.general.mpaMps} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, mpaMps: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required value={report.general.mpaMps} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, mpaMps: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="Tanggal">
-                    <input required type="date" value={report.general.date} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, date: e.target.value } }))} />
+                    <input required type="date" value={report.general.date} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, date: e.target.value } }))} />
                   </Field>
                   <Field label="Fasilitator 1">
-                    <input required list="nso-facilitator-options" placeholder="Pilih atau ketik nama..." value={report.general.facilitator} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, facilitator: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input required list="nso-facilitator-options" placeholder="Pilih atau ketik nama..." value={report.general.facilitator} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, facilitator: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                   <Field label="Fasilitator 2 (Opsional)">
-                    <input list="nso-facilitator-options" placeholder="Opsional" value={report.general.facilitator2 ?? ''} onChange={(e) => patch((r) => ({ ...r, general: { ...r.general, facilitator2: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
+                    <input list="nso-facilitator-options" placeholder="Opsional" value={report.general.facilitator2 ?? ''} onChange={(e) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, facilitator2: e.target.value.toUpperCase() } }))} autoCapitalize="characters" style={{ textTransform: 'uppercase' }} />
                   </Field>
                 </div>
               </>
@@ -1996,8 +2305,17 @@ export default function FacilitatorEditor() {
                     badgeLabel="Cover Store"
                     storeId={report.id}
                     variant="cover"
-                    onReplace={(nextUrl) => patch((r) => ({ ...r, general: { ...r.general, coverPhotoUrl: nextUrl } }))}
-                    onDelete={() => patch((r) => ({ ...r, general: { ...r.general, coverPhotoUrl: '' } }))}
+                    onReplace={(nextUrl) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, coverPhotoUrl: nextUrl } }))}
+                    onDelete={() =>
+                      patch((r) => ({
+                        ...r,
+                        generalUpdatedAt: getServerNowIso(),
+                        deletedPhotoUrls: r.general.coverPhotoUrl
+                          ? Array.from(new Set([...(r.deletedPhotoUrls ?? []), r.general.coverPhotoUrl]))
+                          : r.deletedPhotoUrls,
+                        general: { ...r.general, coverPhotoUrl: '' }
+                      }))
+                    }
                   />
                 ) : (
                   <div className="cover-thumb empty nso-v3-single-tile cover">Belum Upload</div>
@@ -2011,7 +2329,7 @@ export default function FacilitatorEditor() {
                     storeId={report.id}
                     label={report.general.coverPhotoUrl ? 'Ganti Cover' : 'Upload Cover'}
                     aspect="original"
-                    onUploaded={(urls) => patch((r) => ({ ...r, general: { ...r.general, coverPhotoUrl: urls[0] } }))}
+                    onUploaded={(urls) => patch((r) => ({ ...r, generalUpdatedAt: getServerNowIso(), general: { ...r.general, coverPhotoUrl: urls[0] } }))}
                   />
                 </div>
               </div>
@@ -2130,9 +2448,9 @@ export default function FacilitatorEditor() {
                         {isOpen ? (
                           <div className="nso-v2-accordion-body">
                             <div className="grid grid-3">
-                              <Field label="Nama"><input value={crew.name} placeholder="NAMA LENGKAP" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, name: e.target.value.toUpperCase() } : c)) }))} /></Field>
-                              <Field label="NIK"><input value={crew.nik} placeholder="Contoh: 2024001" inputMode="numeric" pattern="[0-9]*" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, nik: e.target.value.replace(/\D/g, '') } : c)) }))} /></Field>
-                              <Field label="Level"><select value={crew.level} onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, level: e.target.value as any } : c)) }))}>{CREW_LEVELS.map((level) => <option key={level}>{level}</option>)}</select></Field>
+                              <Field label="Nama"><input value={crew.name} placeholder="NAMA LENGKAP" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, name: e.target.value.toUpperCase(), updatedAt: getServerNowIso() } : c)) }))} /></Field>
+                              <Field label="NIK"><input value={crew.nik} placeholder="Contoh: 2024001" inputMode="numeric" pattern="[0-9]*" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, nik: e.target.value.replace(/\D/g, ''), updatedAt: getServerNowIso() } : c)) }))} /></Field>
+                              <Field label="Level"><select value={crew.level} onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, level: e.target.value as any, updatedAt: getServerNowIso() } : c)) }))}>{CREW_LEVELS.map((level) => <option key={level}>{level}</option>)}</select></Field>
                             </div>
                             <div className="nso-v3-gap-group">
                               <span className="nso-v3-gap-heading">Foto Crew</span>
@@ -2148,7 +2466,7 @@ export default function FacilitatorEditor() {
                                       patch((r) => ({
                                         ...r,
                                         crews: r.crews.map((c) =>
-                                          c.id === crew.id ? { ...c, photoUrl: nextUrl, groomingPhotoUrl: nextUrl } : c
+                                          c.id === crew.id ? { ...c, photoUrl: nextUrl, groomingPhotoUrl: nextUrl, updatedAt: getServerNowIso() } : c
                                         ),
                                       }))
                                     }
@@ -2156,7 +2474,7 @@ export default function FacilitatorEditor() {
                                       patch((r) => ({
                                         ...r,
                                         crews: r.crews.map((c) =>
-                                          c.id === crew.id ? { ...c, photoUrl: '', groomingPhotoUrl: '' } : c
+                                          c.id === crew.id ? { ...c, photoUrl: '', groomingPhotoUrl: '', updatedAt: getServerNowIso() } : c
                                         ),
                                       }))
                                     }
@@ -2176,7 +2494,7 @@ export default function FacilitatorEditor() {
                                       patch((r) => ({
                                         ...r,
                                         crews: r.crews.map((c) =>
-                                          c.id === crew.id ? { ...c, photoUrl: urls[0], groomingPhotoUrl: urls[0] } : c
+                                          c.id === crew.id ? { ...c, photoUrl: urls[0], groomingPhotoUrl: urls[0], updatedAt: getServerNowIso() } : c
                                         ),
                                       }))
                                     }
@@ -2304,6 +2622,7 @@ export default function FacilitatorEditor() {
                     onRoleChange={(nextRole) => setSpeedSlotRole(slotIndex, nextRole)}
                     onCrewChange={(nextCrewId) => setSpeedSlotCrew(slotIndex, nextCrewId)}
                     onChange={(nextRow) => crewId && updateSpeed(crewId, nextRow)}
+                    onSyncCrewTimer={(metric, state) => crewId && handleSyncCrewTimer(crewId, metric, state)}
                   />
                 );
               })}
@@ -2498,6 +2817,15 @@ export default function FacilitatorEditor() {
                       const isOpen = openTrxId === trx.id;
                       const { isLearning, isNonLearning } = parseTransactionGapFinding(trx.gapFinding);
                       const noteSnippet = hasMeaningfulText(trx.keterangan) ? trx.keterangan.trim() : '';
+                      const isLiveRunning = Boolean(!trx.actualTime && trx.timerStatus === 'running' && typeof trx.timerStartedAtMs === 'number');
+                      const isLivePaused = Boolean(!trx.actualTime && trx.timerStatus === 'paused' && Number(trx.timerAccumulatedMs || 0) > 0);
+                      const isLockedIdle = Boolean(!trx.actualTime && !isLiveRunning && !isLivePaused && trx.lockedByDeviceId);
+                      const liveElapsedText = isLiveRunning
+                        ? msToTimer(computeSyncedElapsedMs('running', trx.timerStartedAtMs, trx.timerAccumulatedMs, liveSimNowMs))
+                        : isLivePaused
+                          ? msToTimer(computeSyncedElapsedMs('paused', undefined, trx.timerAccumulatedMs, liveSimNowMs))
+                          : '';
+                      const canResetSlot = Boolean(trx.actualTime || trx.lockedByDeviceId || isLiveRunning || isLivePaused);
                       return (
                         <div key={trx.id} className={`nso-v3-trx-card ${isOpen ? 'open' : ''}`}>
                           <button
@@ -2511,6 +2839,9 @@ export default function FacilitatorEditor() {
                               <div style={{ minWidth: 0, flex: 1 }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                   <b style={{ fontSize: 12.5, color: '#0f172a' }}>Transaksi {trx.label || idx + 1}</b>
+                                  {isLiveRunning ? <span className="nso-v2-mini-tag" style={{ background: '#dcfce7', color: '#047857' }}>LIVE</span> : null}
+                                  {isLivePaused ? <span className="nso-v2-mini-tag" style={{ background: '#fef3c7', color: '#b45309' }}>Jeda</span> : null}
+                                  {isLockedIdle ? <span className="nso-v2-mini-tag" style={{ background: '#eff6ff', color: '#1d4ed8' }}>Dipakai</span> : null}
                                   {isLearning ? <span className="nso-v2-mini-tag" style={{ background: '#eff6ff', color: '#1d4ed8' }}>Learning</span> : null}
                                   {isNonLearning ? <span className="nso-v2-mini-tag" style={{ background: '#fff7ed', color: '#c2410c' }}>Non Learning</span> : null}
                                 </div>
@@ -2527,10 +2858,10 @@ export default function FacilitatorEditor() {
                                   fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
                                   fontSize: 12.5,
                                   fontWeight: 800,
-                                  color: trx.actualTime ? '#047857' : '#94a3b8'
+                                  color: trx.actualTime ? '#047857' : isLiveRunning ? '#059669' : isLivePaused ? '#b45309' : '#94a3b8'
                                 }}
                               >
-                                {trx.actualTime || '--:--'}
+                                {trx.actualTime || (isLiveRunning ? `● ${liveElapsedText}` : isLivePaused ? liveElapsedText : '--:--')}
                               </span>
                               {isOpen ? <ChevronUp size={14} style={{ color: '#64748b' }} /> : <ChevronDown size={14} style={{ color: '#64748b' }} />}
                             </div>
@@ -2538,23 +2869,60 @@ export default function FacilitatorEditor() {
 
                           {isOpen ? (
                             <div className="nso-v3-trx-body">
+                              {isLiveRunning || isLivePaused || isLockedIdle ? (
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 8,
+                                    padding: '7px 10px',
+                                    borderRadius: 10,
+                                    border: `1px solid ${isLiveRunning ? '#bbf7d0' : isLivePaused ? '#fde68a' : '#bfdbfe'}`,
+                                    background: isLiveRunning ? '#f0fdf4' : isLivePaused ? '#fffbeb' : '#eff6ff',
+                                    fontSize: 11.5,
+                                    fontWeight: 700,
+                                    color: isLiveRunning ? '#047857' : isLivePaused ? '#b45309' : '#1d4ed8',
+                                  }}
+                                >
+                                  <span>
+                                    {isLiveRunning
+                                      ? `Timer customer berjalan live: ${liveElapsedText}`
+                                      : isLivePaused
+                                        ? `Timer customer dijeda di ${liveElapsedText}`
+                                        : 'Slot sedang dipilih di HP customer'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="nso-v3-icon-btn compact"
+                                    onClick={() => {
+                                      if (!confirm(`Reset & buka kunci Transaksi ${trx.label || idx + 1}?`)) return;
+                                      handleResetTransaction(group.id, trx.id);
+                                    }}
+                                  >
+                                    <RotateCcw size={11} />
+                                    <span>Reset / Unlock</span>
+                                  </button>
+                                </div>
+                              ) : null}
+
                               <div className="grid grid-2 compact-transaction-fields">
                                 <Field label="Actual Time">
                                   <div style={{ display: 'flex', gap: 6 }}>
                                     <input
                                       style={{ flex: 1 }}
                                       value={trx.actualTime}
-                                      placeholder="00:00"
+                                      placeholder={isLiveRunning ? liveElapsedText : '00:00'}
                                       onChange={(e) => updateTransaction(group, trx.id, { actualTime: e.target.value })}
                                     />
-                                    {trx.actualTime ? (
+                                    {canResetSlot ? (
                                       <button
                                         type="button"
                                         className="nso-v3-icon-btn square"
                                         style={{ width: 38, height: 38 }}
-                                        title="Hapus waktu"
-                                        aria-label="Hapus waktu"
-                                        onClick={() => updateTransaction(group, trx.id, { actualTime: '' })}
+                                        title={trx.actualTime ? 'Hapus waktu & reset slot' : 'Reset & buka kunci slot'}
+                                        aria-label={trx.actualTime ? 'Hapus waktu & reset slot' : 'Reset & buka kunci slot'}
+                                        onClick={() => handleResetTransaction(group.id, trx.id)}
                                       >
                                         <X size={14} />
                                       </button>
@@ -2795,7 +3163,16 @@ export default function FacilitatorEditor() {
                     aspect="square"
                     onAdd={(urls) => patch((r) => ({ ...r, documentationPhotos: [...r.documentationPhotos, ...urls] }))}
                     onReplace={(index, url) => patch((r) => ({ ...r, documentationPhotos: r.documentationPhotos.map((item, i) => (i === index ? url : item)) }))}
-                    onDelete={(index) => patch((r) => ({ ...r, documentationPhotos: r.documentationPhotos.filter((_, i) => i !== index) }))}
+                    onDelete={(index) =>
+                      patch((r) => {
+                        const removed = r.documentationPhotos[index];
+                        return {
+                          ...r,
+                          documentationPhotos: r.documentationPhotos.filter((_, i) => i !== index),
+                          deletedPhotoUrls: removed ? Array.from(new Set([...(r.deletedPhotoUrls ?? []), removed])) : r.deletedPhotoUrls
+                        };
+                      })
+                    }
                   />
                 ) : null}
 
@@ -2808,7 +3185,16 @@ export default function FacilitatorEditor() {
                     aspect="portrait"
                     onAdd={(urls) => patch((r) => ({ ...r, layoutCounterPhotos: [...r.layoutCounterPhotos, ...urls] }))}
                     onReplace={(index, url) => patch((r) => ({ ...r, layoutCounterPhotos: r.layoutCounterPhotos.map((item, i) => (i === index ? url : item)) }))}
-                    onDelete={(index) => patch((r) => ({ ...r, layoutCounterPhotos: r.layoutCounterPhotos.filter((_, i) => i !== index) }))}
+                    onDelete={(index) =>
+                      patch((r) => {
+                        const removed = r.layoutCounterPhotos[index];
+                        return {
+                          ...r,
+                          layoutCounterPhotos: r.layoutCounterPhotos.filter((_, i) => i !== index),
+                          deletedPhotoUrls: removed ? Array.from(new Set([...(r.deletedPhotoUrls ?? []), removed])) : r.deletedPhotoUrls
+                        };
+                      })
+                    }
                   />
                 ) : null}
 
@@ -2821,7 +3207,16 @@ export default function FacilitatorEditor() {
                     aspect="portrait"
                     onAdd={(urls) => patch((r) => ({ ...r, planogramPhotos: [...r.planogramPhotos, ...urls] }))}
                     onReplace={(index, url) => patch((r) => ({ ...r, planogramPhotos: r.planogramPhotos.map((item, i) => (i === index ? url : item)) }))}
-                    onDelete={(index) => patch((r) => ({ ...r, planogramPhotos: r.planogramPhotos.filter((_, i) => i !== index) }))}
+                    onDelete={(index) =>
+                      patch((r) => {
+                        const removed = r.planogramPhotos[index];
+                        return {
+                          ...r,
+                          planogramPhotos: r.planogramPhotos.filter((_, i) => i !== index),
+                          deletedPhotoUrls: removed ? Array.from(new Set([...(r.deletedPhotoUrls ?? []), removed])) : r.deletedPhotoUrls
+                        };
+                      })
+                    }
                   />
                 ) : null}
               </div>
@@ -2848,7 +3243,7 @@ export default function FacilitatorEditor() {
                     <button
                       type="button"
                       className={`nso-v3-icon-btn compact ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
-                      onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
+                      onClick={() => togglePublicLink('readinessChecklistEnabled')}
                     >
                       <Power size={13} />
                       <span>{report.readinessChecklistEnabled ? 'ON' : 'OFF'}</span>
@@ -2924,7 +3319,7 @@ export default function FacilitatorEditor() {
                                     ...r,
                                     summaryItems: r.summaryItems.map((x) =>
                                       x.id === item.id
-                                        ? { ...x, keterangan: value, koreksi: hasMeaningfulText(value) ? SUMMARY_AUTO_CORRECTION : x.koreksi }
+                                        ? { ...x, keterangan: value, koreksi: hasMeaningfulText(value) ? SUMMARY_AUTO_CORRECTION : x.koreksi, updatedAt: getServerNowIso() }
                                         : x
                                     )
                                   }))
@@ -2937,7 +3332,7 @@ export default function FacilitatorEditor() {
                                 onChange={(value) =>
                                   patch((r) => ({
                                     ...r,
-                                    summaryItems: r.summaryItems.map((x) => (x.id === item.id ? { ...x, koreksi: value } : x))
+                                    summaryItems: r.summaryItems.map((x) => (x.id === item.id ? { ...x, koreksi: value, updatedAt: getServerNowIso() } : x))
                                   }))
                                 }
                               />
@@ -2960,7 +3355,7 @@ export default function FacilitatorEditor() {
                     <button
                       type="button"
                       className={`nso-v3-icon-btn compact ${report.leftoverInputEnabled ? 'soft-green' : ''}`}
-                      onClick={() => patch((r) => ({ ...r, leftoverInputEnabled: !r.leftoverInputEnabled }))}
+                      onClick={() => togglePublicLink('leftoverInputEnabled')}
                     >
                       <Power size={13} />
                       <span>{report.leftoverInputEnabled ? 'Link ON' : 'Link OFF'}</span>
@@ -3095,7 +3490,7 @@ export default function FacilitatorEditor() {
                                   patch((r) => ({
                                     ...r,
                                     leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                      line.id === item.id ? { ...line, qty: Math.max(1, (line.qty || 1) - 1), source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                      line.id === item.id ? { ...line, qty: Math.max(1, (line.qty || 1) - 1), source: 'facilitator', updatedAt: getServerNowIso() } : line
                                     )
                                   }))
                                 }
@@ -3112,7 +3507,7 @@ export default function FacilitatorEditor() {
                                   patch((r) => ({
                                     ...r,
                                     leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                      line.id === item.id ? { ...line, qty: raw ? Math.max(1, Number(raw)) : 0, source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                      line.id === item.id ? { ...line, qty: raw ? Math.max(1, Number(raw)) : 0, source: 'facilitator', updatedAt: getServerNowIso() } : line
                                     )
                                   }));
                                 }}
@@ -3121,7 +3516,7 @@ export default function FacilitatorEditor() {
                                     patch((r) => ({
                                       ...r,
                                       leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                        line.id === item.id ? { ...line, qty: 1, source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                        line.id === item.id ? { ...line, qty: 1, source: 'facilitator', updatedAt: getServerNowIso() } : line
                                       )
                                     }));
                                   }
@@ -3135,7 +3530,7 @@ export default function FacilitatorEditor() {
                                   patch((r) => ({
                                     ...r,
                                     leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
-                                      line.id === item.id ? { ...line, qty: (line.qty || 0) + 1, source: 'facilitator', updatedAt: new Date().toISOString() } : line
+                                      line.id === item.id ? { ...line, qty: (line.qty || 0) + 1, source: 'facilitator', updatedAt: getServerNowIso() } : line
                                     )
                                   }))
                                 }
@@ -3171,7 +3566,7 @@ export default function FacilitatorEditor() {
                                 ...r,
                                 leftoverProducts: (r.leftoverProducts ?? []).map((line) =>
                                   line.id === item.id
-                                    ? { ...line, product: selected.name, article: selected.article, category: selected.category, source: 'facilitator', updatedAt: new Date().toISOString() }
+                                    ? { ...line, product: selected.name, article: selected.article, category: selected.category, source: 'facilitator', updatedAt: getServerNowIso() }
                                     : line
                                 )
                               }));
@@ -3272,7 +3667,7 @@ export default function FacilitatorEditor() {
                   <button
                     type="button"
                     className={`nso-v3-icon-btn compact nso-v3-toggle-btn ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
-                    onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
+                    onClick={() => togglePublicLink('readinessChecklistEnabled')}
                   >
                     <Power size={12} />
                     <span>{report.readinessChecklistEnabled ? 'ON' : 'OFF'}</span>
@@ -3302,7 +3697,7 @@ export default function FacilitatorEditor() {
                   <button
                     type="button"
                     className={`nso-v3-icon-btn compact nso-v3-toggle-btn ${report.leftoverInputEnabled ? 'soft-green' : ''}`}
-                    onClick={() => patch((r) => ({ ...r, leftoverInputEnabled: !r.leftoverInputEnabled }))}
+                    onClick={() => togglePublicLink('leftoverInputEnabled')}
                   >
                     <Power size={12} />
                     <span>{report.leftoverInputEnabled ? 'ON' : 'OFF'}</span>

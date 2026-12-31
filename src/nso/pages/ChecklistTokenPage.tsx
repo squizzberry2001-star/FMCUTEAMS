@@ -7,10 +7,12 @@ import { findReportByToken, saveReport } from '@nso/lib/localStore';
 import {
   applyReadinessToSummary,
   getPublicStoreByToken,
+  mergeRemoteAudienceData,
   remoteDb,
   submitAudienceReadinessChecklist,
   subscribeReportByToken,
 } from '@nso/lib/remoteStore';
+import { getServerNowIso, syncServerClock } from '@nso/lib/serverTime';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { READINESS_ACTIONS, MACHINE_STATUSES } from '@nso/lib/preparationChecklist';
 import { ReadinessItem, ReportData } from '@nso/lib/types';
@@ -146,7 +148,7 @@ export default function StoreReadinessChecklistPage() {
     const current = latestReportRef.current;
     if (!current) return;
 
-    const synced = syncCrewDependentRows(applyReadinessToSummary({ ...current, updatedAt: new Date().toISOString() }));
+    const synced = syncCrewDependentRows(applyReadinessToSummary({ ...current, updatedAt: getServerNowIso() }));
     const snapshot = JSON.stringify(synced);
     if (snapshot === lastSnapshotRef.current) return;
 
@@ -161,6 +163,7 @@ export default function StoreReadinessChecklistPage() {
           dirtyIds.forEach((id) => dirtyItemIdsRef.current.delete(id));
           latestReportRef.current = saved;
           lastSnapshotRef.current = JSON.stringify(saved);
+          setReport(saved);
         } else {
           saveReport(synced);
           latestReportRef.current = synced;
@@ -208,17 +211,31 @@ export default function StoreReadinessChecklistPage() {
   }, [token]);
 
   useEffect(() => {
+    void syncServerClock();
     let receivedSnapshot = false;
     const unsubscribe = subscribeReportByToken(token, (liveReport) => {
       if (!liveReport) return;
       const isInitial = !receivedSnapshot;
       receivedSnapshot = true;
-      if (!isInitial && Date.now() < ignoreRealtimeUntilRef.current) return;
       const synced = syncCrewDependentRows(liveReport);
-      latestReportRef.current = synced;
-      lastSnapshotRef.current = JSON.stringify(synced);
-      setReport(synced);
-      setStatus(isInitial ? 'Siap diisi' : 'Realtime update');
+      const current = latestReportRef.current;
+      if (!current || isInitial) {
+        latestReportRef.current = synced;
+        lastSnapshotRef.current = JSON.stringify(synced);
+        setReport(synced);
+        setStatus('Siap diisi');
+        return;
+      }
+      const isEditing = Date.now() < ignoreRealtimeUntilRef.current || dirtyItemIdsRef.current.size > 0;
+      const merged = isEditing
+        ? mergeRemoteAudienceData(current, synced)
+        : mergeRemoteAudienceData(synced, current);
+      latestReportRef.current = merged;
+      if (!isEditing) {
+        lastSnapshotRef.current = JSON.stringify(merged);
+      }
+      setReport(merged);
+      if (!isEditing) setStatus('Realtime update');
     });
     const fallbackTimer = window.setTimeout(() => {
       if (!receivedSnapshot) void load(false);
@@ -233,7 +250,7 @@ export default function StoreReadinessChecklistPage() {
     const flushLocalDraft = () => {
       const current = latestReportRef.current;
       if (!current) return;
-      saveReport(syncCrewDependentRows(applyReadinessToSummary({ ...current, updatedAt: new Date().toISOString() })));
+      saveReport(syncCrewDependentRows(applyReadinessToSummary({ ...current, updatedAt: getServerNowIso() })));
     };
     window.addEventListener('pagehide', flushLocalDraft);
     return () => {
@@ -254,7 +271,7 @@ export default function StoreReadinessChecklistPage() {
 
   const updateItem = useCallback((itemId: string, patchItem: Partial<ReadinessItem>) => {
     dirtyItemIdsRef.current.add(itemId);
-    const stampedAt = new Date().toISOString();
+    const stampedAt = getServerNowIso();
     patch((current) => ({
       ...current,
       readinessChecklist: (current.readinessChecklist ?? []).map((item) => item.id === itemId ? { ...item, ...patchItem, updatedAt: stampedAt } : item)

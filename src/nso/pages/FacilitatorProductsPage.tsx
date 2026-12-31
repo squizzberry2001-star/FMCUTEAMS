@@ -6,7 +6,8 @@ import { useParams } from '@nso/routerShim';
 import { AppHeader } from '@nso/components/AppHeader';
 import { Field } from '@nso/components/Field';
 import { getReport, saveReport, evictNsoLocalStorageReports } from '@nso/lib/localStore';
-import { loadRemoteReport, remoteDb, upsertRemoteReport } from '@nso/lib/remoteStore';
+import { loadRemoteReport, mergeRemoteAudienceData, remoteDb, subscribeReport, upsertRemoteReport } from '@nso/lib/remoteStore';
+import { getServerNowIso, syncServerClock } from '@nso/lib/serverTime';
 import { makeSpeedGroup, makeTransaction, syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { uid } from '@nso/lib/normalize';
 import { mergeProductMasters, NSO_PRODUCT_MASTER_SHEET_URL } from '@nso/lib/productMaster';
@@ -115,34 +116,83 @@ export default function ProductAdminPage() {
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [selectedTransactionId, setSelectedTransactionId] = useState('');
   const lastSnapshotRef = useRef('');
+  const dirtyUntilRef = useRef(0);
+  const skipAutosaveRef = useRef(false);
 
   async function load() {
     let loaded: ReportData | null = null;
     try { loaded = await loadRemoteReport(id); } catch { /* local fallback */ }
     loaded = loaded ?? getReport(id);
     const synced = loaded ? syncCrewDependentRows(loaded) : null;
+    skipAutosaveRef.current = true;
+    lastSnapshotRef.current = synced ? JSON.stringify({ ...synced, updatedAt: '' }) : '';
     setReport(synced);
     setStatus(synced ? '' : 'Data store tidak ditemukan.');
-    lastSnapshotRef.current = synced ? JSON.stringify(synced) : '';
   }
 
-  useEffect(() => { load(); }, [id]);
+  useEffect(() => {
+    void syncServerClock();
+    let receivedSnapshot = false;
+    const unsub = subscribeReport(id, (liveReport) => {
+      const isInitial = !receivedSnapshot;
+      receivedSnapshot = true;
+      const synced = syncCrewDependentRows(liveReport);
+      setReport((current) => {
+        if (!current || isInitial) {
+          skipAutosaveRef.current = true;
+          lastSnapshotRef.current = JSON.stringify({ ...synced, updatedAt: '' });
+          return synced;
+        }
+        const isDirty = Date.now() < dirtyUntilRef.current;
+        const merged = isDirty
+          ? mergeRemoteAudienceData(current, synced)
+          : mergeRemoteAudienceData(synced, current);
+        const mergedSig = JSON.stringify({ ...merged, updatedAt: '' });
+        if (mergedSig === JSON.stringify({ ...current, updatedAt: '' })) return current;
+        if (!isDirty) {
+          skipAutosaveRef.current = true;
+          lastSnapshotRef.current = mergedSig;
+        }
+        return merged;
+      });
+      setStatus(isInitial ? '' : 'Realtime update');
+    });
+    const fallbackTimer = window.setTimeout(() => {
+      if (!receivedSnapshot) void load();
+    }, 3000);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
+  }, [id]);
 
   useEffect(() => {
     if (!report) return;
-    const snapshot = JSON.stringify(report);
+    const snapshot = JSON.stringify({ ...report, updatedAt: '' });
+    if (skipAutosaveRef.current) {
+      skipAutosaveRef.current = false;
+      lastSnapshotRef.current = snapshot;
+      return;
+    }
     if (!lastSnapshotRef.current || snapshot === lastSnapshotRef.current) return;
+    dirtyUntilRef.current = Date.now() + 2500;
     const timeout = window.setTimeout(async () => {
-      const synced = syncCrewDependentRows({ ...report, updatedAt: new Date().toISOString() });
+      const synced = syncCrewDependentRows({ ...report, updatedAt: getServerNowIso() });
       try {
-        if (remoteDb) await upsertRemoteReport(synced);
-        else saveReport(synced);
+        if (remoteDb) {
+          const saved = await upsertRemoteReport(synced);
+          lastSnapshotRef.current = JSON.stringify({ ...(saved ?? synced), updatedAt: '' });
+        } else {
+          saveReport(synced);
+          lastSnapshotRef.current = JSON.stringify({ ...synced, updatedAt: '' });
+        }
         setStatus(remoteDb ? 'Autosaved ke database.' : 'Autosaved lokal.');
       } catch {
         saveReport(synced);
+        lastSnapshotRef.current = JSON.stringify({ ...synced, updatedAt: '' });
         setStatus('Autosaved lokal. Firebase belum aktif / tidak bisa diakses.');
       }
-      lastSnapshotRef.current = JSON.stringify(synced);
+      dirtyUntilRef.current = Date.now() + 800;
     }, 700);
     return () => window.clearTimeout(timeout);
   }, [report]);
@@ -174,15 +224,18 @@ export default function ProductAdminPage() {
   }, [selectedGroup, selectedTransactionId]);
 
   function patch(next: (current: ReportData) => ReportData) {
+    dirtyUntilRef.current = Date.now() + 2500;
     setReport((current) => current ? syncCrewDependentRows(next(current)) : current);
   }
 
   function updateGroup(groupId: string, nextGroup: Partial<SpeedAccuracyGroup>) {
-    patch((r) => ({ ...r, speedGroups: r.speedGroups.map((g) => g.id === groupId ? { ...g, ...nextGroup } : g) }));
+    const ts = getServerNowIso();
+    patch((r) => ({ ...r, speedGroups: r.speedGroups.map((g) => g.id === groupId ? { ...g, ...nextGroup, updatedAt: ts } : g) }));
   }
 
   function updateTransaction(group: SpeedAccuracyGroup, trxId: string, nextTransaction: Partial<SpeedAccuracyGroup['transactions'][number]>) {
-    updateGroup(group.id, { transactions: group.transactions.map((trx) => trx.id === trxId ? { ...trx, ...nextTransaction } : trx) });
+    const ts = getServerNowIso();
+    updateGroup(group.id, { transactions: group.transactions.map((trx) => trx.id === trxId ? { ...trx, ...nextTransaction, updatedAt: ts } : trx) });
   }
 
   function deleteTransaction(group: SpeedAccuracyGroup, trxId: string) {

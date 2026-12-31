@@ -27,7 +27,9 @@ import {
   submitAudienceTransactionNote,
   subscribeReportByToken,
   switchAudienceTransaction,
+  syncAudienceTimerState,
 } from '@nso/lib/remoteStore';
+import { computeSyncedElapsedMs, getServerNowIso, getServerNowMs, syncServerClock } from '@nso/lib/serverTime';
 import { msToTimer, uid } from '@nso/lib/normalize';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 
@@ -287,19 +289,35 @@ export default function CustomerTimerPage() {
 
   useEffect(() => {
     deviceIdRef.current = getDeviceId();
+    void syncServerClock();
+    const onFocusOrOnline = () => {
+      void syncServerClock();
+    };
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
+
+    let receivedSnapshot = false;
     setInitialLoading(true);
-    void load();
     const unsubscribe = subscribeReportByToken(token, (liveReport) => {
+      receivedSnapshot = true;
       if (liveReport) applyLoadedReport(liveReport, true);
       else void load(true);
     });
-    return unsubscribe;
+    const fallbackTimer = window.setTimeout(() => {
+      if (!receivedSnapshot) void load(false);
+    }, 3000);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
+      unsubscribe();
+    };
   }, [token, queryGroupId]);
 
   useEffect(() => {
     if (!running) return;
     const syncElapsed = () => {
-      if (startRef.current != null) setElapsed(Math.max(0, Date.now() - startRef.current));
+      if (startRef.current != null) setElapsed(Math.max(0, getServerNowMs() - startRef.current));
     };
     syncElapsed();
     const timer = window.setInterval(syncElapsed, 90);
@@ -323,6 +341,22 @@ export default function CustomerTimerPage() {
     return null;
   }, [report, queryGroupId, lockedTransactionId, running, confirmStop]);
 
+  // Lightweight 1s live ticker for displaying other devices' running timers on slot pills
+  const [livePeerNowMs, setLivePeerNowMs] = useState(() => getServerNowMs());
+  const hasAnyRunningPeerTimer = useMemo(
+    () => Boolean(activeGroup?.transactions.some((trx) => !trx.actualTime && trx.timerStatus === 'running' && typeof trx.timerStartedAtMs === 'number')),
+    [activeGroup]
+  );
+
+  useEffect(() => {
+    if (!hasAnyRunningPeerTimer) return;
+    setLivePeerNowMs(getServerNowMs());
+    const interval = window.setInterval(() => {
+      setLivePeerNowMs(getServerNowMs());
+    }, 500);
+    return () => window.clearInterval(interval);
+  }, [hasAnyRunningPeerTimer]);
+
   const cashierCrewOptions = useMemo(() => {
     if (!report || !activeGroup) return [];
     const cashierNames = new Set(groupCustomerVisibleNames(activeGroup));
@@ -340,7 +374,7 @@ export default function CustomerTimerPage() {
     return [];
   }, [report, activeGroup]);
 
-  // Helper to apply a selected transaction and restore persisted timer state if any
+  // Helper to apply a selected transaction and restore authoritative live timer state (Firestore first, localStorage fallback)
   function applySelectedTransaction(group: ReportData['speedGroups'][number], trxId: string) {
     const lockKey = `regional-bestie-timer-lock:${token}:${group.id}`;
     if (trxId) safeStorageSet(lockKey, trxId);
@@ -357,11 +391,29 @@ export default function CustomerTimerPage() {
     setActiveFeedbackTab(null);
     setCheckedProducts({});
 
+    if (nextTransaction && !nextTransaction.actualTime && nextTransaction.timerStatus === 'running' && typeof nextTransaction.timerStartedAtMs === 'number') {
+      const acc = Math.max(0, Number(nextTransaction.timerAccumulatedMs || 0));
+      const virtualStart = nextTransaction.timerStartedAtMs - acc;
+      startRef.current = virtualStart;
+      setElapsed(Math.max(0, getServerNowMs() - virtualStart));
+      setRunning(true);
+      setConfirmStop(false);
+      return;
+    }
+
+    if (nextTransaction && !nextTransaction.actualTime && nextTransaction.timerStatus === 'paused' && Number(nextTransaction.timerAccumulatedMs || 0) > 0) {
+      startRef.current = null;
+      setElapsed(Math.max(0, Number(nextTransaction.timerAccumulatedMs || 0)));
+      setRunning(false);
+      setConfirmStop(false);
+      return;
+    }
+
     const savedState = trxId ? readPersistedTimerState(token, group.id) : null;
     if (savedState && savedState.transactionId === trxId && !nextTransaction?.actualTime) {
       if (savedState.running && savedState.startedAtMs != null) {
         startRef.current = savedState.startedAtMs;
-        setElapsed(Math.max(0, Date.now() - savedState.startedAtMs));
+        setElapsed(Math.max(0, getServerNowMs() - savedState.startedAtMs));
         setRunning(true);
         setConfirmStop(false);
       } else {
@@ -555,6 +607,59 @@ export default function CustomerTimerPage() {
     }
   }, [activeGroup?.id, running, confirmStop, elapsed, token]);
 
+  // React immediately when Facilitator resets/unlocks or records actualTime on another device
+  useEffect(() => {
+    if (!activeGroup || !lockedTransactionId || savingRef.current) return;
+    const trx = activeGroup.transactions.find((t) => t.id === lockedTransactionId);
+    const devId = ensureDeviceId();
+
+    // 1. Facilitator deleted or reset/unlocked this transaction while timer was running/paused
+    if (!trx || (!trx.lockedByDeviceId && !trx.actualTime && trx.actualTimeClearedAt)) {
+      savePersistedTimerState(token, activeGroup.id, null);
+      startRef.current = null;
+      confirmStopDeadlineRef.current = null;
+      setRunning(false);
+      setConfirmStop(false);
+      setElapsed(0);
+      setLockedTransactionId('');
+      setSelectedTransactionId('');
+      setMessage('Transaksi direset oleh fasilitator.');
+      return;
+    }
+
+    // 2. Transaction was recorded on another device or manually filled by facilitator
+    if (trx.actualTime && (running || confirmStop)) {
+      savePersistedTimerState(token, activeGroup.id, null);
+      startRef.current = null;
+      confirmStopDeadlineRef.current = null;
+      setRunning(false);
+      setConfirmStop(false);
+      setMessage('');
+      return;
+    }
+
+    // 3. Another device took over this transaction (shouldn't happen normally, safety guard)
+    if (trx.lockedByDeviceId && trx.lockedByDeviceId !== devId && (running || confirmStop)) {
+      savePersistedTimerState(token, activeGroup.id, null);
+      startRef.current = null;
+      confirmStopDeadlineRef.current = null;
+      setRunning(false);
+      setConfirmStop(false);
+      setElapsed(0);
+      setLockedTransactionId('');
+      setSelectedTransactionId('');
+    }
+  }, [
+    activeGroup?.id,
+    lockedTransactionId,
+    activeTransaction?.actualTime,
+    activeTransaction?.lockedByDeviceId,
+    activeTransaction?.actualTimeClearedAt,
+    running,
+    confirmStop,
+    token,
+  ]);
+
   const currentDevId = ensureDeviceId();
   const groupEnabled = Boolean(activeGroup?.timerEnabled || (lockedTransactionId && (running || confirmStop)));
   const transactionRecorded = Boolean(activeTransaction?.actualTime);
@@ -669,17 +774,26 @@ export default function CustomerTimerPage() {
   function start() {
     if (!canStart) return;
     window.navigator?.vibrate?.(30);
-    const startedAtMs = Date.now() - elapsed;
+    const nowServerMs = getServerNowMs();
+    const startedAtMs = nowServerMs - elapsed;
     startRef.current = startedAtMs;
     setRunning(true);
     setErrorBanner('');
-    if (activeGroup) {
+    if (activeGroup && lockedTransactionId) {
       savePersistedTimerState(token, activeGroup.id, {
         transactionId: lockedTransactionId,
         startedAtMs,
         pausedElapsedMs: elapsed,
         running: true,
       });
+      void syncAudienceTimerState(token, {
+        groupId: activeGroup.id,
+        transactionId: lockedTransactionId,
+        deviceId: ensureDeviceId(),
+        timerStatus: 'running',
+        timerStartedAtMs: nowServerMs,
+        timerAccumulatedMs: elapsed,
+      }).catch(() => {});
     }
     setMessage('');
   }
@@ -687,7 +801,7 @@ export default function CustomerTimerPage() {
   function pauseTimer() {
     if (!running || startRef.current === null) return;
     window.navigator?.vibrate?.(25);
-    const total = Math.max(0, Date.now() - startRef.current);
+    const total = Math.max(0, getServerNowMs() - startRef.current);
     startRef.current = null;
     setElapsed(total);
     setRunning(false);
@@ -700,6 +814,13 @@ export default function CustomerTimerPage() {
         pausedElapsedMs: total,
         running: false,
       });
+      void syncAudienceTimerState(token, {
+        groupId: activeGroup.id,
+        transactionId: lockedTransactionId,
+        deviceId: ensureDeviceId(),
+        timerStatus: 'paused',
+        timerAccumulatedMs: total,
+      }).catch(() => {});
     }
     setMessage('');
   }
@@ -708,7 +829,7 @@ export default function CustomerTimerPage() {
     if (confirmStop) return;
     if (!running && elapsed === 0) return;
     window.navigator?.vibrate?.(40);
-    const total = running && startRef.current !== null ? Math.max(0, Date.now() - startRef.current) : elapsed;
+    const total = running && startRef.current !== null ? Math.max(0, getServerNowMs() - startRef.current) : elapsed;
     startRef.current = null;
     setElapsed(total);
     setRunning(false);
@@ -722,11 +843,19 @@ export default function CustomerTimerPage() {
         pausedElapsedMs: total,
         running: false,
       });
+      void syncAudienceTimerState(token, {
+        groupId: activeGroup.id,
+        transactionId: lockedTransactionId,
+        deviceId: ensureDeviceId(),
+        timerStatus: 'paused',
+        timerAccumulatedMs: total,
+      }).catch(() => {});
     }
   }
 
   function cancelStop() {
-    const startedAtMs = Date.now() - elapsed;
+    const nowServerMs = getServerNowMs();
+    const startedAtMs = nowServerMs - elapsed;
     startRef.current = startedAtMs;
     setRunning(true);
     setConfirmStop(false);
@@ -739,6 +868,14 @@ export default function CustomerTimerPage() {
         pausedElapsedMs: elapsed,
         running: true,
       });
+      void syncAudienceTimerState(token, {
+        groupId: activeGroup.id,
+        transactionId: lockedTransactionId,
+        deviceId: ensureDeviceId(),
+        timerStatus: 'running',
+        timerStartedAtMs: nowServerMs,
+        timerAccumulatedMs: elapsed,
+      }).catch(() => {});
     }
   }
 
@@ -774,7 +911,7 @@ export default function CustomerTimerPage() {
     }
     confirmStopDeadlineRef.current = null;
     savingRef.current = true;
-    const total = startRef.current !== null ? Math.max(0, Date.now() - startRef.current) : elapsed;
+    const total = startRef.current !== null ? Math.max(0, getServerNowMs() - startRef.current) : elapsed;
     startRef.current = null;
     setRunning(false);
     setConfirmStop(false);
@@ -794,7 +931,7 @@ export default function CustomerTimerPage() {
       role: 'Customer',
       elapsedMs: total,
       elapsedText: msToTimer(total),
-      createdAt: new Date().toISOString(),
+      createdAt: getServerNowIso(),
       groupId: activeGroup.id,
       groupTitle: activeGroup.title,
       transactionId: activeTransaction.id,
@@ -807,10 +944,10 @@ export default function CustomerTimerPage() {
     };
 
     try {
-      await submitAudienceTimer(token, record);
+      const saved = await submitAudienceTimer(token, record);
       savePersistedTimerState(token, activeGroup.id, null);
       setMessage('');
-      await load(true);
+      applyLoadedReport(saved, true);
     } catch (error) {
       setErrorBanner(
         `${error instanceof Error ? error.message : 'Gagal menyimpan timer.'} Tap "Ya, Simpan" untuk coba ulang.`
@@ -972,6 +1109,13 @@ export default function CustomerTimerPage() {
                 const isSelected = transaction.id === selectedTransactionId;
                 const lockedByOther = Boolean(transaction.lockedByDeviceId && transaction.lockedByDeviceId !== currentDevId);
                 const isRecorded = Boolean(transaction.actualTime);
+                const isPeerRunning = Boolean(!isRecorded && !isSelected && transaction.timerStatus === 'running' && typeof transaction.timerStartedAtMs === 'number');
+                const isPeerPaused = Boolean(!isRecorded && !isSelected && transaction.timerStatus === 'paused' && Number(transaction.timerAccumulatedMs || 0) > 0);
+                const peerElapsedText = isPeerRunning
+                  ? msToTimer(computeSyncedElapsedMs('running', transaction.timerStartedAtMs, transaction.timerAccumulatedMs, livePeerNowMs))
+                  : isPeerPaused
+                    ? msToTimer(computeSyncedElapsedMs('paused', undefined, transaction.timerAccumulatedMs, livePeerNowMs))
+                    : '';
                 const isClickable = Boolean(canSwitchSlot && !isSelected && !isRecorded && !lockedByOther);
 
                 return (
@@ -988,9 +1132,13 @@ export default function CustomerTimerPage() {
                         ? `Transaksi ${index + 1} (Aktif)`
                         : isRecorded
                           ? `Transaksi ${index + 1} selesai (${transaction.actualTime})`
-                          : lockedByOther
-                            ? `Transaksi ${index + 1} sedang dipakai customer lain`
-                            : `Pindah ke Transaksi ${index + 1}`
+                          : isPeerRunning
+                            ? `Transaksi ${index + 1} sedang berjalan (${peerElapsedText})`
+                            : isPeerPaused
+                              ? `Transaksi ${index + 1} dijeda (${peerElapsedText})`
+                              : lockedByOther
+                                ? `Transaksi ${index + 1} sedang dipakai customer lain`
+                                : `Pindah ke Transaksi ${index + 1}`
                     }
                   >
                     <span className="ct-trx-num">T{index + 1}</span>
@@ -1000,6 +1148,12 @@ export default function CustomerTimerPage() {
                           <Check size={10} strokeWidth={3} />
                           <span>{transaction.actualTime}</span>
                         </>
+                      ) : isSelected && running ? (
+                        <span style={{ color: '#059669', fontWeight: 800 }}>● {msToTimer(elapsed)}</span>
+                      ) : isPeerRunning ? (
+                        <span style={{ color: '#059669', fontWeight: 800 }}>● {peerElapsedText}</span>
+                      ) : isPeerPaused ? (
+                        <span style={{ color: '#b45309', fontWeight: 700 }}>{peerElapsedText}</span>
                       ) : lockedByOther ? (
                         <>
                           <Lock size={9} />
@@ -1057,14 +1211,67 @@ export default function CustomerTimerPage() {
           </div>
 
           <div className="ct-timer-clock" aria-live="polite">
-            {displayTime}
+            {allTaken && !activeTransaction ? (() => {
+              const liveTrx =
+                activeGroup.transactions.find((t) => !t.actualTime && t.timerStatus === 'running' && typeof t.timerStartedAtMs === 'number') ??
+                activeGroup.transactions.find((t) => !t.actualTime && t.timerStatus === 'paused' && Number(t.timerAccumulatedMs || 0) > 0);
+              if (!liveTrx) return displayTime;
+              const ms =
+                liveTrx.timerStatus === 'running'
+                  ? computeSyncedElapsedMs('running', liveTrx.timerStartedAtMs, liveTrx.timerAccumulatedMs, livePeerNowMs)
+                  : computeSyncedElapsedMs('paused', undefined, liveTrx.timerAccumulatedMs, livePeerNowMs);
+              return msToTimer(ms);
+            })() : displayTime}
           </div>
 
           {/* Context-aware clean symmetric action buttons */}
           {allTaken && !activeTransaction ? (
-            <p className="ct-timer-hint">
-              Seluruh slot transaksi di {activeGroup.title} sedang digunakan atau sudah selesai. Halaman akan otomatis memilih jika ada slot baru.
-            </p>
+            <div style={{ display: 'grid', gap: 8, width: '100%' }}>
+              <p className="ct-timer-hint" style={{ margin: 0 }}>
+                Seluruh slot di {activeGroup.title} sedang dipakai/selesai. Anda sedang melihat timer live secara sinkron — slot baru akan otomatis dipilih jika tersedia.
+              </p>
+              <div style={{ display: 'grid', gap: 6 }}>
+                {activeGroup.transactions.map((trx, idx) => {
+                  const isLiveRun = !trx.actualTime && trx.timerStatus === 'running' && typeof trx.timerStartedAtMs === 'number';
+                  const isLivePause = !trx.actualTime && trx.timerStatus === 'paused' && Number(trx.timerAccumulatedMs || 0) > 0;
+                  const liveText = trx.actualTime
+                    ? trx.actualTime
+                    : isLiveRun
+                      ? msToTimer(computeSyncedElapsedMs('running', trx.timerStartedAtMs, trx.timerAccumulatedMs, livePeerNowMs))
+                      : isLivePause
+                        ? msToTimer(computeSyncedElapsedMs('paused', undefined, trx.timerAccumulatedMs, livePeerNowMs))
+                        : 'Siap';
+                  return (
+                    <div
+                      key={trx.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '7px 11px',
+                        borderRadius: 10,
+                        border: '1px solid #e2e8f0',
+                        background: isLiveRun ? '#f0fdf4' : '#f8fafc',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <span style={{ fontWeight: 700, color: '#0f172a' }}>
+                        T{idx + 1} • Transaksi {trx.label || idx + 1}
+                      </span>
+                      <span
+                        style={{
+                          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                          fontWeight: 800,
+                          color: trx.actualTime ? '#047857' : isLiveRun ? '#059669' : isLivePause ? '#b45309' : '#64748b',
+                        }}
+                      >
+                        {trx.actualTime ? `✓ ${liveText}` : isLiveRun ? `● ${liveText}` : isLivePause ? `Jeda ${liveText}` : liveText}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           ) : transactionRecorded ? (
             <div className="ct-done-stack">
               <div className="ct-done-banner">

@@ -70,7 +70,8 @@ export function makeCrew(seed?: Partial<CrewMember>): CrewMember {
     level: seed?.level ?? CREW_LEVELS[0],
     photoUrl: seed?.photoUrl,
     groomingPhotoUrl: seed?.groomingPhotoUrl,
-    createdSource: seed?.createdSource ?? 'facilitator'
+    createdSource: seed?.createdSource ?? 'facilitator',
+    updatedAt: seed?.updatedAt
   };
 }
 
@@ -177,7 +178,12 @@ export function makeTransaction(index: number, seed?: Partial<TransactionSet>, m
     actualTimeClearedAt: seed?.actualTimeClearedAt,
     customerName: seed?.customerName ?? '',
     cashierCrewId: seed?.cashierCrewId ?? '',
-    cashierCrewName: seed?.cashierCrewName ?? ''
+    cashierCrewName: seed?.cashierCrewName ?? '',
+    timerStatus: seed?.timerStatus,
+    timerStartedAtMs: seed?.timerStartedAtMs,
+    timerAccumulatedMs: seed?.timerAccumulatedMs,
+    timerUpdatedAt: seed?.timerUpdatedAt,
+    updatedAt: seed?.updatedAt
   };
 }
 
@@ -200,6 +206,8 @@ export function normalizeSpeedGroup(group: SpeedAccuracyGroup, index = 1, master
     teamMembers: group.teamMembers || Object.values(assignments).flat().filter(Boolean).join('\n'),
     transactions,
     timerEnabled: Boolean(group.timerEnabled),
+    timerStateUpdatedAt: group.timerStateUpdatedAt,
+    updatedAt: group.updatedAt,
     keterangan: group.keterangan,
     gapFinding: group.gapFinding,
     correction: group.correction
@@ -375,7 +383,8 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
     deletedCrewIds: Array.isArray(source.deletedCrewIds) ? source.deletedCrewIds : [],
     deletedLeftoverIds: Array.isArray(source.deletedLeftoverIds) ? source.deletedLeftoverIds : [],
     deletedSpeedGroupIds: Array.isArray(source.deletedSpeedGroupIds) ? source.deletedSpeedGroupIds : [],
-    deletedTransactionIds: Array.isArray(source.deletedTransactionIds) ? source.deletedTransactionIds : []
+    deletedTransactionIds: Array.isArray(source.deletedTransactionIds) ? source.deletedTransactionIds : [],
+    deletedPhotoUrls: Array.isArray(source.deletedPhotoUrls) ? source.deletedPhotoUrls : []
   };
 
   const syncedSpeedGroups = normalizedReport.timers.length > 0

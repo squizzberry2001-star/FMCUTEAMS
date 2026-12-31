@@ -7,6 +7,7 @@ import { ImageInput } from '@nso/components/ImageInput';
 import { CREW_LEVELS, CrewLevel, ReportData } from '@nso/lib/types';
 import { findReportByToken, saveReport } from '@nso/lib/localStore';
 import { getPublicStoreByToken, submitAudienceProfile, subscribeReportByToken, convex } from '@nso/lib/remoteStore';
+import { syncServerClock } from '@nso/lib/serverTime';
 import { makeCrew, syncCrewDependentRows } from '@nso/lib/reportDefaults';
 
 export default function AudiencePage() {
@@ -30,6 +31,7 @@ export default function AudiencePage() {
   }
 
   useEffect(() => {
+    void syncServerClock();
     let receivedSnapshot = false;
     const unsubscribe = subscribeReportByToken(token, (liveReport) => {
       if (!liveReport) return;

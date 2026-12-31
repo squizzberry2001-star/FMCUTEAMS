@@ -17,13 +17,26 @@ import {
 } from 'firebase/firestore';
 import { firebaseDb, firebaseDiagnostics } from './firebaseClient';
 import { findReportByToken, saveReport, upsertHistory } from './localStore';
-import { CrewMember, DEFAULT_STORE_PIN, LeftoverProductLine, ReadinessItem, ReportData, StoreHistoryItem, TimerRecord } from './types';
+import {
+  CrewBehaviorRow,
+  CrewMember,
+  CrewSpeedRow,
+  DEFAULT_STORE_PIN,
+  LeftoverProductLine,
+  ReadinessItem,
+  ReportData,
+  StoreHistoryItem,
+  SummaryItem,
+  SyncedTimerStatus,
+  TimerRecord
+} from './types';
 import {
   DEFAULT_PRODUCT_MASTER,
   isBuiltInDefaultProductId,
   productMasterDedupKey,
 } from './productMaster';
 import { getLiveProductMasterSnapshot } from './liveProductMaster';
+import { getServerNowIso } from './serverTime';
 import { normalizeStoreName, uid } from './normalize';
 import { makeCrew, syncCrewDependentRows } from './reportDefaults';
 
@@ -47,7 +60,7 @@ type StoreRow = {
 };
 
 function nowIso() {
-  return new Date().toISOString();
+  return getServerNowIso();
 }
 
 function text(value: unknown) {
@@ -235,16 +248,213 @@ function mergeLeftoverProducts(
   return Array.from(mergedMap.values());
 }
 
+function parseIsoMs(value?: string): number {
+  if (!value) return NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function isNewerIso(candidate?: string, current?: string): boolean {
+  const cMs = parseIsoMs(candidate);
+  if (Number.isNaN(cMs)) return false;
+  const curMs = parseIsoMs(current);
+  if (Number.isNaN(curMs)) return true;
+  return cMs > curMs;
+}
+
+function latestIso(...values: (string | undefined)[]): string | undefined {
+  let best: string | undefined;
+  let bestMs = -Infinity;
+  for (const v of values) {
+    const ms = parseIsoMs(v);
+    if (!Number.isNaN(ms) && ms > bestMs) {
+      bestMs = ms;
+      best = v;
+    }
+  }
+  return best;
+}
+
+function mergePhotoLists(
+  localUrls: string[] = [],
+  remoteUrls: string[] = [],
+  deletedSet: Set<string>
+): string[] {
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  for (const url of [...localUrls, ...remoteUrls]) {
+    const clean = typeof url === 'string' ? url.trim() : '';
+    if (!clean || deletedSet.has(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    merged.push(clean);
+  }
+  return merged;
+}
+
+function hasAnyCheckedValue(values: Record<string, string> | undefined): boolean {
+  if (!values) return false;
+  return Object.values(values).some((v) => v === 'Y' || v === 'F');
+}
+
+function mergeCrews(
+  localCrews: CrewMember[] = [],
+  remoteCrews: CrewMember[] = [],
+  deletedSet: Set<string>
+): CrewMember[] {
+  const filteredLocal = localCrews.filter((c) => c?.id && !deletedSet.has(c.id));
+  const filteredRemote = remoteCrews.filter((c) => c?.id && !deletedSet.has(c.id));
+  const matchedRemoteIds = new Set<string>();
+
+  const merged = filteredLocal.map((localCrew) => {
+    const remoteCrew = filteredRemote.find((rc) => sameCrew(localCrew, rc));
+    if (!remoteCrew) return localCrew;
+    matchedRemoteIds.add(remoteCrew.id);
+    if (isNewerIso(remoteCrew.updatedAt, localCrew.updatedAt)) {
+      return {
+        ...localCrew,
+        ...remoteCrew,
+        id: localCrew.id,
+        photoUrl: remoteCrew.photoUrl ?? localCrew.photoUrl,
+        groomingPhotoUrl: remoteCrew.groomingPhotoUrl ?? localCrew.groomingPhotoUrl,
+      };
+    }
+    return {
+      ...localCrew,
+      name: localCrew.name || remoteCrew.name,
+      nik: localCrew.nik || remoteCrew.nik,
+      photoUrl: localCrew.photoUrl || remoteCrew.photoUrl,
+      groomingPhotoUrl: localCrew.groomingPhotoUrl || remoteCrew.groomingPhotoUrl,
+      updatedAt: latestIso(localCrew.updatedAt, remoteCrew.updatedAt),
+    };
+  });
+
+  for (const remoteCrew of filteredRemote) {
+    if (matchedRemoteIds.has(remoteCrew.id)) continue;
+    if (!merged.some((c) => sameCrew(c, remoteCrew))) {
+      merged.push(remoteCrew);
+    }
+  }
+
+  return merged;
+}
+
+function mergeBehaviorRows(
+  localRows: CrewBehaviorRow[] = [],
+  remoteRows: CrewBehaviorRow[] = []
+): CrewBehaviorRow[] {
+  const remoteMap = new Map(remoteRows.map((r) => [r.crewId, r]));
+  const seen = new Set<string>();
+  const merged = localRows.map((localRow) => {
+    seen.add(localRow.crewId);
+    const remoteRow = remoteMap.get(localRow.crewId);
+    if (!remoteRow) return localRow;
+    if (isNewerIso(remoteRow.updatedAt, localRow.updatedAt)) return remoteRow;
+    if (
+      !localRow.updatedAt &&
+      !remoteRow.updatedAt &&
+      !hasAnyCheckedValue(localRow.values) &&
+      hasAnyCheckedValue(remoteRow.values)
+    ) {
+      return remoteRow;
+    }
+    return localRow;
+  });
+  for (const remoteRow of remoteRows) {
+    if (!seen.has(remoteRow.crewId)) merged.push(remoteRow);
+  }
+  return merged;
+}
+
+function mergeSpeedRows(
+  localRows: CrewSpeedRow[] = [],
+  remoteRows: CrewSpeedRow[] = []
+): CrewSpeedRow[] {
+  const remoteMap = new Map(remoteRows.map((r) => [r.crewId, r]));
+  const seen = new Set<string>();
+  const merged = localRows.map((localRow) => {
+    seen.add(localRow.crewId);
+    const remoteRow = remoteMap.get(localRow.crewId);
+    if (!remoteRow) return localRow;
+
+    const takeRemoteMain =
+      isNewerIso(remoteRow.updatedAt, localRow.updatedAt) ||
+      (!localRow.updatedAt &&
+        !remoteRow.updatedAt &&
+        !hasAnyCheckedValue(localRow.values) &&
+        hasAnyCheckedValue(remoteRow.values));
+
+    const takeRemoteKsk =
+      isNewerIso(remoteRow.kskTimerUpdatedAt, localRow.kskTimerUpdatedAt) ||
+      (!localRow.kskTimerUpdatedAt &&
+        !remoteRow.kskTimerUpdatedAt &&
+        !localRow.kskTime &&
+        Boolean(remoteRow.kskTime || remoteRow.kskTimerStatus === 'running'));
+
+    const takeRemoteIceTea =
+      isNewerIso(remoteRow.iceTeaTimerUpdatedAt, localRow.iceTeaTimerUpdatedAt) ||
+      (!localRow.iceTeaTimerUpdatedAt &&
+        !remoteRow.iceTeaTimerUpdatedAt &&
+        !localRow.iceTeaTime &&
+        Boolean(remoteRow.iceTeaTime || remoteRow.iceTeaTimerStatus === 'running'));
+
+    const base = takeRemoteMain ? remoteRow : localRow;
+    const kskSource = takeRemoteKsk ? remoteRow : localRow;
+    const iceSource = takeRemoteIceTea ? remoteRow : localRow;
+
+    return {
+      ...base,
+      kskTime: kskSource.kskTime,
+      kskTimerStatus: kskSource.kskTimerStatus,
+      kskTimerStartedAtMs: kskSource.kskTimerStartedAtMs,
+      kskTimerAccumulatedMs: kskSource.kskTimerAccumulatedMs,
+      kskTimerUpdatedAt: kskSource.kskTimerUpdatedAt,
+      iceTeaTime: iceSource.iceTeaTime,
+      iceTeaTimerStatus: iceSource.iceTeaTimerStatus,
+      iceTeaTimerStartedAtMs: iceSource.iceTeaTimerStartedAtMs,
+      iceTeaTimerAccumulatedMs: iceSource.iceTeaTimerAccumulatedMs,
+      iceTeaTimerUpdatedAt: iceSource.iceTeaTimerUpdatedAt,
+      updatedAt: latestIso(localRow.updatedAt, remoteRow.updatedAt),
+    };
+  });
+  for (const remoteRow of remoteRows) {
+    if (!seen.has(remoteRow.crewId)) merged.push(remoteRow);
+  }
+  return merged;
+}
+
+function mergeSummaryItems(
+  localItems: SummaryItem[] = [],
+  remoteItems: SummaryItem[] = []
+): SummaryItem[] {
+  const remoteById = new Map(remoteItems.map((i) => [i.id, i]));
+  const remoteByJenis = new Map(remoteItems.map((i) => [i.jenis.toLowerCase(), i]));
+  return localItems.map((localItem) => {
+    const remoteItem = remoteById.get(localItem.id) ?? remoteByJenis.get(localItem.jenis.toLowerCase());
+    if (!remoteItem) return localItem;
+    if (isNewerIso(remoteItem.updatedAt, localItem.updatedAt)) {
+      return { ...localItem, keterangan: remoteItem.keterangan, koreksi: remoteItem.koreksi, updatedAt: remoteItem.updatedAt };
+    }
+    const localEmpty = !cleanKeterangan(localItem.keterangan) && !cleanKeterangan(localItem.koreksi);
+    const remoteFilled = Boolean(cleanKeterangan(remoteItem.keterangan) || cleanKeterangan(remoteItem.koreksi));
+    if (!localItem.updatedAt && !remoteItem.updatedAt && localEmpty && remoteFilled) {
+      return { ...localItem, keterangan: remoteItem.keterangan, koreksi: remoteItem.koreksi };
+    }
+    return localItem;
+  });
+}
+
 export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: ReportData | null): ReportData {
   if (!remoteReport) return localReport;
   const local = syncCrewDependentRows(localReport);
   const remote = syncCrewDependentRows(remoteReport);
 
-  const crews = local.crews;
-  const deletedSet = new Set(local.deletedCrewIds ?? []);
-  const remoteAudienceCrews = remote.crews.filter(
-    (remoteCrew) => remoteCrew.createdSource === 'audience' && !crews.some((crew) => sameCrew(crew, remoteCrew)) && !deletedSet.has(remoteCrew.id)
-  );
+  const deletedCrewSet = new Set([
+    ...(local.deletedCrewIds ?? []),
+    ...(remote.deletedCrewIds ?? []),
+  ]);
+  const mergedCrews = mergeCrews(local.crews, remote.crews, deletedCrewSet);
+  const mergedBehaviorRows = mergeBehaviorRows(local.behaviorRows, remote.behaviorRows);
+  const mergedSpeedRows = mergeSpeedRows(local.speedRows, remote.speedRows);
 
   const deletedGroupSet = new Set([
     ...(local.deletedSpeedGroupIds ?? []),
@@ -254,6 +464,8 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     ...(local.deletedTransactionIds ?? []),
     ...(remote.deletedTransactionIds ?? []),
   ]);
+
+  const remoteTimerSessionNewer = isNewerIso(remote.timerSessionUpdatedAt, local.timerSessionUpdatedAt);
 
   const speedGroups = local.speedGroups
     .filter((group) => !deletedGroupSet.has(group.id))
@@ -265,6 +477,12 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
           transactions: group.transactions.filter((trx) => !deletedTrxSet.has(trx.id)),
         };
       }
+
+      const remoteGroupMetaNewer = isNewerIso(remoteGroup.updatedAt, group.updatedAt);
+      const remoteGroupTimerNewer =
+        isNewerIso(remoteGroup.timerStateUpdatedAt, group.timerStateUpdatedAt) ||
+        remoteTimerSessionNewer;
+
       const mergedTrx = group.transactions
         .filter((trx) => !deletedTrxSet.has(trx.id))
         .map((trx) => {
@@ -273,55 +491,81 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
 
           const localActual = String(trx.actualTime ?? '').trim();
           const remoteActual = String(remoteTrx.actualTime ?? '').trim();
-          let resolvedActual = '';
-          if (localActual) {
-            resolvedActual = localActual;
-          } else if (remoteActual) {
-            if (trx.actualTimeClearedAt && (!remoteTrx.capturedAt || trx.actualTimeClearedAt > remoteTrx.capturedAt)) {
-              resolvedActual = '';
-            } else {
-              resolvedActual = remoteActual;
-            }
+
+          const localTimerTs = latestIso(trx.timerUpdatedAt, trx.capturedAt, trx.lockedAt, trx.actualTimeClearedAt);
+          const remoteTimerTs = latestIso(
+            remoteTrx.timerUpdatedAt,
+            remoteTrx.capturedAt,
+            remoteTrx.lockedAt,
+            remoteTrx.actualTimeClearedAt
+          );
+
+          // Determine which side holds the authoritative timer lifecycle state
+          // (Start / Pause / Resume / Stop-Save / Claim-Switch / Facilitator Reset-Unlock)
+          let timerWinner: 'local' | 'remote';
+          if (isNewerIso(remoteTimerTs, localTimerTs)) {
+            timerWinner = 'remote';
+          } else if (isNewerIso(localTimerTs, remoteTimerTs)) {
+            timerWinner = 'local';
+          } else if (
+            !localActual &&
+            trx.actualTimeClearedAt &&
+            (!remoteTrx.capturedAt || trx.actualTimeClearedAt >= remoteTrx.capturedAt)
+          ) {
+            timerWinner = 'local';
+          } else if (!localActual && remoteActual) {
+            timerWinner = 'remote';
+          } else if (
+            !localActual &&
+            (remoteTrx.timerStatus === 'running' || remoteTrx.timerStatus === 'paused') &&
+            (!trx.timerStatus || trx.timerStatus === 'idle')
+          ) {
+            timerWinner = 'remote';
+          } else if (!trx.lockedByDeviceId && remoteTrx.lockedByDeviceId && !trx.actualTimeClearedAt) {
+            timerWinner = 'remote';
+          } else {
+            timerWinner = 'local';
           }
+
+          const timerSrc = timerWinner === 'remote' ? remoteTrx : trx;
+          const resolvedActual = String(timerSrc.actualTime ?? '').trim();
 
           const localKetClean = cleanKeterangan(trx.keterangan);
           const remoteKetClean = cleanKeterangan(remoteTrx.keterangan);
           let resolvedKet = trx.keterangan ?? '';
-          if (!localKetClean && remoteKetClean) {
-            resolvedKet = remoteTrx.keterangan;
-          } else if (
-            localKetClean &&
-            remoteKetClean &&
-            remoteTrx.noteUpdatedAt &&
-            (!trx.noteUpdatedAt || remoteTrx.noteUpdatedAt > trx.noteUpdatedAt)
-          ) {
+          if (isNewerIso(remoteTrx.noteUpdatedAt, trx.noteUpdatedAt)) {
+            resolvedKet = remoteTrx.keterangan ?? '';
+          } else if (!localKetClean && remoteKetClean && !trx.noteUpdatedAt) {
             resolvedKet = remoteTrx.keterangan;
           }
 
+          const remoteMetaNewer = isNewerIso(remoteTrx.updatedAt, trx.updatedAt);
           const localGap = String(trx.gapFinding ?? '').trim();
           const localCorr = String(trx.correction ?? '').trim();
-          const latestNoteAt = [trx.noteUpdatedAt, remoteTrx.noteUpdatedAt].filter(Boolean).sort().pop();
-          const clearedByFacilitator = Boolean(
-            !resolvedActual &&
-              trx.actualTimeClearedAt &&
-              (!remoteTrx.lockedAt || trx.actualTimeClearedAt > remoteTrx.lockedAt)
-          );
+          const latestNoteAt = latestIso(trx.noteUpdatedAt, remoteTrx.noteUpdatedAt);
 
           return {
             ...trx,
-            actualTime: resolvedActual,
+            label: remoteMetaNewer ? remoteTrx.label : trx.label,
+            products: remoteMetaNewer && remoteTrx.products?.length ? remoteTrx.products : trx.products,
+            gapFinding: remoteMetaNewer ? (remoteTrx.gapFinding ?? '') : (localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? '')),
+            correction: remoteMetaNewer ? (remoteTrx.correction ?? '') : (localCorr ? trx.correction : (remoteTrx.correction ?? '')),
             keterangan: resolvedKet,
-            gapFinding: localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? ''),
-            correction: localCorr ? trx.correction : (remoteTrx.correction ?? ''),
-            capturedAt: resolvedActual ? (trx.capturedAt || remoteTrx.capturedAt) : undefined,
-            capturedByDeviceId: clearedByFacilitator ? undefined : (trx.capturedByDeviceId || remoteTrx.capturedByDeviceId),
-            lockedByDeviceId: clearedByFacilitator ? undefined : (trx.lockedByDeviceId || remoteTrx.lockedByDeviceId),
-            lockedAt: clearedByFacilitator ? undefined : (trx.lockedAt || remoteTrx.lockedAt),
             noteUpdatedAt: latestNoteAt,
-            customerName: trx.customerName || remoteTrx.customerName || '',
-            cashierCrewId: trx.cashierCrewId || remoteTrx.cashierCrewId || '',
-            cashierCrewName: trx.cashierCrewName || remoteTrx.cashierCrewName || '',
-            actualTimeClearedAt: resolvedActual ? undefined : (trx.actualTimeClearedAt || remoteTrx.actualTimeClearedAt),
+            actualTime: resolvedActual,
+            capturedAt: resolvedActual ? timerSrc.capturedAt : undefined,
+            capturedByDeviceId: timerSrc.capturedByDeviceId,
+            lockedByDeviceId: timerSrc.lockedByDeviceId,
+            lockedAt: timerSrc.lockedAt,
+            timerStatus: resolvedActual ? 'idle' : timerSrc.timerStatus,
+            timerStartedAtMs: resolvedActual ? undefined : timerSrc.timerStartedAtMs,
+            timerAccumulatedMs: resolvedActual ? undefined : timerSrc.timerAccumulatedMs,
+            timerUpdatedAt: latestIso(trx.timerUpdatedAt, remoteTrx.timerUpdatedAt),
+            customerName: timerSrc.customerName || trx.customerName || remoteTrx.customerName || '',
+            cashierCrewId: timerSrc.cashierCrewId || trx.cashierCrewId || remoteTrx.cashierCrewId || '',
+            cashierCrewName: timerSrc.cashierCrewName || trx.cashierCrewName || remoteTrx.cashierCrewName || '',
+            actualTimeClearedAt: resolvedActual ? undefined : timerSrc.actualTimeClearedAt,
+            updatedAt: latestIso(trx.updatedAt, remoteTrx.updatedAt),
           };
         });
 
@@ -332,7 +576,18 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
 
       return {
         ...group,
-        transactions: [...mergedTrx, ...missingRemoteTrx]
+        ...(remoteGroupMetaNewer
+          ? {
+              modeLabel: remoteGroup.modeLabel,
+              roleComposition: remoteGroup.roleComposition,
+              roleAssignments: remoteGroup.roleAssignments,
+              teamMembers: remoteGroup.teamMembers,
+              updatedAt: remoteGroup.updatedAt,
+            }
+          : {}),
+        timerEnabled: remoteGroupTimerNewer ? Boolean(remoteGroup.timerEnabled) : Boolean(group.timerEnabled),
+        timerStateUpdatedAt: latestIso(group.timerStateUpdatedAt, remoteGroup.timerStateUpdatedAt),
+        transactions: [...mergedTrx, ...missingRemoteTrx],
       };
     });
 
@@ -379,6 +634,11 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     ...(local.deletedReadinessIds ?? []),
     ...(remote.deletedReadinessIds ?? []),
   ]);
+  const deletedPhotoSet = new Set([
+    ...(local.deletedPhotoUrls ?? []),
+    ...(remote.deletedPhotoUrls ?? []),
+  ]);
+
   const readinessMerged = mergeReadinessChecklist(
     local.readinessChecklist ?? [],
     remote.readinessChecklist ?? [],
@@ -390,20 +650,76 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
     deletedLeftoverSet
   );
 
+  const remoteGeneralNewer = isNewerIso(remote.generalUpdatedAt, local.generalUpdatedAt);
+  const mergedGeneral = remoteGeneralNewer
+    ? {
+        ...local.general,
+        ...remote.general,
+        coverPhotoUrl:
+          remote.general.coverPhotoUrl && !deletedPhotoSet.has(remote.general.coverPhotoUrl)
+            ? remote.general.coverPhotoUrl
+            : '',
+      }
+    : {
+        ...remote.general,
+        ...local.general,
+        coverPhotoUrl:
+          local.general.coverPhotoUrl && !deletedPhotoSet.has(local.general.coverPhotoUrl)
+            ? local.general.coverPhotoUrl
+            : !local.generalUpdatedAt && remote.general.coverPhotoUrl && !deletedPhotoSet.has(remote.general.coverPhotoUrl)
+              ? remote.general.coverPhotoUrl
+              : '',
+      };
+
+  const remoteReadinessToggleNewer = isNewerIso(remote.readinessEnabledUpdatedAt, local.readinessEnabledUpdatedAt);
+  const remoteLeftoverToggleNewer = isNewerIso(remote.leftoverEnabledUpdatedAt, local.leftoverEnabledUpdatedAt);
+  const remoteActionCrewNewer = isNewerIso(remote.actionPlanCrewUpdatedAt, local.actionPlanCrewUpdatedAt);
+  const remoteActionTeamNewer = isNewerIso(remote.actionPlanTeamUpdatedAt, local.actionPlanTeamUpdatedAt);
+
+  const activeGroupFromMerged = mergedSpeedGroups.find((g) => g.timerEnabled);
+  const resolvedTimerSessionActive = remoteTimerSessionNewer
+    ? Boolean(remote.timerSessionActive)
+    : Boolean(activeGroupFromMerged || local.timerSessionActive);
+  const resolvedActiveSpeedGroupId = activeGroupFromMerged?.id ?? (remoteTimerSessionNewer ? (remote.activeSpeedGroupId ?? '') : (local.activeSpeedGroupId ?? ''));
+
   const mergedReport = syncCrewDependentRows({
     ...local,
-    crews: [...crews, ...remoteAudienceCrews],
+    storeName: remoteGeneralNewer ? remote.storeName : (local.storeName || remote.storeName),
+    storeKey: remoteGeneralNewer ? remote.storeKey : (local.storeKey || remote.storeKey),
+    general: mergedGeneral,
+    generalUpdatedAt: latestIso(local.generalUpdatedAt, remote.generalUpdatedAt),
+    crews: mergedCrews,
+    behaviorRows: mergedBehaviorRows,
+    speedRows: mergedSpeedRows,
     timers,
     speedGroups: mergedSpeedGroups,
+    activeSpeedGroupId: resolvedActiveSpeedGroupId,
+    timerSessionActive: resolvedTimerSessionActive,
+    timerSessionUpdatedAt: latestIso(local.timerSessionUpdatedAt, remote.timerSessionUpdatedAt),
     readinessChecklist: readinessMerged.items,
-    readinessChecklistEnabled: local.readinessChecklistEnabled ?? remote.readinessChecklistEnabled,
+    readinessChecklistEnabled: remoteReadinessToggleNewer
+      ? Boolean(remote.readinessChecklistEnabled)
+      : Boolean(local.readinessChecklistEnabled),
+    readinessEnabledUpdatedAt: latestIso(local.readinessEnabledUpdatedAt, remote.readinessEnabledUpdatedAt),
     leftoverProducts: leftoverMerged,
-    leftoverInputEnabled: local.leftoverInputEnabled ?? remote.leftoverInputEnabled,
+    leftoverInputEnabled: remoteLeftoverToggleNewer
+      ? Boolean(remote.leftoverInputEnabled)
+      : Boolean(local.leftoverInputEnabled),
+    leftoverEnabledUpdatedAt: latestIso(local.leftoverEnabledUpdatedAt, remote.leftoverEnabledUpdatedAt),
+    summaryItems: mergeSummaryItems(local.summaryItems, remote.summaryItems),
+    actionPlanCrew: remoteActionCrewNewer ? remote.actionPlanCrew : (local.actionPlanCrew || remote.actionPlanCrew),
+    actionPlanCrewUpdatedAt: latestIso(local.actionPlanCrewUpdatedAt, remote.actionPlanCrewUpdatedAt),
+    actionPlanTeam: remoteActionTeamNewer ? remote.actionPlanTeam : (local.actionPlanTeam || remote.actionPlanTeam),
+    actionPlanTeamUpdatedAt: latestIso(local.actionPlanTeamUpdatedAt, remote.actionPlanTeamUpdatedAt),
+    documentationPhotos: mergePhotoLists(local.documentationPhotos, remote.documentationPhotos, deletedPhotoSet),
+    layoutCounterPhotos: mergePhotoLists(local.layoutCounterPhotos, remote.layoutCounterPhotos, deletedPhotoSet),
+    planogramPhotos: mergePhotoLists(local.planogramPhotos, remote.planogramPhotos, deletedPhotoSet),
+    deletedCrewIds: Array.from(deletedCrewSet),
     deletedLeftoverIds: Array.from(deletedLeftoverSet),
     deletedReadinessIds: Array.from(deletedReadinessSet),
     deletedSpeedGroupIds: Array.from(deletedGroupSet),
     deletedTransactionIds: Array.from(deletedTrxSet),
-    timerSessionActive: local.timerSessionActive ?? remote.timerSessionActive,
+    deletedPhotoUrls: Array.from(deletedPhotoSet),
     updatedAt: maxIsoTimestamp(local.updatedAt, remote.updatedAt)
   });
 
@@ -533,6 +849,10 @@ async function mutateStoreReportTransactionally(
           throw new Error('Data store tidak valid.');
         }
         const mutated = mutator(current);
+        // No-op fast path: skip unnecessary Firestore writes when nothing changed (prevents transaction contention!)
+        if (mutated === current) {
+          return current;
+        }
         const synced = normalizeReport({
           ...mutated,
           id: storeId,
@@ -630,37 +950,55 @@ export async function loadRemoteReport(id: string): Promise<ReportData | null> {
   return await getRemoteReportById(id);
 }
 
-export async function upsertRemoteReport(report: ReportData) {
+export async function upsertRemoteReport(report: ReportData): Promise<ReportData | null> {
   const now = nowIso();
   const localSynced = normalizeReport({ ...report, updatedAt: now });
   // Always save locally first — safety net if Firebase fails
   saveReport(localSynced);
   upsertHistory(localSynced);
-  if (!firebaseDb) return;
+  if (!firebaseDb) return localSynced;
 
   const refDoc = storeDocRef(report.id);
-  const savedReport = await runTransaction(firebaseDb, async (tx) => {
-    const snap = await tx.get(refDoc);
-    const existingRow = snap.exists() ? docToRow(snap.id, snap.data()) : null;
-    const remoteCurrent = existingRow ? rowToReport(existingRow) : null;
-    const merged = remoteCurrent ? mergeRemoteAudienceData(localSynced, remoteCurrent) : localSynced;
-    const finalReport = normalizeReport({
-      ...merged,
-      id: report.id,
-      accessCode: normalizedPin(merged.accessCode),
-      updatedAt: now,
-    });
-    const cleaned = stripBase64Photos(finalReport);
-    tx.set(refDoc, buildStoreEnvelope(cleaned), { merge: true });
-    return finalReport;
-  });
+  const backoffMs = [250, 600, 1200];
+  let savedReport: ReportData | null = null;
 
-  // Sync merged result (e.g. newly captured customer actualTime) back into localStorage
-  try {
-    saveReport(savedReport);
-  } catch {
-    // ignore storage quota warning
+  for (let attempt = 0; attempt <= backoffMs.length; attempt++) {
+    try {
+      savedReport = await runTransaction(firebaseDb, async (tx) => {
+        const snap = await tx.get(refDoc);
+        const existingRow = snap.exists() ? docToRow(snap.id, snap.data()) : null;
+        const remoteCurrent = existingRow ? rowToReport(existingRow) : null;
+        const merged = remoteCurrent ? mergeRemoteAudienceData(localSynced, remoteCurrent) : localSynced;
+        const finalReport = normalizeReport({
+          ...merged,
+          id: report.id,
+          accessCode: normalizedPin(merged.accessCode),
+          updatedAt: nowIso(),
+        });
+        const cleaned = stripBase64Photos(finalReport);
+        tx.set(refDoc, buildStoreEnvelope(cleaned), { merge: true });
+        return finalReport;
+      });
+      break;
+    } catch (err) {
+      if (attempt < backoffMs.length && isTransientFirestoreError(err)) {
+        const delay = backoffMs[attempt] + Math.floor(Math.random() * 150);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      throw err;
+    }
   }
+
+  // Sync merged result (e.g. newly captured customer actualTime or co-facilitator edits) back into localStorage
+  if (savedReport) {
+    try {
+      saveReport(savedReport);
+    } catch {
+      // ignore storage quota warning
+    }
+  }
+  return savedReport;
 }
 
 function fileToDataUrl(file: File): Promise<string> {
@@ -737,6 +1075,7 @@ export async function getPublicStoreByToken(token: string): Promise<ReportData |
 export async function submitAudienceProfile(token: string, payload: Record<string, unknown>) {
   const applyProfile = (report: ReportData): ReportData => {
     const normalized = normalizeReport(report);
+    const ts = nowIso();
     const nik = String(payload.nik ?? '').trim();
     const name = String(payload.name ?? '').trim().toUpperCase();
     const groomingPhotoUrl = String(payload.groomingPhotoUrl ?? '');
@@ -749,7 +1088,8 @@ export async function submitAudienceProfile(token: string, payload: Record<strin
           level: String(payload.level ?? normalized.crews[existingIndex].level) as any,
           photoUrl: normalized.crews[existingIndex].photoUrl || groomingPhotoUrl,
           groomingPhotoUrl: groomingPhotoUrl || normalized.crews[existingIndex].groomingPhotoUrl,
-          createdSource: 'audience' as const
+          createdSource: 'audience' as const,
+          updatedAt: ts,
         }
       : makeCrew({
           id: `crew_${safeId(nik || name)}`,
@@ -758,12 +1098,13 @@ export async function submitAudienceProfile(token: string, payload: Record<strin
           level: String(payload.level ?? 'MG1') as any,
           photoUrl: groomingPhotoUrl,
           groomingPhotoUrl,
-          createdSource: 'audience'
+          createdSource: 'audience',
+          updatedAt: ts,
         });
     const crews = existingIndex >= 0
       ? normalized.crews.map((crew, index) => index === existingIndex ? nextCrew : crew)
       : [...normalized.crews, nextCrew];
-    return syncCrewDependentRows({ ...normalized, crews, updatedAt: nowIso() });
+    return syncCrewDependentRows({ ...normalized, crews, updatedAt: ts });
   };
 
   if (!firebaseDb) {
@@ -815,10 +1156,13 @@ export async function claimAudienceTransaction(token: string, payload: { groupId
     if (!trx) throw new Error('Transaksi tidak ditemukan.');
     if (trx.actualTime) throw new Error('Transaksi ini sudah terekam.');
     if (trx.lockedByDeviceId && trx.lockedByDeviceId !== deviceId) throw new Error('Transaksi sudah dipilih customer lain.');
+    const ts = nowIso();
     return updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
       ...current,
       lockedByDeviceId: deviceId,
-      lockedAt: current.lockedAt || nowIso()
+      lockedAt: current.lockedAt || ts,
+      timerUpdatedAt: ts,
+      actualTimeClearedAt: undefined,
     }));
   };
 
@@ -891,11 +1235,16 @@ export async function autoClaimAudienceTransaction(
       return reportData;
     }
 
+    const ts = nowIso();
     outcome = { status: 'claimed', transactionId: firstFree.id };
     return updateGroupTransaction(reportData, groupId, firstFree.id, (current) => ({
       ...current,
       lockedByDeviceId: deviceId,
-      lockedAt: nowIso(),
+      lockedAt: ts,
+      timerStatus: 'idle',
+      timerStartedAtMs: undefined,
+      timerAccumulatedMs: 0,
+      timerUpdatedAt: ts,
       actualTimeClearedAt: undefined,
     }));
   };
@@ -953,6 +1302,10 @@ export async function switchAudienceTransaction(
               ...trx,
               lockedByDeviceId: undefined,
               lockedAt: undefined,
+              timerStatus: 'idle',
+              timerStartedAtMs: undefined,
+              timerAccumulatedMs: undefined,
+              timerUpdatedAt: ts,
               actualTimeClearedAt: ts,
             };
           }
@@ -961,6 +1314,8 @@ export async function switchAudienceTransaction(
               ...trx,
               lockedByDeviceId: deviceId,
               lockedAt: trx.lockedAt || ts,
+              timerStatus: trx.timerStatus || 'idle',
+              timerUpdatedAt: ts,
               actualTimeClearedAt: undefined,
             };
           }
@@ -980,6 +1335,57 @@ export async function switchAudienceTransaction(
   }
 
   return await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applySwitch);
+}
+
+/**
+ * Syncs live Customer Timer state (running / paused / idle with server-calibrated epoch ms)
+ * to Firestore so Facilitator & all other devices see the exact same live stopwatch in real time.
+ */
+export async function syncAudienceTimerState(
+  token: string,
+  payload: {
+    groupId: string;
+    transactionId: string;
+    deviceId: string;
+    timerStatus: SyncedTimerStatus;
+    timerStartedAtMs?: number;
+    timerAccumulatedMs: number;
+  }
+): Promise<ReportData | null> {
+  const groupId = text(payload.groupId);
+  const transactionId = text(payload.transactionId);
+  const deviceId = text(payload.deviceId);
+  if (!groupId || !transactionId || !deviceId) return null;
+
+  const applyTimerState = (reportData: ReportData): ReportData => {
+    const group = groupById(reportData, groupId);
+    const trx = transactionById(group, transactionId);
+    if (!group || !trx) return reportData;
+    if (String(trx.actualTime ?? '').trim()) return reportData;
+    if (trx.lockedByDeviceId && trx.lockedByDeviceId !== deviceId) return reportData;
+
+    const ts = nowIso();
+    return updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
+      ...current,
+      lockedByDeviceId: current.lockedByDeviceId || deviceId,
+      lockedAt: current.lockedAt || ts,
+      timerStatus: payload.timerStatus,
+      timerStartedAtMs: payload.timerStatus === 'running' ? payload.timerStartedAtMs : undefined,
+      timerAccumulatedMs: Math.max(0, Math.round(payload.timerAccumulatedMs || 0)),
+      timerUpdatedAt: ts,
+      actualTimeClearedAt: undefined,
+    }));
+  };
+
+  if (!firebaseDb) {
+    const local = findReportByToken(token);
+    if (!local) return null;
+    const next = applyTimerState(local);
+    saveReport(next);
+    return next;
+  }
+
+  return await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyTimerState);
 }
 
 export async function submitAudienceTransactionNote(token: string, payload: { groupId: string; transactionId: string; deviceId: string; keterangan: string }) {
@@ -1014,7 +1420,7 @@ export async function submitAudienceTransactionNote(token: string, payload: { gr
   await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyNote);
 }
 
-export async function submitAudienceTimer(token: string, payload: TimerRecord) {
+export async function submitAudienceTimer(token: string, payload: TimerRecord): Promise<ReportData> {
   const groupId = text(payload.groupId);
   const transactionId = text(payload.transactionId);
   const deviceId = text(payload.deviceId);
@@ -1033,14 +1439,20 @@ export async function submitAudienceTimer(token: string, payload: TimerRecord) {
     if (trx.lockedByDeviceId && deviceId && trx.lockedByDeviceId !== deviceId) {
       throw new Error('Transaksi sudah dipilih customer lain.');
     }
+    const ts = nowIso();
+    const recordTs = text(payload.createdAt) || ts;
     let nextData = updateGroupTransaction(reportData, groupId, transactionId, (current) => ({
       ...current,
       actualTime: elapsedText,
       keterangan: text(payload.keterangan) || current.keterangan || '-',
-      capturedAt: text(payload.createdAt) || nowIso(),
+      capturedAt: recordTs,
       capturedByDeviceId: deviceId,
       lockedByDeviceId: current.lockedByDeviceId || deviceId,
-      lockedAt: current.lockedAt || text(payload.createdAt) || nowIso(),
+      lockedAt: current.lockedAt || recordTs,
+      timerStatus: 'idle',
+      timerStartedAtMs: undefined,
+      timerAccumulatedMs: undefined,
+      timerUpdatedAt: ts,
       customerName: text(payload.customerName) || current.customerName || '',
       cashierCrewId: text(payload.cashierCrewId) || current.cashierCrewId || '',
       cashierCrewName: text(payload.cashierCrewName) || current.cashierCrewName || '',
@@ -1049,7 +1461,7 @@ export async function submitAudienceTimer(token: string, payload: TimerRecord) {
     const timers = Array.isArray(reportData.timers) ? reportData.timers : [];
     nextData = syncCrewDependentRows({
       ...nextData,
-      timers: [payload, ...timers.filter((timer: any) => timer?.id !== payload.id)],
+      timers: [{ ...payload, createdAt: recordTs }, ...timers.filter((timer: any) => timer?.id !== payload.id)],
     });
     return nextData;
   };
@@ -1057,11 +1469,170 @@ export async function submitAudienceTimer(token: string, payload: TimerRecord) {
   if (!firebaseDb) {
     const local = findReportByToken(token);
     if (!local) throw new Error('Link timer tidak valid.');
-    saveReport(applyTimer(local));
-    return;
+    const nextReport = applyTimer(local);
+    saveReport(nextReport);
+    return nextReport;
   }
 
-  await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyTimer);
+  return await mutateByTokenTransactionally(token, 'Link timer tidak valid.', applyTimer);
+}
+
+/**
+ * Atomically starts/stops a Simulasi Team group timer session across all connected devices immediately.
+ */
+export async function setFacilitatorGroupTimer(
+  storeId: string,
+  groupId: string,
+  enabled: boolean
+): Promise<ReportData | null> {
+  const ts = nowIso();
+  const applyToggle = (current: ReportData): ReportData => ({
+    ...current,
+    activeSpeedGroupId: enabled ? groupId : '',
+    timerSessionActive: enabled,
+    timerSessionUpdatedAt: ts,
+    speedGroups: (current.speedGroups ?? []).map((g) => ({
+      ...g,
+      timerEnabled: enabled && g.id === groupId,
+      timerStateUpdatedAt: ts,
+    })),
+    updatedAt: ts,
+  });
+
+  if (!firebaseDb) return null;
+  const saved = await mutateStoreReportTransactionally(storeId, applyToggle);
+  try {
+    saveReport(saved);
+  } catch {
+    // ignore storage quota warning
+  }
+  return saved;
+}
+
+/**
+ * Atomically resets & unlocks any transaction slot (recorded, running, paused, or stuck locked by an abandoned device).
+ */
+export async function resetFacilitatorTransaction(
+  storeId: string,
+  groupId: string,
+  transactionId: string
+): Promise<ReportData | null> {
+  const ts = nowIso();
+  const applyReset = (current: ReportData): ReportData => ({
+    ...current,
+    timers: (current.timers ?? []).filter((t) => t.transactionId !== transactionId),
+    speedGroups: (current.speedGroups ?? []).map((g) => {
+      if (g.id !== groupId) return g;
+      return {
+        ...g,
+        transactions: (g.transactions ?? []).map((trx) => {
+          if (trx.id !== transactionId) return trx;
+          return {
+            ...trx,
+            actualTime: '',
+            capturedAt: undefined,
+            capturedByDeviceId: undefined,
+            lockedByDeviceId: undefined,
+            lockedAt: undefined,
+            timerStatus: 'idle',
+            timerStartedAtMs: undefined,
+            timerAccumulatedMs: undefined,
+            timerUpdatedAt: ts,
+            actualTimeClearedAt: ts,
+          };
+        }),
+      };
+    }),
+    updatedAt: ts,
+  });
+
+  if (!firebaseDb) return null;
+  const saved = await mutateStoreReportTransactionally(storeId, applyReset);
+  try {
+    saveReport(saved);
+  } catch {
+    // ignore
+  }
+  return saved;
+}
+
+/**
+ * Atomically toggles public QR links (Checklist Kesiapan / Sisa Produk) without waiting for debounced autosave.
+ */
+export async function toggleFacilitatorPublicLink(
+  storeId: string,
+  field: 'readinessChecklistEnabled' | 'leftoverInputEnabled',
+  enabled: boolean
+): Promise<ReportData | null> {
+  const ts = nowIso();
+  const applyToggle = (current: ReportData): ReportData => ({
+    ...current,
+    [field]: enabled,
+    ...(field === 'readinessChecklistEnabled'
+      ? { readinessEnabledUpdatedAt: ts }
+      : { leftoverEnabledUpdatedAt: ts }),
+    updatedAt: ts,
+  });
+
+  if (!firebaseDb) return null;
+  const saved = await mutateStoreReportTransactionally(storeId, applyToggle);
+  try {
+    saveReport(saved);
+  } catch {
+    // ignore
+  }
+  return saved;
+}
+
+/**
+ * Atomically syncs Barista KSK / Ice Tea stopwatch state (Start / Stop / Reset) across facilitator devices.
+ */
+export async function syncFacilitatorCrewTimer(
+  storeId: string,
+  crewId: string,
+  metric: 'ksk' | 'iceTea',
+  payload: {
+    status: SyncedTimerStatus;
+    startedAtMs?: number;
+    accumulatedMs?: number;
+    timeValue?: string;
+  }
+): Promise<ReportData | null> {
+  const ts = nowIso();
+  const applyCrewTimer = (current: ReportData): ReportData => ({
+    ...current,
+    speedRows: (current.speedRows ?? []).map((row) => {
+      if (row.crewId !== crewId) return row;
+      if (metric === 'ksk') {
+        return {
+          ...row,
+          ...(payload.timeValue !== undefined ? { kskTime: payload.timeValue } : {}),
+          kskTimerStatus: payload.status,
+          kskTimerStartedAtMs: payload.status === 'running' ? payload.startedAtMs : undefined,
+          kskTimerAccumulatedMs: payload.status === 'idle' ? undefined : Math.max(0, Math.round(payload.accumulatedMs || 0)),
+          kskTimerUpdatedAt: ts,
+        };
+      }
+      return {
+        ...row,
+        ...(payload.timeValue !== undefined ? { iceTeaTime: payload.timeValue } : {}),
+        iceTeaTimerStatus: payload.status,
+        iceTeaTimerStartedAtMs: payload.status === 'running' ? payload.startedAtMs : undefined,
+        iceTeaTimerAccumulatedMs: payload.status === 'idle' ? undefined : Math.max(0, Math.round(payload.accumulatedMs || 0)),
+        iceTeaTimerUpdatedAt: ts,
+      };
+    }),
+    updatedAt: ts,
+  });
+
+  if (!firebaseDb) return null;
+  const saved = await mutateStoreReportTransactionally(storeId, applyCrewTimer);
+  try {
+    saveReport(saved);
+  } catch {
+    // ignore
+  }
+  return saved;
 }
 
 export async function submitAudienceReadinessChecklist(

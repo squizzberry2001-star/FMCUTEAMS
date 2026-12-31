@@ -89,6 +89,8 @@ export interface ProductMasterItem {
   name: string;
 }
 
+export type SyncedTimerStatus = 'idle' | 'running' | 'paused';
+
 export interface CrewMember {
   id: string;
   name: string;
@@ -97,6 +99,7 @@ export interface CrewMember {
   photoUrl?: string;
   groomingPhotoUrl?: string;
   createdSource?: 'facilitator' | 'audience';
+  updatedAt?: string;
 }
 
 export interface CrewBehaviorRow {
@@ -105,6 +108,7 @@ export interface CrewBehaviorRow {
   gapLearning: string;
   gapNonLearning: string;
   correction: string;
+  updatedAt?: string;
 }
 
 export interface CrewSpeedRow {
@@ -112,10 +116,19 @@ export interface CrewSpeedRow {
   values: Record<SpeedMetric, CheckValue>;
   kskTime: string;
   iceTeaTime: string;
+  kskTimerStatus?: SyncedTimerStatus;
+  kskTimerStartedAtMs?: number;
+  kskTimerAccumulatedMs?: number;
+  kskTimerUpdatedAt?: string;
+  iceTeaTimerStatus?: SyncedTimerStatus;
+  iceTeaTimerStartedAtMs?: number;
+  iceTeaTimerAccumulatedMs?: number;
+  iceTeaTimerUpdatedAt?: string;
   gapLearning: string;
   gapNonLearning: string;
   correction: string;
   suggestPosition: 'Cashier' | 'Barista' | 'Cashier & Barista' | '';
+  updatedAt?: string;
 }
 
 export interface ProductLine {
@@ -170,6 +183,11 @@ export interface TransactionSet {
   customerName?: string;
   cashierCrewId?: string;
   cashierCrewName?: string;
+  timerStatus?: SyncedTimerStatus;
+  timerStartedAtMs?: number;
+  timerAccumulatedMs?: number;
+  timerUpdatedAt?: string;
+  updatedAt?: string;
 }
 
 export interface SpeedAccuracyGroup {
@@ -181,6 +199,8 @@ export interface SpeedAccuracyGroup {
   teamMembers: string;
   transactions: TransactionSet[];
   timerEnabled?: boolean;
+  timerStateUpdatedAt?: string;
+  updatedAt?: string;
   keterangan?: string;
   gapFinding?: string;
   correction?: string;
@@ -191,6 +211,7 @@ export interface SummaryItem {
   jenis: string;
   keterangan: string;
   koreksi: string;
+  updatedAt?: string;
 }
 
 export interface TimerRecord {
@@ -258,6 +279,13 @@ export interface ReportData {
   deletedReadinessIds?: string[];
   deletedSpeedGroupIds?: string[];
   deletedTransactionIds?: string[];
+  deletedPhotoUrls?: string[];
+  generalUpdatedAt?: string;
+  timerSessionUpdatedAt?: string;
+  readinessEnabledUpdatedAt?: string;
+  leftoverEnabledUpdatedAt?: string;
+  actionPlanCrewUpdatedAt?: string;
+  actionPlanTeamUpdatedAt?: string;
 }
 
 export interface StoreHistoryItem {

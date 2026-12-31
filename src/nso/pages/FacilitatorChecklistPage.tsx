@@ -5,7 +5,16 @@ import { NsoLink as Link, useParams } from '@nso/routerShim';
 import { ArrowLeft, CheckCheck, ChevronUp, Filter, Pencil, Plus, Power, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { Field } from '@nso/components/Field';
 import { getReport, saveReport } from '@nso/lib/localStore';
-import { convex, loadRemoteReport, subscribeReport, upsertRemoteReport } from '@nso/lib/remoteStore';
+import {
+  applyReadinessToSummary,
+  convex,
+  loadRemoteReport,
+  mergeRemoteAudienceData,
+  subscribeReport,
+  toggleFacilitatorPublicLink,
+  upsertRemoteReport,
+} from '@nso/lib/remoteStore';
+import { getServerNowIso, syncServerClock } from '@nso/lib/serverTime';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { MACHINE_STATUSES, READINESS_ACTIONS } from '@nso/lib/preparationChecklist';
 import { ReadinessItem, ReportData } from '@nso/lib/types';
@@ -64,15 +73,30 @@ export default function FacilitatorChecklistSettingsPage() {
   }
 
   useEffect(() => {
+    void syncServerClock();
     let receivedSnapshot = false;
     const unsub = subscribeReport(id, (liveReport) => {
       const isInitial = !receivedSnapshot;
       receivedSnapshot = true;
-      if (!isInitial && Date.now() < dirtyUntilRef.current) return;
       const synced = syncCrewDependentRows(liveReport);
-      skipAutosaveRef.current = true;
-      lastSnapshotRef.current = JSON.stringify(synced);
-      setReport(synced);
+      setReport((current) => {
+        if (!current || isInitial) {
+          skipAutosaveRef.current = true;
+          lastSnapshotRef.current = JSON.stringify(synced);
+          return synced;
+        }
+        const isDirty = Date.now() < dirtyUntilRef.current;
+        const merged = isDirty
+          ? mergeRemoteAudienceData(current, synced)
+          : mergeRemoteAudienceData(synced, current);
+        const mergedStr = JSON.stringify(merged);
+        if (mergedStr === JSON.stringify(current)) return current;
+        if (!isDirty) {
+          skipAutosaveRef.current = true;
+          lastSnapshotRef.current = mergedStr;
+        }
+        return merged;
+      });
       setStatus(isInitial ? 'Siap' : 'Realtime update');
     });
     const fallbackTimer = window.setTimeout(() => {
@@ -95,18 +119,29 @@ export default function FacilitatorChecklistSettingsPage() {
     if (snapshot === lastSnapshotRef.current) return;
     setSyncing(true);
     const timeout = window.setTimeout(async () => {
-      const synced = syncCrewDependentRows({ ...report, updatedAt: new Date().toISOString() });
+      const synced = syncCrewDependentRows(
+        applyReadinessToSummary({ ...report, updatedAt: getServerNowIso() })
+      );
       try {
-        if (convex) await upsertRemoteReport(synced);
-        else saveReport(synced);
+        if (convex) {
+          const saved = await upsertRemoteReport(synced);
+          if (saved) {
+            lastSnapshotRef.current = JSON.stringify(saved);
+          } else {
+            lastSnapshotRef.current = JSON.stringify(synced);
+          }
+        } else {
+          saveReport(synced);
+          lastSnapshotRef.current = JSON.stringify(synced);
+        }
         setStatus(convex ? 'Tersimpan' : 'Tersimpan lokal');
       } catch {
         saveReport(synced);
+        lastSnapshotRef.current = JSON.stringify(synced);
         setStatus('Tersimpan lokal');
       } finally {
         setSyncing(false);
       }
-      lastSnapshotRef.current = JSON.stringify(synced);
       dirtyUntilRef.current = Date.now() + 700;
     }, 650);
     return () => window.clearTimeout(timeout);
@@ -118,7 +153,7 @@ export default function FacilitatorChecklistSettingsPage() {
   }
 
   function updateItem(itemId: string, patchItem: Partial<ReadinessItem>) {
-    const nowIso = new Date().toISOString();
+    const nowIso = getServerNowIso();
     patch((current) => ({
       ...current,
       readinessChecklist: (current.readinessChecklist ?? []).map((item) =>
@@ -148,7 +183,7 @@ export default function FacilitatorChecklistSettingsPage() {
   function setAreaAllOk(markOk: boolean) {
     if (!markOk && !confirm(`Reset status OK semua item di area ${activeArea}?`)) return;
     window.navigator?.vibrate?.(40);
-    const nowIso = new Date().toISOString();
+    const nowIso = getServerNowIso();
     patch((current) => ({
       ...current,
       readinessChecklist: (current.readinessChecklist ?? []).map((item) => {
@@ -161,6 +196,16 @@ export default function FacilitatorChecklistSettingsPage() {
         };
       })
     }));
+  }
+
+  function handleToggleChecklistLink() {
+    if (!report) return;
+    const nextVal = !report.readinessChecklistEnabled;
+    const ts = getServerNowIso();
+    patch((r) => ({ ...r, readinessChecklistEnabled: nextVal, readinessEnabledUpdatedAt: ts }));
+    if (convex) {
+      void toggleFacilitatorPublicLink(report.id, 'readinessChecklistEnabled', nextVal).catch(() => {});
+    }
   }
 
   const allItems = report?.readinessChecklist ?? [];
@@ -231,7 +276,7 @@ export default function FacilitatorChecklistSettingsPage() {
           <button
             className={`nso-v3-icon-btn ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
             type="button"
-            onClick={() => patch((r) => ({ ...r, readinessChecklistEnabled: !r.readinessChecklistEnabled }))}
+            onClick={handleToggleChecklistLink}
           >
             <Power size={14} />
             <span>{report.readinessChecklistEnabled ? 'ON' : 'OFF'}</span>

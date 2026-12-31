@@ -18,10 +18,12 @@ import { useParams } from '@nso/routerShim';
 import { findReportByToken, saveReport } from '@nso/lib/localStore';
 import {
   getPublicStoreByToken,
+  mergeRemoteAudienceData,
   remoteDb,
   submitAudienceLeftoverProducts,
   subscribeReportByToken,
 } from '@nso/lib/remoteStore';
+import { getServerNowIso, syncServerClock } from '@nso/lib/serverTime';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { mergeProductMasters } from '@nso/lib/productMaster';
 import { useLiveProductMaster } from '@nso/lib/liveProductMaster';
@@ -95,18 +97,32 @@ export default function LeftoverProductPage() {
   }
 
   useEffect(() => {
+    void syncServerClock();
     let receivedSnapshot = false;
     setInitialLoading(true);
     const unsubscribe = subscribeReportByToken(token, (liveReport) => {
       if (!liveReport) return;
       const isInitial = !receivedSnapshot;
       receivedSnapshot = true;
-      if (!isInitial && Date.now() < ignoreRealtimeUntilRef.current) return;
       const synced = syncCrewDependentRows(liveReport);
-      setReport(synced);
+      setReport((current) => {
+        if (!current || isInitial) {
+          lastSavedSigRef.current = leftoverSignature(synced.leftoverProducts);
+          return synced;
+        }
+        const isEditing = Date.now() < ignoreRealtimeUntilRef.current;
+        const merged = isEditing
+          ? mergeRemoteAudienceData(current, synced)
+          : mergeRemoteAudienceData(synced, current);
+        if (!isEditing) {
+          lastSavedSigRef.current = leftoverSignature(merged.leftoverProducts);
+        }
+        return merged;
+      });
       setInitialLoading(false);
-      lastSavedSigRef.current = leftoverSignature(synced.leftoverProducts);
-      setSyncState('saved');
+      if (Date.now() >= ignoreRealtimeUntilRef.current) {
+        setSyncState('saved');
+      }
       setErrorMsg('');
     });
     const fallbackTimer = window.setTimeout(() => {
@@ -129,7 +145,7 @@ export default function LeftoverProductPage() {
     setSyncState('saving');
 
     const timeout = window.setTimeout(async () => {
-      const synced = syncCrewDependentRows({ ...report, updatedAt: new Date().toISOString() });
+      const synced = syncCrewDependentRows({ ...report, updatedAt: getServerNowIso() });
       const deletedIds = Array.from(deletedIdsRef.current);
       ignoreRealtimeUntilRef.current = Date.now() + 2500;
       try {
@@ -139,6 +155,7 @@ export default function LeftoverProductPage() {
             deletedIds,
           });
           lastSavedSigRef.current = leftoverSignature(saved.leftoverProducts);
+          setReport(syncCrewDependentRows(saved));
           setSyncState('saved');
         } else {
           saveReport(synced);
@@ -192,7 +209,7 @@ export default function LeftoverProductPage() {
 
   function addFromMaster(item: ProductMasterItem) {
     window.navigator?.vibrate?.(25);
-    const nowIso = new Date().toISOString();
+    const nowIso = getServerNowIso();
     const existing = leftoverItems.find(
       (line) =>
         line.product.trim().toLowerCase() === item.name.trim().toLowerCase() &&
@@ -235,7 +252,7 @@ export default function LeftoverProductPage() {
     const clean = rawName.trim();
     if (!clean) return;
     window.navigator?.vibrate?.(25);
-    const nowIso = new Date().toISOString();
+    const nowIso = getServerNowIso();
     const existing = leftoverItems.find((line) => line.product.trim().toLowerCase() === clean.toLowerCase());
     if (existing) {
       const nextQty = (Number(existing.qty) || 0) + 1;
@@ -274,7 +291,7 @@ export default function LeftoverProductPage() {
     patch((current) => ({
       ...current,
       leftoverProducts: (current.leftoverProducts ?? []).map((item) =>
-        item.id === id ? { ...item, qty: safeQty, updatedAt: new Date().toISOString(), source: 'crew' } : item
+        item.id === id ? { ...item, qty: safeQty, updatedAt: getServerNowIso(), source: 'crew' } : item
       ),
     }));
   }
