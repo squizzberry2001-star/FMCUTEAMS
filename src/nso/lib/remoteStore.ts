@@ -1306,7 +1306,7 @@ export async function switchAudienceTransaction(
               timerStartedAtMs: undefined,
               timerAccumulatedMs: undefined,
               timerUpdatedAt: ts,
-              actualTimeClearedAt: ts,
+              actualTimeClearedAt: undefined,
             };
           }
           if (trx?.id === toTransactionId) {
@@ -1314,7 +1314,7 @@ export async function switchAudienceTransaction(
               ...trx,
               lockedByDeviceId: deviceId,
               lockedAt: trx.lockedAt || ts,
-              timerStatus: trx.timerStatus || 'idle',
+              timerStatus: trx.timerStatus === 'running' || trx.timerStatus === 'paused' ? trx.timerStatus : 'idle',
               timerUpdatedAt: ts,
               actualTimeClearedAt: undefined,
             };

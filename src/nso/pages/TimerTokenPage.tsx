@@ -251,12 +251,23 @@ export default function CustomerTimerPage() {
 
   const startRef = useRef<number | null>(null);
   const savingRef = useRef(false);
+  const switchingRef = useRef(false);
   const autoClaimInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeGroupIdRef = useRef('');
   const deviceIdRef = useRef('');
   const lastSelectedRef = useRef('');
   const noteDebounceRef = useRef<number | null>(null);
   const confirmStopDeadlineRef = useRef<number | null>(null);
   const saveCurrentTimerRef = useRef<() => Promise<void>>(async () => {});
+  const [claimRetryNonce, setClaimRetryNonce] = useState(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   function ensureDeviceId() {
     if (!deviceIdRef.current) {
@@ -374,6 +385,8 @@ export default function CustomerTimerPage() {
     return [];
   }, [report, activeGroup]);
 
+  activeGroupIdRef.current = activeGroup?.id ?? '';
+
   // Helper to apply a selected transaction and restore authoritative live timer state (Firestore first, localStorage fallback)
   function applySelectedTransaction(group: ReportData['speedGroups'][number], trxId: string) {
     const lockKey = `regional-bestie-timer-lock:${token}:${group.id}`;
@@ -409,8 +422,26 @@ export default function CustomerTimerPage() {
       return;
     }
 
+    // If Firestore explicitly marks slot idle (fresh claim / switch / facilitator reset), clear any stale localStorage timer
+    if (nextTransaction?.timerStatus === 'idle' || nextTransaction?.actualTime) {
+      savePersistedTimerState(token, group.id, null);
+      startRef.current = null;
+      setElapsed(0);
+      setRunning(false);
+      setConfirmStop(false);
+      return;
+    }
+
+    // Legacy offline fallback only when Firestore has no timerStatus field yet
     const savedState = trxId ? readPersistedTimerState(token, group.id) : null;
-    if (savedState && savedState.transactionId === trxId && !nextTransaction?.actualTime) {
+    const clearedAtMs = nextTransaction?.actualTimeClearedAt ? Date.parse(nextTransaction.actualTimeClearedAt) : NaN;
+    const savedIsStale = Boolean(
+      Number.isFinite(clearedAtMs) &&
+        savedState?.startedAtMs != null &&
+        savedState.startedAtMs <= clearedAtMs
+    );
+
+    if (savedState && savedState.transactionId === trxId && !nextTransaction?.actualTime && !savedIsStale) {
       if (savedState.running && savedState.startedAtMs != null) {
         startRef.current = savedState.startedAtMs;
         setElapsed(Math.max(0, getServerNowMs() - savedState.startedAtMs));
@@ -423,6 +454,7 @@ export default function CustomerTimerPage() {
         setConfirmStop(false);
       }
     } else {
+      if (savedIsStale) savePersistedTimerState(token, group.id, null);
       startRef.current = null;
       setElapsed(0);
       setRunning(false);
@@ -438,33 +470,34 @@ export default function CustomerTimerPage() {
       .join('|');
   }, [activeGroup]);
 
-  // Reset local state when switching to a different active group or when simulation stops
+  // Reset local state whenever switching to a DIFFERENT active group (e.g. Kelompok 1 -> Kelompok 2) OR when simulation stops
   const prevGroupIdRef = useRef<string>('');
   useEffect(() => {
     const nextGroupId = activeGroup?.id ?? '';
     if (prevGroupIdRef.current !== nextGroupId) {
       prevGroupIdRef.current = nextGroupId;
       autoClaimInFlightRef.current = false;
+      switchingRef.current = false;
+      confirmStopDeadlineRef.current = null;
+      startRef.current = null;
+      setClaiming(false);
       setAllTaken(false);
       setErrorBanner('');
       setMessage('');
-      if (!activeGroup) {
-        setLockedTransactionId('');
-        setSelectedTransactionId('');
-        setElapsed(0);
-        setRunning(false);
-        setConfirmStop(false);
-        startRef.current = null;
-      }
+      setLockedTransactionId('');
+      setSelectedTransactionId('');
+      setElapsed(0);
+      setRunning(false);
+      setConfirmStop(false);
     }
   }, [activeGroup?.id]);
 
   // AUTOMATIC TRANSACTION SELECTION:
   // Automatically claims the first available transaction (dynamically matching whatever count of transactions exist)
-  // or resumes this device's existing/completed transaction seamlessly.
+  // or resumes this device's existing/completed transaction seamlessly without cancelling mid-flight on peer snapshots.
   useEffect(() => {
     if (!activeGroup || !activeGroup.timerEnabled) return;
-    if (running || confirmStop || savingRef.current || busy || autoClaimInFlightRef.current) return;
+    if (running || confirmStop || savingRef.current || busy || switchingRef.current || autoClaimInFlightRef.current) return;
 
     const devId = ensureDeviceId();
     const transactions = activeGroup.transactions;
@@ -472,6 +505,7 @@ export default function CustomerTimerPage() {
       setLockedTransactionId('');
       setSelectedTransactionId('');
       setAllTaken(true);
+      setClaiming(false);
       return;
     }
 
@@ -483,6 +517,7 @@ export default function CustomerTimerPage() {
     );
     if (currentStillOwned) {
       setAllTaken(false);
+      setClaiming(false);
       return;
     }
 
@@ -501,36 +536,41 @@ export default function CustomerTimerPage() {
 
     if (!ownActive && !ownCompleted && !firstFree) {
       setAllTaken(true);
+      setClaiming(false);
       return;
     }
 
     // Fast path: already owned/completed in live snapshot — bind immediately without extra write
     if (ownActive) {
       setAllTaken(false);
+      setClaiming(false);
       applySelectedTransaction(activeGroup, ownActive.id);
       return;
     }
     if (ownCompleted) {
       setAllTaken(false);
+      setClaiming(false);
       applySelectedTransaction(activeGroup, ownCompleted.id);
       return;
     }
 
-    // Atomic auto-claim first available slot
-    let cancelled = false;
+    // Atomic auto-claim first available slot.
+    // Guarded by mountedRef + activeGroupIdRef (NOT effect cleanup) so concurrent peer snapshots
+    // updating groupSlotsSignature NEVER cancel our in-flight claim or leave `claiming` stuck true!
+    const targetGroupId = activeGroup.id;
     autoClaimInFlightRef.current = true;
     setClaiming(true);
     setErrorBanner('');
 
     void autoClaimAudienceTransaction(token, {
-      groupId: activeGroup.id,
+      groupId: targetGroupId,
       deviceId: devId,
     })
       .then((res) => {
-        if (cancelled) return;
+        if (!mountedRef.current || activeGroupIdRef.current !== targetGroupId) return;
         const synced = syncCrewDependentRows(res.report);
         setReport(synced);
-        const updatedGroup = synced.speedGroups.find((g) => g.id === activeGroup.id) ?? activeGroup;
+        const updatedGroup = synced.speedGroups.find((g) => g.id === targetGroupId) ?? activeGroup;
         if (res.status === 'all_taken' || !res.transactionId) {
           setAllTaken(true);
           setLockedTransactionId('');
@@ -541,18 +581,14 @@ export default function CustomerTimerPage() {
         }
       })
       .catch((err) => {
-        if (cancelled) return;
+        if (!mountedRef.current || activeGroupIdRef.current !== targetGroupId) return;
         setErrorBanner(err instanceof Error ? err.message : 'Gagal memilih transaksi otomatis.');
       })
       .finally(() => {
         autoClaimInFlightRef.current = false;
-        if (!cancelled) setClaiming(false);
+        if (mountedRef.current) setClaiming(false);
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeGroup?.id, activeGroup?.timerEnabled, groupSlotsSignature, lockedTransactionId, running, confirmStop, busy, token]);
+  }, [activeGroup?.id, activeGroup?.timerEnabled, groupSlotsSignature, lockedTransactionId, running, confirmStop, busy, token, claimRetryNonce]);
 
   const activeTransaction = useMemo(() => {
     if (!activeGroup) return null;
@@ -609,11 +645,11 @@ export default function CustomerTimerPage() {
 
   // React immediately when Facilitator resets/unlocks or records actualTime on another device
   useEffect(() => {
-    if (!activeGroup || !lockedTransactionId || savingRef.current) return;
+    if (!activeGroup || !lockedTransactionId || savingRef.current || busy || switchingRef.current) return;
     const trx = activeGroup.transactions.find((t) => t.id === lockedTransactionId);
     const devId = ensureDeviceId();
 
-    // 1. Facilitator deleted or reset/unlocked this transaction while timer was running/paused
+    // 1. Facilitator deleted or reset/unlocked this transaction while timer was active/locked
     if (!trx || (!trx.lockedByDeviceId && !trx.actualTime && trx.actualTimeClearedAt)) {
       savePersistedTimerState(token, activeGroup.id, null);
       startRef.current = null;
@@ -638,7 +674,7 @@ export default function CustomerTimerPage() {
       return;
     }
 
-    // 3. Another device took over this transaction (shouldn't happen normally, safety guard)
+    // 3. Another device took over this transaction (safety guard)
     if (trx.lockedByDeviceId && trx.lockedByDeviceId !== devId && (running || confirmStop)) {
       savePersistedTimerState(token, activeGroup.id, null);
       startRef.current = null;
@@ -657,6 +693,7 @@ export default function CustomerTimerPage() {
     activeTransaction?.actualTimeClearedAt,
     running,
     confirmStop,
+    busy,
     token,
   ]);
 
@@ -721,8 +758,10 @@ export default function CustomerTimerPage() {
     const target = activeGroup.transactions.find((trx) => trx.id === targetTransactionId);
     if (!target || target.actualTime || (target.lockedByDeviceId && target.lockedByDeviceId !== devId)) return;
 
+    switchingRef.current = true;
     setBusy(true);
     setErrorBanner('');
+    setMessage('');
     try {
       const updated = await switchAudienceTransaction(token, {
         groupId: activeGroup.id,
@@ -730,6 +769,7 @@ export default function CustomerTimerPage() {
         toTransactionId: targetTransactionId,
         deviceId: devId,
       });
+      if (!mountedRef.current) return;
       const synced = syncCrewDependentRows(updated);
       setReport(synced);
       const nextGroup = synced.speedGroups.find((g) => g.id === activeGroup.id) ?? activeGroup;
@@ -737,15 +777,19 @@ export default function CustomerTimerPage() {
       applySelectedTransaction(nextGroup, targetTransactionId);
       setMessage('');
     } catch (error) {
-      setErrorBanner(error instanceof Error ? error.message : 'Gagal berpindah transaksi.');
+      if (mountedRef.current) {
+        setErrorBanner(error instanceof Error ? error.message : 'Gagal berpindah transaksi.');
+      }
     } finally {
-      setBusy(false);
+      switchingRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function takeNextTransaction() {
     if (!activeGroup || busy || claiming || running || confirmStop) return;
     const devId = ensureDeviceId();
+    switchingRef.current = true;
     setBusy(true);
     setErrorBanner('');
     try {
@@ -754,6 +798,7 @@ export default function CustomerTimerPage() {
         deviceId: devId,
         allowNextAfterCompleted: true,
       });
+      if (!mountedRef.current) return;
       const synced = syncCrewDependentRows(res.report);
       setReport(synced);
       const nextGroup = synced.speedGroups.find((g) => g.id === activeGroup.id) ?? activeGroup;
@@ -765,9 +810,12 @@ export default function CustomerTimerPage() {
         setMessage('');
       }
     } catch (error) {
-      setErrorBanner(error instanceof Error ? error.message : 'Gagal mengambil transaksi berikutnya.');
+      if (mountedRef.current) {
+        setErrorBanner(error instanceof Error ? error.message : 'Gagal mengambil transaksi berikutnya.');
+      }
     } finally {
-      setBusy(false);
+      switchingRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -1069,9 +1117,25 @@ export default function CustomerTimerPage() {
 
       <div className="ct-container">
         {errorBanner ? (
-          <div className="ct-alert danger" role="alert">
-            <AlertCircle size={15} />
-            <span>{errorBanner}</span>
+          <div className="ct-alert danger" role="alert" style={{ justifyContent: 'space-between' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <AlertCircle size={15} style={{ flexShrink: 0 }} />
+              <span>{errorBanner}</span>
+            </div>
+            {!activeTransaction && !claiming ? (
+              <button
+                type="button"
+                className="nso-v3-icon-btn compact"
+                style={{ flexShrink: 0 }}
+                onClick={() => {
+                  setErrorBanner('');
+                  setClaimRetryNonce((n) => n + 1);
+                }}
+              >
+                <RotateCcw size={12} />
+                <span>Coba Lagi</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -1104,11 +1168,15 @@ export default function CustomerTimerPage() {
           </div>
 
           {totalSlots > 1 ? (
-            <div className="ct-trx-grid">
+            <div
+              className={`ct-trx-grid ${
+                totalSlots === 2 ? 'cols-2' : totalSlots === 3 || totalSlots === 5 || totalSlots === 6 ? 'cols-3' : 'cols-4'
+              }`}
+            >
               {activeGroup.transactions.map((transaction, index) => {
                 const isSelected = transaction.id === selectedTransactionId;
-                const lockedByOther = Boolean(transaction.lockedByDeviceId && transaction.lockedByDeviceId !== currentDevId);
                 const isRecorded = Boolean(transaction.actualTime);
+                const lockedByOther = Boolean(!isRecorded && transaction.lockedByDeviceId && transaction.lockedByDeviceId !== currentDevId);
                 const isPeerRunning = Boolean(!isRecorded && !isSelected && transaction.timerStatus === 'running' && typeof transaction.timerStartedAtMs === 'number');
                 const isPeerPaused = Boolean(!isRecorded && !isSelected && transaction.timerStatus === 'paused' && Number(transaction.timerAccumulatedMs || 0) > 0);
                 const peerElapsedText = isPeerRunning
@@ -1117,12 +1185,23 @@ export default function CustomerTimerPage() {
                     ? msToTimer(computeSyncedElapsedMs('paused', undefined, transaction.timerAccumulatedMs, livePeerNowMs))
                     : '';
                 const isClickable = Boolean(canSwitchSlot && !isSelected && !isRecorded && !lockedByOther);
+                const pillStateClass = isSelected
+                  ? 'selected'
+                  : isRecorded
+                    ? 'recorded'
+                    : isPeerRunning
+                      ? 'peer-running'
+                      : isPeerPaused
+                        ? 'peer-paused'
+                        : lockedByOther
+                          ? 'other'
+                          : '';
 
                 return (
                   <button
                     type="button"
                     key={transaction.id}
-                    className={`ct-trx-pill ${isSelected ? 'selected' : ''} ${isRecorded ? 'recorded' : ''} ${lockedByOther ? 'other' : ''}`}
+                    className={`ct-trx-pill ${pillStateClass}`}
                     disabled={!isClickable && !isSelected}
                     onClick={() => {
                       if (isClickable) void switchToTransaction(transaction.id);

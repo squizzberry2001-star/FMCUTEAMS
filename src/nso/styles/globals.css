@@ -9596,8 +9596,20 @@ table.app-table td {
 /* Dynamic Auto-Select Transaction Pills */
 .ct-trx-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
+}
+
+.ct-trx-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ct-trx-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ct-trx-grid.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .ct-trx-pill {
@@ -9605,15 +9617,16 @@ table.app-table td {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  height: 46px;
-  min-height: 46px;
-  padding: 4px 6px;
+  gap: 3px;
+  min-height: 50px;
+  height: auto;
+  padding: 6px 4px;
   border-radius: 12px;
   border: 1px solid #e2e8f0;
   background: #ffffff;
   color: #334155;
   cursor: pointer;
+  min-width: 0;
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
 }
 
@@ -9626,25 +9639,40 @@ table.app-table td {
   transform: scale(0.97);
 }
 
-.ct-trx-pill.selected {
-  border-color: #059669;
-  background: #ecfdf5;
+.ct-trx-pill.other {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  color: #64748b;
+  opacity: 0.85;
+}
+
+.ct-trx-pill.peer-running {
+  background: #f0fdf4;
+  border-color: #6ee7b7;
   color: #047857;
-  box-shadow: 0 0 0 1px #059669;
+  opacity: 1;
+}
+
+.ct-trx-pill.peer-paused {
+  background: #fffbeb;
+  border-color: #fcd34d;
+  color: #b45309;
+  opacity: 1;
 }
 
 .ct-trx-pill.recorded {
   background: #f0fdf4;
-  border-color: #bbf7d0;
+  border-color: #86efac;
   color: #15803d;
-  opacity: 0.9;
+  opacity: 1;
 }
 
-.ct-trx-pill.other {
-  background: #f8fafc;
-  border-color: #e2e8f0;
-  color: #94a3b8;
-  opacity: 0.72;
+.ct-trx-pill.selected {
+  border-color: #059669;
+  background: #ecfdf5;
+  color: #047857;
+  box-shadow: 0 0 0 1.5px #059669;
+  opacity: 1;
 }
 
 .ct-trx-pill:disabled:not(.selected) {
@@ -9660,11 +9688,16 @@ table.app-table td {
 .ct-trx-sub {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
   font-size: 10px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  line-height: 1;
+  line-height: 1.1;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Hero Minimalist Stopwatch Card */
