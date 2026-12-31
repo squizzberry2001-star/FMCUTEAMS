@@ -21,6 +21,7 @@ import {
   Columns2,
   Copy,
   CreditCard,
+  Download,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -44,6 +45,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  Share2,
   ShoppingBag,
   Square,
   Store,
@@ -541,34 +543,343 @@ function CrewTimerRow({
   );
 }
 
-function QrModal({ title, url, onClose }: { title: string; url: string; onClose: () => void }) {
+type QrModalKind = 'customer' | 'audience' | 'checklist' | 'leftover';
+
+interface QrModalState {
+  kind: QrModalKind;
+  title: string;
+  url: string;
+  groupId?: string;
+}
+
+function QrModal({
+  modal,
+  report,
+  onToggleGroupTimer,
+  onTogglePublicLink,
+  onClose,
+}: {
+  modal: QrModalState;
+  report: ReportData;
+  onToggleGroupTimer?: (groupId: string, enabled: boolean) => void;
+  onTogglePublicLink?: (field: 'readinessChecklistEnabled' | 'leftoverInputEnabled') => void;
+  onClose: () => void;
+}) {
   const [copied, setCopied] = useState(false);
+  const qrWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const group = modal.kind === 'customer'
+    ? (report.speedGroups.find((g) => g.id === modal.groupId) ?? report.speedGroups.find((g) => g.timerEnabled) ?? report.speedGroups[0] ?? null)
+    : null;
+
+  const isBlueTheme = modal.kind === 'audience';
+  const themeClass = isBlueTheme ? 'theme-blue' : 'theme-green';
+  const storeCode = report.general.storeCode?.trim();
+
+  const eyebrow =
+    modal.kind === 'customer'
+      ? `QR Timer Customer${group ? ` • ${group.title}` : ''}`
+      : modal.kind === 'audience'
+        ? 'QR Peserta • Registrasi Crew'
+        : modal.kind === 'checklist'
+          ? 'QR Checklist Kesiapan'
+          : 'QR Sisa Produk';
+
+  const scanHint =
+    modal.kind === 'customer'
+      ? 'Arahkan kamera HP customer untuk otomatis mendapat slot transaksi & stopwatch live.'
+      : modal.kind === 'audience'
+        ? 'Arahkan kamera HP crew untuk mengisi Nama, NIK, Level & Foto Grooming.'
+        : modal.kind === 'checklist'
+          ? 'Arahkan kamera HP tim toko untuk mengisi checklist kesiapan NSO secara realtime.'
+          : 'Arahkan kamera HP crew untuk input daftar sisa produk setelah simulasi.';
+
+  const HeaderIcon =
+    modal.kind === 'customer'
+      ? Timer
+      : modal.kind === 'audience'
+        ? Users
+        : modal.kind === 'checklist'
+          ? ClipboardCheck
+          : Package;
+
+  const displayUrl = modal.url.replace(/^https?:\/\//i, '');
+
   function copyLink() {
     if (!navigator.clipboard) return;
-    navigator.clipboard.writeText(url).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    }).catch(() => {});
+    navigator.clipboard
+      .writeText(modal.url)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1800);
+      })
+      .catch(() => {});
   }
+
+  async function shareLink() {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `${modal.title} — ${report.storeName}`,
+          text: `${modal.title} (${report.storeName})`,
+          url: modal.url,
+        });
+        return;
+      } catch {
+        // User cancelled or share unavailable — fallback to clipboard
+      }
+    }
+    copyLink();
+  }
+
+  function downloadQrPng() {
+    const sourceCanvas = qrWrapRef.current?.querySelector('canvas');
+    if (!sourceCanvas) return;
+
+    const w = 720;
+    const h = 860;
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d');
+    if (!ctx) return;
+
+    // Pure white card background
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+
+    // FamilyMart corporate dual stripe at top
+    ctx.fillStyle = '#00a651';
+    ctx.fillRect(0, 0, w / 2, 12);
+    ctx.fillStyle = '#0072bc';
+    ctx.fillRect(w / 2, 0, w / 2, 12);
+
+    // Eyebrow & Store title
+    ctx.textAlign = 'center';
+    ctx.fillStyle = isBlueTheme ? '#0072bc' : '#059669';
+    ctx.font = 'bold 20px system-ui, -apple-system, sans-serif';
+    ctx.fillText(eyebrow.toUpperCase(), w / 2, 68);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = '800 32px system-ui, -apple-system, sans-serif';
+    const storeHeading = storeCode ? `${report.storeName} (${storeCode})` : report.storeName;
+    ctx.fillText(storeHeading.slice(0, 34), w / 2, 114);
+
+    // Crisp QR code centered with generous quiet zone
+    const qrSize = 500;
+    const qrX = (w - qrSize) / 2;
+    const qrY = 158;
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(qrX - 18, qrY - 18, qrSize + 36, qrSize + 36);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(sourceCanvas, qrX, qrY, qrSize, qrSize);
+
+    // Caption at bottom
+    ctx.fillStyle = '#475569';
+    ctx.font = '600 20px system-ui, -apple-system, sans-serif';
+    const footerCaption =
+      modal.kind === 'customer'
+        ? 'Scan QR untuk membuka Timer Customer'
+        : modal.kind === 'audience'
+          ? 'Scan QR untuk Registrasi Peserta NSO'
+          : modal.title;
+    ctx.fillText(footerCaption, w / 2, 740);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 16px system-ui, -apple-system, sans-serif';
+    ctx.fillText('FamilyMart NSO • Regional Bestie', w / 2, 782);
+
+    const safeStore = report.storeName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'STORE';
+    const safeTitle = modal.title.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'QR';
+    const link = document.createElement('a');
+    link.download = `${safeTitle}-${safeStore}.png`;
+    link.href = out.toDataURL('image/png');
+    link.click();
+  }
+
+  const audienceRegisteredCount = report.crews.filter((c) => c.createdSource === 'audience').length;
+  const readinessAll = report.readinessChecklist ?? [];
+  const readinessOkCount = readinessAll.filter((item) => item.checked || item.status === 'OK').length;
+  const groupRolesReady = group ? groupHasCompleteRoles(group) : false;
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card qr-modal" onClick={(event) => event.stopPropagation()}>
-        <div className="nso-v3-modal-head">
-          <div className="nso-v3-modal-title">
-            <span className="nso-v3-modal-eyebrow">Scan QR</span>
-            <h2>{title}</h2>
+    <div className="nso-v3-qr-backdrop" role="dialog" aria-modal="true" aria-label={modal.title} onClick={onClose}>
+      <div className={`nso-v3-qr-card ${themeClass}`} onClick={(event) => event.stopPropagation()}>
+        <div className="nso-v3-qr-stripe" aria-hidden="true" />
+
+        <div className="nso-v3-qr-body">
+          {/* Header */}
+          <div className="nso-v3-qr-header">
+            <div className="nso-v3-qr-brand">
+              <span className="nso-v3-qr-badge-ico">
+                <HeaderIcon size={19} />
+              </span>
+              <div className="nso-v3-qr-titles">
+                <span className="nso-v3-qr-eyebrow">{eyebrow}</span>
+                <div className="nso-v3-qr-store-row">
+                  <h2>{report.storeName}</h2>
+                  {storeCode ? <span className="nso-v3-qr-code-tag">{storeCode}</span> : null}
+                </div>
+              </div>
+            </div>
+            <button type="button" className="nso-v3-icon-btn square" onClick={onClose} aria-label="Tutup">
+              <X size={16} />
+            </button>
           </div>
-          <button type="button" className="nso-v3-icon-btn square" onClick={onClose} aria-label="Tutup">
-            <X size={16} />
-          </button>
-        </div>
-        <QRCodeCanvas value={url} size={260} includeMargin />
-        <div style={{ display: 'flex', gap: 8, width: '100%' }}>
-          <input readOnly value={url} onFocus={(event) => event.currentTarget.select()} style={{ flex: 1, minWidth: 0, fontSize: 12 }} />
-          <button type="button" className="nso-v3-icon-btn blue" onClick={copyLink}>
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? 'Disalin' : 'Salin'}</span>
-          </button>
+
+          {/* Live Reactive Status Strip */}
+          {modal.kind === 'customer' && group ? (
+            <div className="nso-v3-qr-livebar">
+              <div className="nso-v3-qr-live-status">
+                <span className={`nso-v3-qr-live-dot ${group.timerEnabled ? 'on' : 'warn'}`} />
+                <span>{group.timerEnabled ? 'Timer Live Aktif' : 'Timer Nonaktif'}</span>
+              </div>
+
+              {group.timerEnabled ? (
+                <div className="nso-v3-qr-slot-pills" aria-label="Status slot transaksi">
+                  {group.transactions.map((trx, idx) => {
+                    const isDone = Boolean(trx.actualTime);
+                    const isRunning = Boolean(!isDone && trx.timerStatus === 'running');
+                    const isLocked = Boolean(!isDone && !isRunning && trx.lockedByDeviceId);
+                    return (
+                      <span
+                        key={trx.id}
+                        className={`nso-v3-qr-slot-pill ${isDone ? 'done' : isRunning ? 'running' : isLocked ? 'locked' : ''}`}
+                        title={
+                          isDone
+                            ? `T${idx + 1}: Selesai (${trx.actualTime})`
+                            : isRunning
+                              ? `T${idx + 1}: Sedang berjalan`
+                              : isLocked
+                                ? `T${idx + 1}: Sudah di-scan customer`
+                                : `T${idx + 1}: Kosong`
+                        }
+                      >
+                        T{idx + 1}
+                        {isDone ? <Check size={9} strokeWidth={3} /> : isRunning ? '●' : ''}
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : onToggleGroupTimer ? (
+                <button
+                  type="button"
+                  className="nso-v3-icon-btn primary compact"
+                  disabled={!groupRolesReady}
+                  title={!groupRolesReady ? 'Lengkapi role crew di Simulasi Team terlebih dahulu' : `Aktifkan timer ${group.title}`}
+                  onClick={() => onToggleGroupTimer(group.id, true)}
+                >
+                  <Play size={11} fill="currentColor" />
+                  <span>{groupRolesReady ? 'Aktifkan' : 'Isi Role'}</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {modal.kind === 'audience' ? (
+            <div className="nso-v3-qr-livebar">
+              <div className="nso-v3-qr-live-status">
+                <span className="nso-v3-qr-live-dot blue" />
+                <span>{report.crews.length} crew terdaftar</span>
+              </div>
+              <span className="nso-v3-qr-code-tag">
+                {audienceRegisteredCount > 0 ? `${audienceRegisteredCount} via QR` : 'Siap scan'}
+              </span>
+            </div>
+          ) : null}
+
+          {modal.kind === 'checklist' ? (
+            <div className="nso-v3-qr-livebar">
+              <div className="nso-v3-qr-live-status">
+                <span className={`nso-v3-qr-live-dot ${report.readinessChecklistEnabled ? 'on' : 'warn'}`} />
+                <span>{readinessOkCount}/{readinessAll.length} item OK</span>
+              </div>
+              {onTogglePublicLink ? (
+                <button
+                  type="button"
+                  className={`nso-v3-icon-btn compact ${report.readinessChecklistEnabled ? 'soft-green' : ''}`}
+                  onClick={() => onTogglePublicLink('readinessChecklistEnabled')}
+                >
+                  <Power size={12} />
+                  <span>{report.readinessChecklistEnabled ? 'Link ON' : 'Link OFF'}</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {modal.kind === 'leftover' ? (
+            <div className="nso-v3-qr-livebar">
+              <div className="nso-v3-qr-live-status">
+                <span className={`nso-v3-qr-live-dot ${report.leftoverInputEnabled ? 'on' : 'warn'}`} />
+                <span>{(report.leftoverProducts ?? []).length} produk sisa tercatat</span>
+              </div>
+              {onTogglePublicLink ? (
+                <button
+                  type="button"
+                  className={`nso-v3-icon-btn compact ${report.leftoverInputEnabled ? 'soft-green' : ''}`}
+                  onClick={() => onTogglePublicLink('leftoverInputEnabled')}
+                >
+                  <Power size={12} />
+                  <span>{report.leftoverInputEnabled ? 'Link ON' : 'Link OFF'}</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Ultra-Scannable High-Contrast Viewfinder QR Frame */}
+          <div className="nso-v3-qr-stage">
+            <div className="nso-v3-qr-frame" ref={qrWrapRef}>
+              <span className="nso-v3-qr-corner tl" aria-hidden="true" />
+              <span className="nso-v3-qr-corner tr" aria-hidden="true" />
+              <span className="nso-v3-qr-corner bl" aria-hidden="true" />
+              <span className="nso-v3-qr-corner br" aria-hidden="true" />
+              <QRCodeCanvas value={modal.url} size={236} level="M" includeMargin />
+            </div>
+            <p className="nso-v3-qr-hint">{scanHint}</p>
+          </div>
+
+          {/* Compact Tap-to-Copy Link Bar */}
+          <div className="nso-v3-qr-link-strip">
+            <span className="nso-v3-qr-link-text" title={modal.url}>{displayUrl}</span>
+            <button
+              type="button"
+              className={`nso-v3-qr-copy-pill ${copied ? 'copied' : ''}`}
+              onClick={copyLink}
+            >
+              {copied ? <Check size={13} strokeWidth={2.8} /> : <Copy size={13} />}
+              <span>{copied ? 'Disalin' : 'Salin'}</span>
+            </button>
+          </div>
+
+          {/* Symmetric 3-Button Action Row */}
+          <div className="nso-v3-qr-footer">
+            <button type="button" className="nso-v3-qr-foot-btn" onClick={() => void shareLink()}>
+              <Share2 size={14} />
+              <span>Bagikan</span>
+            </button>
+            <button type="button" className="nso-v3-qr-foot-btn" onClick={downloadQrPng}>
+              <Download size={14} />
+              <span>Unduh QR</span>
+            </button>
+            <a
+              className="nso-v3-qr-foot-btn"
+              href={modal.url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <ExternalLink size={14} />
+              <span>Buka</span>
+            </a>
+          </div>
         </div>
       </div>
     </div>
@@ -1118,7 +1429,7 @@ export default function FacilitatorEditor() {
   const [openTrxIdByGroup, setOpenTrxIdByGroup] = useState<Record<string, string>>({});
 
   // Modals & quick pickers
-  const [qrModal, setQrModal] = useState<{ title: string; url: string } | null>(null);
+  const [qrModal, setQrModal] = useState<QrModalState | null>(null);
   const [showQrHub, setShowQrHub] = useState(false);
   const [showProgressModal, setShowProgressModal] = useState(false);
   const [storeSearchQuery, setStoreSearchQuery] = useState('');
@@ -2035,10 +2346,16 @@ export default function FacilitatorEditor() {
   const readinessIssues = makeReadinessIssueSummary(report.readinessChecklist ?? []);
   const infoComplete = Boolean(report.storeName.trim() && report.general.storeLeader.trim() && report.general.coverPhotoUrl);
 
-  const openAudienceQr = () => setQrModal({ title: 'QR Peserta', url: audienceUrl });
-  const openGroupQr = (group: SpeedAccuracyGroup) => setQrModal({ title: `QR Timer ${group.title}`, url: `${timerUrl}?group=${encodeURIComponent(group.id)}` });
-  const openChecklistQr = () => setQrModal({ title: 'QR Checklist Kesiapan', url: checklistUrl });
-  const openLeftoverQr = () => setQrModal({ title: 'QR Sisa Produk', url: leftoverUrl });
+  const openAudienceQr = () => setQrModal({ kind: 'audience', title: 'QR Peserta', url: audienceUrl });
+  const openGroupQr = (group: SpeedAccuracyGroup) =>
+    setQrModal({
+      kind: 'customer',
+      groupId: group.id,
+      title: `QR Timer ${group.title}`,
+      url: `${timerUrl}?group=${encodeURIComponent(group.id)}`,
+    });
+  const openChecklistQr = () => setQrModal({ kind: 'checklist', title: 'QR Checklist Kesiapan', url: checklistUrl });
+  const openLeftoverQr = () => setQrModal({ kind: 'leftover', title: 'QR Sisa Produk', url: leftoverUrl });
 
   const syncLabel =
     syncStatus === 'saving' ? 'Menyimpan...'
@@ -3746,7 +4063,15 @@ export default function FacilitatorEditor() {
       ) : null}
 
       {busyLabel ? <div className="global-loading"><span className="spinner large" />{busyLabel}</div> : null}
-      {qrModal ? <QrModal title={qrModal.title} url={qrModal.url} onClose={() => setQrModal(null)} /> : null}
+      {qrModal ? (
+        <QrModal
+          modal={qrModal}
+          report={report}
+          onToggleGroupTimer={setGroupTimer}
+          onTogglePublicLink={togglePublicLink}
+          onClose={() => setQrModal(null)}
+        />
+      ) : null}
     </main>
   );
 }

@@ -11184,3 +11184,391 @@ table.app-table td {
   display: grid;
   gap: 8px;
 }
+
+/* ============================================================================
+   NSO v3 REDESIGNED QR POPUP MODAL (Customer Timer, Peserta, Checklist, Sisa)
+   Pure-white corporate FamilyMart minimalist, ultra-scannable viewfinder frame
+   ============================================================================ */
+.nso-v3-qr-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(15, 23, 42, 0.54);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 14px;
+  animation: nsoQrFadeIn 0.16s ease-out;
+}
+
+@keyframes nsoQrFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes nsoQrPopIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.nso-v3-qr-card {
+  position: relative;
+  width: min(408px, 100%);
+  max-height: calc(100svh - 28px);
+  overflow-y: auto;
+  background: #ffffff;
+  border-radius: 22px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24), 0 4px 16px rgba(15, 23, 42, 0.08);
+  display: grid;
+  gap: 0;
+  animation: nsoQrPopIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nso-v3-qr-stripe {
+  height: 4px;
+  width: 100%;
+  background: linear-gradient(90deg, #00a651 0%, #00a651 50%, #0072bc 50%, #0072bc 100%);
+  border-radius: 22px 22px 0 0;
+}
+
+.nso-v3-qr-body {
+  padding: 16px 18px 18px;
+  display: grid;
+  gap: 13px;
+}
+
+.nso-v3-qr-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nso-v3-qr-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nso-v3-qr-badge-ico {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: #ecfdf5;
+  color: #00a651;
+  border: 1px solid #bbf7d0;
+}
+
+.nso-v3-qr-card.theme-blue .nso-v3-qr-badge-ico {
+  background: #eff6ff;
+  color: #0072bc;
+  border-color: #bfdbfe;
+}
+
+.nso-v3-qr-card.theme-slate .nso-v3-qr-badge-ico {
+  background: #f1f5f9;
+  color: #334155;
+  border-color: #e2e8f0;
+}
+
+.nso-v3-qr-titles {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 3px;
+}
+
+.nso-v3-qr-eyebrow {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #059669;
+  line-height: 1.15;
+}
+
+.nso-v3-qr-card.theme-blue .nso-v3-qr-eyebrow {
+  color: #0072bc;
+}
+
+.nso-v3-qr-store-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nso-v3-qr-store-row h2 {
+  margin: 0 !important;
+  font-size: 16px !important;
+  font-weight: 800 !important;
+  color: #0f172a;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nso-v3-qr-code-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #475569;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* Live Context Status Strip inside QR Modal */
+.nso-v3-qr-livebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-v3-qr-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.nso-v3-qr-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #94a3b8;
+  flex-shrink: 0;
+}
+
+.nso-v3-qr-live-dot.on {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+
+.nso-v3-qr-live-dot.blue {
+  background: #0072bc;
+  box-shadow: 0 0 0 3px rgba(0, 114, 188, 0.18);
+}
+
+.nso-v3-qr-live-dot.warn {
+  background: #f59e0b;
+}
+
+.nso-v3-qr-slot-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.nso-v3-qr-slot-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #64748b;
+}
+
+.nso-v3-qr-slot-pill.done {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #15803d;
+}
+
+.nso-v3-qr-slot-pill.running {
+  background: #ecfdf5;
+  border-color: #34d399;
+  color: #047857;
+}
+
+.nso-v3-qr-slot-pill.locked {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+
+/* High-Contrast Viewfinder QR Stage */
+.nso-v3-qr-stage {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 16px 14px 14px;
+  border-radius: 18px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-v3-qr-frame {
+  position: relative;
+  padding: 12px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nso-v3-qr-frame canvas {
+  display: block;
+  border-radius: 6px;
+  max-width: min(228px, calc(100vw - 116px));
+  height: auto !important;
+}
+
+.nso-v3-qr-corner {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-color: #00a651;
+  border-style: solid;
+  pointer-events: none;
+}
+
+.nso-v3-qr-card.theme-blue .nso-v3-qr-corner {
+  border-color: #0072bc;
+}
+
+.nso-v3-qr-corner.tl { top: -2px; left: -2px; border-width: 3px 0 0 3px; border-top-left-radius: 14px; }
+.nso-v3-qr-corner.tr { top: -2px; right: -2px; border-width: 3px 3px 0 0; border-top-right-radius: 14px; }
+.nso-v3-qr-corner.bl { bottom: -2px; left: -2px; border-width: 0 0 3px 3px; border-bottom-left-radius: 14px; }
+.nso-v3-qr-corner.br { bottom: -2px; right: -2px; border-width: 0 3px 3px 0; border-bottom-right-radius: 14px; }
+
+.nso-v3-qr-hint {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  text-align: center;
+  line-height: 1.35;
+}
+
+/* Compact Tap-to-Copy Link Strip */
+.nso-v3-qr-link-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 5px 5px 11px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  min-width: 0;
+}
+
+.nso-v3-qr-link-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.nso-v3-qr-copy-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 0;
+  background: #00a651;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, transform 0.1s ease;
+}
+
+.nso-v3-qr-card.theme-blue .nso-v3-qr-copy-pill {
+  background: #0072bc;
+}
+
+.nso-v3-qr-copy-pill.copied {
+  background: #0f172a !important;
+}
+
+.nso-v3-qr-copy-pill:active {
+  transform: scale(0.97);
+}
+
+/* Symmetric 3-Button Footer */
+.nso-v3-qr-footer {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nso-v3-qr-foot-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 11px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.nso-v3-qr-foot-btn:hover {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.nso-v3-qr-foot-btn:active {
+  transform: scale(0.98);
+}
+
+@media (max-width: 390px) {
+  .nso-v3-qr-body {
+    padding: 14px 14px 15px;
+    gap: 11px;
+  }
+  .nso-v3-qr-stage {
+    padding: 13px 10px 11px;
+  }
+  .nso-v3-qr-foot-btn {
+    font-size: 11.5px;
+    padding: 0 6px;
+    gap: 4px;
+  }
+}
