@@ -9,7 +9,9 @@ import { getReport, saveReport, evictNsoLocalStorageReports } from '@nso/lib/loc
 import { loadRemoteReport, remoteDb, upsertRemoteReport } from '@nso/lib/remoteStore';
 import { makeSpeedGroup, makeTransaction, syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { uid } from '@nso/lib/normalize';
-import { DEFAULT_PRODUCT_MASTER } from '@nso/lib/productMaster';
+import { mergeProductMasters, NSO_PRODUCT_MASTER_SHEET_URL } from '@nso/lib/productMaster';
+import { useLiveProductMaster } from '@nso/lib/liveProductMaster';
+import { ExternalLink, RefreshCw } from 'lucide-react';
 import { exportProductListPdf } from '@nso/lib/productListPdf';
 import { exportProductUsageExcel } from '@nso/lib/productUsageExcel';
 import { ProductLine, ProductMasterItem, ReportData, SpeedAccuracyGroup } from '@nso/lib/types';
@@ -145,11 +147,11 @@ export default function ProductAdminPage() {
     return () => window.clearTimeout(timeout);
   }, [report]);
 
-  const productMaster = useMemo(() => {
-    const existing = report?.productMaster?.length ? report.productMaster : DEFAULT_PRODUCT_MASTER;
-    const missing = DEFAULT_PRODUCT_MASTER.filter(p => !existing.find(e => e.id === p.id));
-    return [...existing, ...missing];
-  }, [report?.productMaster]);
+  const liveMaster = useLiveProductMaster();
+  const productMaster = useMemo(
+    () => mergeProductMasters(liveMaster.items, report?.productMaster),
+    [liveMaster.items, report?.productMaster]
+  );
   const selectedGroup = useMemo(() => {
     if (!report) return null;
     return report?.speedGroups.find((group) => group.id === selectedGroupId) ?? report.speedGroups[0] ?? null;
@@ -209,7 +211,7 @@ export default function ProductAdminPage() {
           return Number.isFinite(n) && n > 0 ? n : i + 1;
         })
       ) + 1;
-    const nextTransactions = [...group.transactions, makeTransaction(nextNum, undefined, report?.productMaster)];
+    const nextTransactions = [...group.transactions, makeTransaction(nextNum, undefined, productMaster)];
     updateGroup(group.id, { transactions: nextTransactions });
     setSelectedTransactionId(nextTransactions[nextTransactions.length - 1].id);
   }
@@ -316,12 +318,48 @@ export default function ProductAdminPage() {
               
               
               <IconButton icon="GLB" label="Jadikan Template Global" className="secondary" onClick={() => void saveGlobalTemplate()} />
+              <button
+                type="button"
+                className="icon-btn secondary"
+                disabled={liveMaster.syncing}
+                onClick={async () => {
+                  setBusyLabel('Menyinkronkan master produk dari Google Sheet...');
+                  try {
+                    const syncedItems = await liveMaster.refresh();
+                    setStatus(`Master produk tersinkronisasi dari Google Sheet (${syncedItems.length} item).`);
+                  } finally {
+                    setBusyLabel('');
+                  }
+                }}
+                title="Sinkronisasi terbaru dari Google Sheet"
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center' }}><RefreshCw size={14} className={liveMaster.syncing ? 'ct-spin' : ''} /></span>
+                <b>{liveMaster.syncing ? 'Syncing...' : 'Sync Sheet'}</b>
+              </button>
               <label className="icon-btn blue" title="Upload Master Data"><span>UP</span><b>Upload Master Data</b><input hidden type="file" accept=".xlsx,.xls" onChange={(event) => void handleMasterUpload(event.target.files?.[0] ?? null)} /></label>
               <IconButton icon="XLS" label="Export Excel" className="green" disabled={Boolean(busyLabel)} onClick={exportUsageExcel} />
               <IconButton icon="＋" label="Tambah Kelompok" className="green" onClick={addGroup} />
             </div>
           </div>
-          <div className="product-master-status"><b>{productMaster.length}</b> master produk aktif - Kitchen & Beverage</div>
+          <div className="product-master-status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+            <span>
+              <b>{productMaster.length}</b> master produk aktif •{' '}
+              {liveMaster.syncing
+                ? 'Menyinkronkan Google Sheet...'
+                : liveMaster.error
+                  ? `Offline fallback (${liveMaster.error})`
+                  : `Terhubung Google Sheet${liveMaster.syncedAt ? ` (sync ${new Date(liveMaster.syncedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })})` : ''}`}
+            </span>
+            <a
+              href={liveMaster.sourceUrl || NSO_PRODUCT_MASTER_SHEET_URL}
+              target="_blank"
+              rel="noreferrer"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 700, color: '#0072bc', textDecoration: 'none', fontSize: 12 }}
+            >
+              <ExternalLink size={13} />
+              <span>Buka Master Spreadsheet</span>
+            </a>
+          </div>
           {busyLabel ? <p className="notice">{busyLabel}</p> : null}
 
           <div className="product-admin-step">

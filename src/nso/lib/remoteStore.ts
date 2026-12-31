@@ -18,7 +18,12 @@ import {
 import { firebaseDb, firebaseDiagnostics } from './firebaseClient';
 import { findReportByToken, saveReport, upsertHistory } from './localStore';
 import { CrewMember, DEFAULT_STORE_PIN, LeftoverProductLine, ReadinessItem, ReportData, StoreHistoryItem, TimerRecord } from './types';
-import { DEFAULT_PRODUCT_MASTER } from './productMaster';
+import {
+  DEFAULT_PRODUCT_MASTER,
+  isBuiltInDefaultProductId,
+  productMasterDedupKey,
+} from './productMaster';
+import { getLiveProductMasterSnapshot } from './liveProductMaster';
 import { normalizeStoreName, uid } from './normalize';
 import { makeCrew, syncCrewDependentRows } from './reportDefaults';
 
@@ -450,16 +455,18 @@ function buildStoreEnvelope(cleanedForFirestore: ReportData) {
   };
 }
 
-const defaultProductMasterMap = new Map(DEFAULT_PRODUCT_MASTER.map((item) => [item.id, item]));
+const defaultProductMasterKeys = new Set(DEFAULT_PRODUCT_MASTER.map((item) => productMasterDedupKey(item)));
 
-/** Membersihkan foto Base64 lama & duplikasi katalog produk default agar tidak menyebabkan error 1MB di Firestore */
+/** Membersihkan foto Base64 lama & duplikasi katalog produk default/Google Sheet agar tidak menyebabkan error 1MB di Firestore */
 function stripBase64Photos(report: ReportData): ReportData {
   function clean(arr: string[] | undefined): string[] {
     return (arr ?? []).filter((url) => typeof url === 'string' && url.startsWith('http'));
   }
+  const liveKeys = new Set(getLiveProductMasterSnapshot().map((item) => productMasterDedupKey(item)));
   const customProductMaster = (report.productMaster ?? []).filter((item) => {
-    const def = defaultProductMasterMap.get(item.id);
-    return !def || def.name !== item.name || def.article !== item.article || def.category !== item.category;
+    if (isBuiltInDefaultProductId(item.id)) return false;
+    const key = productMasterDedupKey(item);
+    return !defaultProductMasterKeys.has(key) && !liveKeys.has(key);
   });
   return {
     ...report,

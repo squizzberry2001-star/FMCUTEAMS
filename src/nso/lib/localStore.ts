@@ -1,5 +1,11 @@
 import { DEFAULT_STORE_PIN, ReportData, StoreHistoryItem } from './types';
-import { DEFAULT_PRODUCT_MASTER } from './productMaster';
+import {
+  DEFAULT_PRODUCT_MASTER,
+  isBuiltInDefaultProductId,
+  mergeProductMasters,
+  productMasterDedupKey,
+} from './productMaster';
+import { getLiveProductMasterSnapshot } from './liveProductMaster';
 import { DEFAULT_READINESS_ITEMS } from './preparationChecklist';
 
 const HISTORY_KEY = 'regional-bestie-nso-history';
@@ -10,7 +16,7 @@ const IDB_NAME = 'fmcu_nso_local_db_v1';
 const IDB_VERSION = 1;
 const IDB_STORE_REPORTS = 'reports';
 
-const defaultProductMasterMap = new Map(DEFAULT_PRODUCT_MASTER.map((item) => [item.id, item]));
+const defaultProductMasterKeys = new Set(DEFAULT_PRODUCT_MASTER.map((item) => productMasterDedupKey(item)));
 const defaultReadinessMap = new Map(DEFAULT_READINESS_ITEMS.map((item) => [item.id, item]));
 
 // Tier 1: Fast in-memory cache so synchronous reads/writes NEVER fail even when localStorage is full
@@ -145,10 +151,12 @@ function stripInlineBase64Url(value?: string): string {
 }
 
 function compactReportForLocalStorage(report: ReportData): ReportData {
-  // 1. Keep only custom/modified products (DEFAULT_PRODUCT_MASTER is auto-restored on read)
+  // 1. Keep only custom-uploaded products (live Google Sheet & DEFAULT_PRODUCT_MASTER are auto-restored on read)
+  const liveKeys = new Set(getLiveProductMasterSnapshot().map((item) => productMasterDedupKey(item)));
   const customProductMaster = (report.productMaster ?? []).filter((item) => {
-    const def = defaultProductMasterMap.get(item.id);
-    return !def || def.name !== item.name || def.article !== item.article || def.category !== item.category;
+    if (isBuiltInDefaultProductId(item.id)) return false;
+    const key = productMasterDedupKey(item);
+    return !defaultProductMasterKeys.has(key) && !liveKeys.has(key);
   });
 
   // 2. Keep only touched/custom readiness items (DEFAULT_READINESS_ITEMS are auto-restored on read)
@@ -359,13 +367,8 @@ export function upsertHistory(report: ReportData) {
 function expandCompactedReport(report: ReportData): ReportData {
   const normalized = normalizeReportPin(report);
 
-  // Re-hydrate unchanged DEFAULT_PRODUCT_MASTER entries
-  const existingMaster = Array.isArray(normalized.productMaster) ? normalized.productMaster : [];
-  const existingMasterIds = new Set(existingMaster.map((p) => p.id));
-  const mergedMaster = [
-    ...existingMaster,
-    ...DEFAULT_PRODUCT_MASTER.filter((p) => !existingMasterIds.has(p.id)),
-  ];
+  // Re-hydrate live Google Sheet / DEFAULT_PRODUCT_MASTER entries + preserve custom uploads
+  const mergedMaster = mergeProductMasters(getLiveProductMasterSnapshot(), normalized.productMaster);
 
   // Re-hydrate unchanged DEFAULT_READINESS_ITEMS (respecting deletedReadinessIds)
   const deletedReadiness = new Set(normalized.deletedReadinessIds ?? []);

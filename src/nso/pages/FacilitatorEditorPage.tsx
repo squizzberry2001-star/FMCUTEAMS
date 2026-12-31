@@ -89,7 +89,8 @@ import { buildRoleComposition, makeCrew, makeSpeedGroup, makeTransaction, roleSl
 import { msToTimer, normalizeStoreName, uid } from '@nso/lib/normalize';
 import { calculateSuggestPosition, formatStandard, ICE_TEA_STANDARD_MS, isBaristaOk, isCashierOk, KSK_STANDARD_MS, timerClassName, timerTextToMs } from '@nso/lib/evaluation';
 import { exportProductListPdf } from '@nso/lib/productListPdf';
-import { DEFAULT_PRODUCT_MASTER } from '@nso/lib/productMaster';
+import { mergeProductMasters, NSO_PRODUCT_MASTER_SHEET_URL } from '@nso/lib/productMaster';
+import { useLiveProductMaster } from '@nso/lib/liveProductMaster';
 import { makeReadinessIssueSummary } from '@nso/lib/preparationChecklist';
 import { exportProductUsageExcel } from '@nso/lib/productUsageExcel';
 import { getMasterStores, MasterStore } from '../../data/masterStoresData';
@@ -1305,21 +1306,12 @@ export default function FacilitatorEditor() {
     return unsub;
   }, [id]);
 
-  // Merged Master Product Data (custom uploaded + full DEFAULT_PRODUCT_MASTER, deduplicated)
-  const productMaster = useMemo(() => {
-    const existing = report?.productMaster?.length ? report.productMaster : DEFAULT_PRODUCT_MASTER;
-    const seenIds = new Set<string>();
-    const seenKeys = new Set<string>();
-    const merged: ProductMasterItem[] = [];
-    for (const item of [...existing, ...DEFAULT_PRODUCT_MASTER]) {
-      const key = `${item.category.toLowerCase()}::${(item.article || '').trim()}::${item.name.trim().toLowerCase()}`;
-      if (seenIds.has(item.id) || seenKeys.has(key)) continue;
-      seenIds.add(item.id);
-      seenKeys.add(key);
-      merged.push(item);
-    }
-    return merged;
-  }, [report?.productMaster]);
+  // Live Master Product Data synced from Google Spreadsheet + any custom-uploaded store items
+  const liveMaster = useLiveProductMaster();
+  const productMaster = useMemo(
+    () => mergeProductMasters(liveMaster.items, report?.productMaster),
+    [liveMaster.items, report?.productMaster]
+  );
 
   const leftoverSearchResults = useMemo(() => {
     const q = leftoverSearchQuery.trim().toLowerCase();
@@ -1505,7 +1497,7 @@ export default function FacilitatorEditor() {
           })
         ) + 1
       : 1;
-    const created = makeTransaction(nextNum, undefined, report?.productMaster);
+    const created = makeTransaction(nextNum, undefined, productMaster);
     patch((r) => ({
       ...r,
       speedGroups: r.speedGroups.map((group) =>
@@ -2361,6 +2353,48 @@ export default function FacilitatorEditor() {
                     <span>Voucher</span>
                   </button>
                 </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingTop: 8, borderTop: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: 999,
+                        flexShrink: 0,
+                        background: liveMaster.error ? '#ef4444' : liveMaster.syncing ? '#f59e0b' : '#10b981',
+                      }}
+                    />
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: '#334155' }}>
+                      {liveMaster.syncing
+                        ? 'Sinkronisasi Master Sheet...'
+                        : liveMaster.error
+                          ? `Offline fallback (${productMaster.length} produk)`
+                          : `Master Sheet • ${productMaster.length} produk${liveMaster.syncedAt ? ` • ${new Date(liveMaster.syncedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}` : ''}`}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="nso-v3-icon-btn compact"
+                      disabled={liveMaster.syncing}
+                      onClick={() => void liveMaster.refresh()}
+                      title="Ambil data terbaru dari Google Sheet Master Produk"
+                    >
+                      <RefreshCw size={12} className={liveMaster.syncing ? 'ct-spin' : ''} />
+                      <span>Sync</span>
+                    </button>
+                    <a
+                      className="nso-v3-icon-btn compact"
+                      href={liveMaster.sourceUrl || NSO_PRODUCT_MASTER_SHEET_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Buka Google Spreadsheet Master Produk NSO"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Sheet</span>
+                    </a>
+                  </div>
+                </div>
               </div>
             ) : null}
 
@@ -2832,11 +2866,6 @@ export default function FacilitatorEditor() {
                       <span>Setting</span>
                     </Link>
                   </div>
-                  {readinessIssues.length > 0 ? (
-                    <div className="readiness-issue-box" style={{ margin: 0 }}>
-                      {readinessIssues.slice(0, 5).map((line) => <span key={line}>{line}</span>)}
-                    </div>
-                  ) : null}
                 </div>
 
                 {/* Compact Expand-on-Tap Summary List */}

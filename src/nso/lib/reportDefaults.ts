@@ -16,7 +16,8 @@ import {
   TransactionSet
 } from './types';
 import { normalizeStoreName, uid } from './normalize';
-import { DEFAULT_PRODUCT_MASTER, findProductMaster } from './productMaster';
+import { findProductMaster, mergeProductMasters } from './productMaster';
+import { getLiveProductMasterSnapshot } from './liveProductMaster';
 import { DEFAULT_READINESS_ITEMS } from './preparationChecklist';
 
 export function emptyBehaviorRow(crewId: string): CrewBehaviorRow {
@@ -94,7 +95,7 @@ export function buildRoleComposition(mode: string, assignments?: SpeedAccuracyGr
 }
 
 function defaultProductByName(name: string, qty = 1): ProductLine {
-  const found = findProductMaster(DEFAULT_PRODUCT_MASTER, name);
+  const found = findProductMaster(getLiveProductMasterSnapshot(), name);
   return {
     id: uid('prd'),
     product: found?.name ?? name,
@@ -130,7 +131,7 @@ function productLineFromMaster(item: ProductMasterItem, qty = 1): ProductLine {
   };
 }
 
-function defaultProducts(master: ProductMasterItem[] = DEFAULT_PRODUCT_MASTER) {
+function defaultProducts(master: ProductMasterItem[] = getLiveProductMasterSnapshot()) {
   const eligible = master.filter(isAutoDefaultEligible);
   const kitchen = shuffleProducts(eligible.filter((item) => item.category === 'Kitchen'));
   const beverage = shuffleProducts(eligible.filter((item) => item.category === 'Beverage'));
@@ -146,18 +147,19 @@ function defaultProducts(master: ProductMasterItem[] = DEFAULT_PRODUCT_MASTER) {
 }
 
 function normalizeProductLine(product: Partial<ProductLine> | undefined, master: ProductMasterItem[]): ProductLine {
-  const name = product?.product || master[0]?.name || '';
+  const rawName = String(product?.product ?? '').trim();
+  const name = rawName || master[0]?.name || '';
   const found = findProductMaster(master, name);
   return {
     id: product?.id ?? uid('prd'),
-    product: found?.name ?? master[0]?.name ?? name,
+    product: found?.name ?? (rawName || master[0]?.name || ''),
     qty: Math.max(1, Number(product?.qty || 1)),
-    article: found?.article ?? master[0]?.article ?? "",
-    category: (found?.category ?? master[0]?.category ?? "Kitchen") as ProductLine["category"]
+    article: found?.article ?? (rawName ? (product?.article ?? '') : (master[0]?.article ?? '')),
+    category: (found?.category ?? (rawName ? (product?.category ?? 'Kitchen') : (master[0]?.category ?? 'Kitchen'))) as ProductLine['category']
   };
 }
 
-export function makeTransaction(index: number, seed?: Partial<TransactionSet>, master: ProductMasterItem[] = DEFAULT_PRODUCT_MASTER): TransactionSet {
+export function makeTransaction(index: number, seed?: Partial<TransactionSet>, master: ProductMasterItem[] = getLiveProductMasterSnapshot()): TransactionSet {
   return {
     id: seed?.id ?? uid('trx'),
     label: seed?.label ?? String(index),
@@ -179,7 +181,7 @@ export function makeTransaction(index: number, seed?: Partial<TransactionSet>, m
   };
 }
 
-export function normalizeSpeedGroup(group: SpeedAccuracyGroup, index = 1, master: ProductMasterItem[] = DEFAULT_PRODUCT_MASTER): SpeedAccuracyGroup {
+export function normalizeSpeedGroup(group: SpeedAccuracyGroup, index = 1, master: ProductMasterItem[] = getLiveProductMasterSnapshot()): SpeedAccuracyGroup {
   const mode = (group.modeLabel || GROUP_MODES[Math.min(index - 1, GROUP_MODES.length - 1)] || GROUP_MODES[1]) as GroupMode;
   const assignments = group.roleAssignments ?? {};
   const sourceTransactions = Array.isArray(group.transactions) ? group.transactions : [];
@@ -222,8 +224,9 @@ export function makeSpeedGroup(index = 1): SpeedAccuracyGroup {
 
 export function createBlankReport(storeName = 'New Store'): ReportData {
   const now = new Date().toISOString();
-    let speedGroups = [makeSpeedGroup(1), makeSpeedGroup(2), makeSpeedGroup(3), makeSpeedGroup(4)];
-  let productMaster = DEFAULT_PRODUCT_MASTER;
+  const liveMaster = getLiveProductMasterSnapshot();
+  let speedGroups = [makeSpeedGroup(1), makeSpeedGroup(2), makeSpeedGroup(3), makeSpeedGroup(4)];
+  let productMaster = liveMaster;
 
   try {
     const localTemplate = typeof window !== 'undefined' ? localStorage.getItem('nso_global_template') : null;
@@ -241,7 +244,7 @@ export function createBlankReport(storeName = 'New Store'): ReportData {
         }));
       }
       if (data.productMaster && Array.isArray(data.productMaster)) {
-        productMaster = data.productMaster;
+        productMaster = mergeProductMasters(liveMaster, data.productMaster);
       }
     }
   } catch (e) {
@@ -327,9 +330,7 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
   const source = (report ?? {}) as Partial<ReportData>;
   const fallback = createBlankReport(source.storeName || 'New Store');
   const crews = Array.isArray(source.crews) ? source.crews.map((crew) => makeCrew(crew)) : [];
-  const existingMaster = source.productMaster?.length ? source.productMaster : DEFAULT_PRODUCT_MASTER;
-  const missingMaster = DEFAULT_PRODUCT_MASTER.filter(p => !existingMaster.find(e => e.id === p.id));
-  const master = [...existingMaster, ...missingMaster];
+  const master = mergeProductMasters(getLiveProductMasterSnapshot(), source.productMaster);
   const hasExplicitEmptyGroups =
     Array.isArray(source.speedGroups) &&
     source.speedGroups.length === 0 &&

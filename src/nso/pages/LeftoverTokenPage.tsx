@@ -23,7 +23,8 @@ import {
   subscribeReportByToken,
 } from '@nso/lib/remoteStore';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
-import { DEFAULT_PRODUCT_MASTER } from '@nso/lib/productMaster';
+import { mergeProductMasters } from '@nso/lib/productMaster';
+import { useLiveProductMaster } from '@nso/lib/liveProductMaster';
 import { LeftoverProductLine, ProductCategory, ProductMasterItem, ReportData } from '@nso/lib/types';
 import { uid } from '@nso/lib/normalize';
 
@@ -158,7 +159,11 @@ export default function LeftoverProductPage() {
     setReport((current) => (current ? syncCrewDependentRows(next(current)) : current));
   }
 
-  const productMaster = report?.productMaster?.length ? report.productMaster : DEFAULT_PRODUCT_MASTER;
+  const liveMaster = useLiveProductMaster();
+  const productMaster = useMemo(
+    () => mergeProductMasters(liveMaster.items, report?.productMaster),
+    [liveMaster.items, report?.productMaster]
+  );
   const leftoverItems = report?.leftoverProducts ?? [];
   const totalQty = useMemo(
     () => leftoverItems.reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
