@@ -773,7 +773,10 @@ function buildStoreEnvelope(cleanedForFirestore: ReportData) {
 
 const defaultProductMasterKeys = new Set(DEFAULT_PRODUCT_MASTER.map((item) => productMasterDedupKey(item)));
 
-/** Membersihkan foto Base64 lama & duplikasi katalog produk default/Google Sheet agar tidak menyebabkan error 1MB di Firestore */
+export const NSO_FIRESTORE_MAX_BYTES = 1_048_576;
+const MAX_STORED_TIMER_RECORDS = 150;
+
+/** Membersihkan foto Base64 lama, katalog default duplikat, & batas log timer agar tidak menyentuh limit 1MB Firestore */
 function stripBase64Photos(report: ReportData): ReportData {
   function clean(arr: string[] | undefined): string[] {
     return (arr ?? []).filter((url) => typeof url === 'string' && url.startsWith('http'));
@@ -784,9 +787,20 @@ function stripBase64Photos(report: ReportData): ReportData {
     const key = productMasterDedupKey(item);
     return !defaultProductMasterKeys.has(key) && !liveKeys.has(key);
   });
+  // Cap historical timer records to latest 150 unique entries to prevent unbounded document bloat
+  const rawTimers = Array.isArray(report.timers) ? report.timers : [];
+  const seenTimerIds = new Set<string>();
+  const trimmedTimers: TimerRecord[] = [];
+  for (const item of rawTimers) {
+    if (!item?.id || seenTimerIds.has(item.id)) continue;
+    seenTimerIds.add(item.id);
+    trimmedTimers.push(item);
+    if (trimmedTimers.length >= MAX_STORED_TIMER_RECORDS) break;
+  }
   return {
     ...report,
     productMaster: customProductMaster,
+    timers: trimmedTimers,
     general: {
       ...report.general,
       coverPhotoUrl: typeof report.general.coverPhotoUrl === 'string' && report.general.coverPhotoUrl.startsWith('http') ? report.general.coverPhotoUrl : '',
@@ -800,6 +814,19 @@ function stripBase64Photos(report: ReportData): ReportData {
       groomingPhotoUrl: typeof crew.groomingPhotoUrl === 'string' && crew.groomingPhotoUrl.startsWith('http') ? crew.groomingPhotoUrl : '',
     })),
   };
+}
+
+/** Estimasi ukuran dokumen Firestore (UTF-8 bytes) setelah pembersihan payload untuk peringatan kapasitas >= 70% */
+export function estimateNsoReportBytes(report: ReportData): { bytes: number; percent: number } {
+  try {
+    const cleaned = stripBase64Photos(report);
+    const json = JSON.stringify(buildStoreEnvelope(cleaned));
+    const bytes = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(json).length : json.length;
+    const percent = Math.min(100, Math.round((bytes / NSO_FIRESTORE_MAX_BYTES) * 100));
+    return { bytes, percent };
+  } catch {
+    return { bytes: 0, percent: 0 };
+  }
 }
 
 async function writeRemoteReport(id: string, report: ReportData) {

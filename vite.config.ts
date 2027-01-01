@@ -134,6 +134,14 @@ function nsoLocalApiPlugin(): Plugin {
         }
       });
 
+      server.middlewares.use('/api/nso/time', (_req, res) => {
+        const nowMs = Date.now();
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, nowMs, iso: new Date(nowMs).toISOString() }));
+      });
+
       server.middlewares.use('/api/email/config', (_req, res) => {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Content-Type', 'application/json');
@@ -165,17 +173,24 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (id.includes('firebase')) return 'vendor-firebase';
-            if (id.includes('xlsx')) return 'vendor-xlsx';
-            if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('jszip')) {
+          const normalizedId = id.replace(/\\/g, '/');
+          if (normalizedId.includes('/src/data/masterStoresData.ts')) {
+            return 'data-master-stores';
+          }
+          if (normalizedId.includes('/src/services/scheduleExcelService.ts')) {
+            return 'service-schedule-excel';
+          }
+          if (normalizedId.includes('node_modules')) {
+            if (normalizedId.includes('firebase')) return 'vendor-firebase';
+            if (normalizedId.includes('xlsx')) return 'vendor-xlsx';
+            if (normalizedId.includes('jspdf') || normalizedId.includes('html2canvas') || normalizedId.includes('jszip')) {
               return 'vendor-pdf';
             }
-            if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
-            if (id.includes('react-dom') || id.includes(`${path.sep}react${path.sep}`) || id.includes('/react/')) {
+            if (normalizedId.includes('recharts') || normalizedId.includes('d3-')) return 'vendor-charts';
+            if (normalizedId.includes('react-dom') || normalizedId.includes('/react/')) {
               return 'vendor-react';
             }
-            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (normalizedId.includes('lucide-react')) return 'vendor-icons';
           }
           return undefined;
         },

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useMemo } from 'react';
-import { getMondayOfWeek } from '../services/scheduleExcelService';
+import { getMondayOfWeek } from '../utils/scheduleDateUtils';
 
 export interface CalendarFocusTrigger {
   mode: 'today' | 'week';

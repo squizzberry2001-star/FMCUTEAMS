@@ -14,7 +14,7 @@ import {
 import { ScheduleAgenda, User } from '../types';
 import { initialUsers } from '../data/mockData';
 import { isSamePersonName, getStoresWithOwnership } from '../data/masterStoresData';
-import { getMondayOfWeek, getFullWeekDays } from '../services/scheduleExcelService';
+import { getMondayOfWeek, getFullWeekDays } from '../utils/scheduleDateUtils';
 import { fetchAllVisitReportsFromCloud } from '../services/crossDeviceVisitSyncService';
 import { VisitReportData } from '../types/visitReport';
 import { getVerifiedGDriveReports } from '../data/gdriveVerifiedReportsData';

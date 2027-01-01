@@ -7,6 +7,18 @@ import {
   getBestieByStoreCode,
   extractTrailingBranchNumber,
 } from '../data/masterStoresData';
+import {
+  getMondayOfWeek,
+  getFullWeekDays,
+  formatWeekRangeDisplay,
+  isGenericStaffRole,
+} from '../utils/scheduleDateUtils';
+export {
+  getMondayOfWeek,
+  getFullWeekDays,
+  formatWeekRangeDisplay,
+  isGenericStaffRole,
+};
 
 // ============================================================================
 // CORPORATE EXCEL SCHEDULE PARSER & EXPORTER SERVICE
@@ -108,74 +120,7 @@ function makeStableExcelAgendaId(
   return `xl-${sheetSlug}-${dateStr.replace(/-/g, '')}-${hash}-${occ}`;
 }
 
-/**
- * Snap date input to Monday of its week (matching corporate rules from FMCUVISITREPORT)
- */
-export function getMondayOfWeek(dateInput?: string): string {
-  const d = dateInput ? new Date(dateInput + 'T00:00:00') : new Date();
-  if (isNaN(d.getTime())) {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  }
-  const day = d.getDay(); // 0=Minggu, 1=Senin, 2=Selasa, 3=Rabu, 4=Kamis, 5=Jumat, 6=Sabtu
-  // Senin hingga Minggu: jika Minggu (0), selisih -6 menuju Senin minggu ini
-  const diffToMonday = day === 0 ? -6 : 1 - day;
-  const monday = new Date(d);
-  monday.setDate(d.getDate() + diffToMonday);
-  const yyyy = monday.getFullYear();
-  const mm = String(monday.getMonth() + 1).padStart(2, '0');
-  const dd = String(monday.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-/**
- * Generate week days for a given week Monday.
- * Returns exactly 7 days (Senin s/d Minggu) for the actual week.
- */
-export function getFullWeekDays(
-  mondayStr: string
-): { dayIndex: number; dayName: string; dateStr: string; isWeekend: boolean }[] {
-  const baseMon = getMondayOfWeek(mondayStr);
-  const dayNames = ['SENIN', 'SELASA', 'RABU', 'KAMIS', 'JUMAT', 'SABTU', 'MINGGU'];
-  const result: { dayIndex: number; dayName: string; dateStr: string; isWeekend: boolean }[] = [];
-
-  for (let i = 0; i < 7; i++) {
-    const dt = new Date(baseMon + 'T00:00:00');
-    dt.setDate(dt.getDate() + i);
-    const yyyy = dt.getFullYear();
-    const mm = String(dt.getMonth() + 1).padStart(2, '0');
-    const dd = String(dt.getDate()).padStart(2, '0');
-    result.push({
-      dayIndex: i,
-      dayName: dayNames[i],
-      dateStr: `${yyyy}-${mm}-${dd}`,
-      isWeekend: i === 5 || i === 6,
-    });
-  }
-
-  return result;
-}
-
-/**
- * Format 1 week range display (e.g. "08 - 15 Nov 2026" or "09 - 15 Nov 2026")
- */
-export function formatWeekRangeDisplay(mondayStr: string): string {
-  const days = getFullWeekDays(mondayStr);
-  if (days.length === 0) return mondayStr;
-  const startParts = days[0].dateStr.split('-');
-  const endParts = days[days.length - 1].dateStr.split('-');
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-  const startDay = parseInt(startParts[2], 10);
-  const endDay = parseInt(endParts[2], 10);
-  const startMonth = months[parseInt(startParts[1], 10) - 1];
-  const endMonth = months[parseInt(endParts[1], 10) - 1];
-  const year = endParts[0];
-
-  if (startMonth === endMonth) {
-    return `${String(startDay).padStart(2, '0')} - ${String(endDay).padStart(2, '0')} ${startMonth} ${year}`;
-  }
-  return `${String(startDay).padStart(2, '0')} ${startMonth} - ${String(endDay).padStart(2, '0')} ${endMonth} ${year}`;
-}
+// Date week helpers (getMondayOfWeek, getFullWeekDays, formatWeekRangeDisplay) are imported & re-exported from ../utils/scheduleDateUtils
 
 const MONTH_NAME_MAP: Record<string, number> = {
   jan: 1, january: 1, januari: 1,
@@ -512,15 +457,7 @@ function sanitizeExcelText(val: any): string {
   return str;
 }
 
-export function isGenericStaffRole(role?: string): boolean {
-  const r = String(role || '').trim();
-  return (
-    !r ||
-    /^(fmcu specialist|fmcu field operations|fmcu field specialist|field staff fmcu|field specialist fmcu|field operations|bestie fmcu|bestie field fmcu|staff lapangan fmcu|staff fmcu|staff|user|-)$/i.test(
-      r
-    )
-  );
-}
+// isGenericStaffRole is imported & re-exported from ../utils/scheduleDateUtils
 
 function normalizePicForMatch(name: string): string {
   return String(name || '')

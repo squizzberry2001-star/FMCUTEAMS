@@ -3,6 +3,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
 import {
+  AlertTriangle,
   ArrowLeft,
   Camera,
   Check,
@@ -56,6 +57,7 @@ import {
   UserPlus,
   Users,
   Utensils,
+  WifiOff,
   X,
   ZoomIn,
   ZoomOut
@@ -85,6 +87,7 @@ import {
 import { getReport, saveReport } from '@nso/lib/localStore';
 import {
   convex,
+  estimateNsoReportBytes,
   loadRemoteReport,
   mergeRemoteAudienceData,
   resetFacilitatorTransaction,
@@ -95,6 +98,7 @@ import {
   uploadMedia,
   upsertRemoteReport
 } from '@nso/lib/remoteStore';
+import { ActiveNsoEditor, subscribeNsoStorePresence } from '@nso/lib/presenceService';
 import { computeSyncedElapsedMs, getServerNowIso, getServerNowMs, syncServerClock } from '@nso/lib/serverTime';
 
 const PhotoEditModal = lazy(() =>
@@ -1465,6 +1469,50 @@ export default function FacilitatorEditor() {
   const initCompactDoneRef = useRef(false);
   latestReportRef.current = report;
 
+  // Field resilience & multi-facilitator live presence (isolated subcollection; zero interference with autosave)
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+  const [peerEditors, setPeerEditors] = useState<ActiveNsoEditor[]>([]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const presenceStoreId = report?.id || '';
+  const presenceEditorName =
+    getLoggedInFacilitatorName() || report?.general?.facilitator || 'Fasilitator';
+
+  useEffect(() => {
+    if (!presenceStoreId || !convex) {
+      setPeerEditors([]);
+      return;
+    }
+    return subscribeNsoStorePresence(presenceStoreId, presenceEditorName, setPeerEditors);
+  }, [presenceStoreId, presenceEditorName]);
+
+  const docCapacity = useMemo(() => {
+    if (!report) return { bytes: 0, percent: 0 };
+    return estimateNsoReportBytes(report);
+  }, [
+    report?.updatedAt,
+    report?.crews.length,
+    report?.speedGroups.length,
+    report?.timers.length,
+    report?.readinessChecklist?.length,
+    report?.leftoverProducts?.length,
+    report?.documentationPhotos.length,
+    report?.layoutCounterPhotos.length,
+    report?.planogramPhotos.length,
+  ]);
+
   const masterStores = useMemo(() => {
     try { return getMasterStores(); } catch { return [] as MasterStore[]; }
   }, []);
@@ -2375,9 +2423,69 @@ export default function FacilitatorEditor() {
           </Link>
           <div className="nso-v3-topbar-title">
             <b>{report.storeName || 'STORE BARU'}</b>
-            <div className="nso-v3-topbar-sub">
-              <span className={`nso-v3-dot ${syncStatus}`} />
-              <span>{report.general.storeCode ? `${report.general.storeCode} • ` : ''}{syncLabel}</span>
+            <div className="nso-v3-topbar-sub" style={{ flexWrap: 'wrap', gap: 5 }}>
+              <span className={`nso-v3-dot ${!isOnline ? 'error' : syncStatus}`} />
+              <span>{report.general.storeCode ? `${report.general.storeCode} • ` : ''}{!isOnline ? 'Offline' : syncLabel}</span>
+              {!isOnline ? (
+                <span
+                  title="Koneksi terputus. Perubahan tetap tersimpan di perangkat dan akan tersinkron saat online."
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '1px 6px',
+                    borderRadius: 999,
+                    background: '#fef3c7',
+                    border: '1px solid #fcd34d',
+                    color: '#92400e',
+                    fontSize: 10,
+                    fontWeight: 800,
+                  }}
+                >
+                  <WifiOff size={10} />
+                  <span>Lokal</span>
+                </span>
+              ) : null}
+              {peerEditors.length > 0 ? (
+                <span
+                  title={`Sedang dibuka bersama: ${peerEditors.map((p) => p.name).join(', ')}`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '1px 6px',
+                    borderRadius: 999,
+                    background: '#eff6ff',
+                    border: '1px solid #bfdbfe',
+                    color: '#1d4ed8',
+                    fontSize: 10,
+                    fontWeight: 800,
+                  }}
+                >
+                  <Users size={10} />
+                  <span>{peerEditors.length + 1} aktif</span>
+                </span>
+              ) : null}
+              {docCapacity.percent >= 70 ? (
+                <span
+                  title={`Ukuran dokumen cloud ${Math.round(docCapacity.bytes / 1024)} KB / 1024 KB (${docCapacity.percent}%). Hindari catatan berlebih agar tetap ringan.`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '1px 6px',
+                    borderRadius: 999,
+                    background: docCapacity.percent >= 88 ? '#fef2f2' : '#fffbeb',
+                    border: `1px solid ${docCapacity.percent >= 88 ? '#fecaca' : '#fde68a'}`,
+                    color: docCapacity.percent >= 88 ? '#b91c1c' : '#b45309',
+                    fontSize: 10,
+                    fontWeight: 800,
+                  }}
+                >
+                  <AlertTriangle size={10} />
+                  <span>{docCapacity.percent}%</span>
+                </span>
+              ) : null}
               {activeGroup ? (
                 <span style={{ color: '#059669', fontWeight: 800 }}>• LIVE {activeGroup.title.replace('KELOMPOK ', 'K')}</span>
               ) : null}

@@ -1306,6 +1306,15 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   const draftKey = `fmcu_visit_report_${agenda.id}`;
   const matchedLocalDraftKeyRef = useRef<string>(draftKey);
   const skipInitialAutoSaveRef = useRef<boolean>(true);
+
+  // Non-disruptive SW update lock while field user is actively editing Visit Report
+  useEffect(() => {
+    const win = window as any;
+    win.__fmcuActiveFormLock = true;
+    return () => {
+      win.__fmcuActiveFormLock = false;
+    };
+  }, []);
   const lastHydratedUpdatedAtMsRef = useRef<number>(-1);
   const lastLocalEditMsRef = useRef<number>(0);
   const lastSavedIdbPhotoSigRef = useRef<string>('');

@@ -17,7 +17,7 @@ import { DeveloperFooter } from './DeveloperFooter';
 import {
   getMondayOfWeek,
   getFullWeekDays,
-} from '../services/scheduleExcelService';
+} from '../utils/scheduleDateUtils';
 import { isSamePersonName } from '../data/masterStoresData';
 
 interface HomeScreenProps {

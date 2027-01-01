@@ -3,15 +3,14 @@ import { ScheduleAgenda, User } from './types';
 import { initialAgendas, initialUsers } from './data/mockData';
 import { HomeScreen } from './components/HomeScreen';
 import { DesktopDashboard } from './components/DesktopDashboard';
-import { CalendarScheduleView } from './components/CalendarScheduleView';
-import { ProfileView } from './components/ProfileView';
-import { NewAgendaModal } from './components/NewAgendaModal';
-import { AgendaDetailView } from './components/AgendaDetailView';
 import { LoginPage } from './components/LoginPage';
 import { SplashScreen } from './components/SplashScreen';
 import { PageTransitionLoader } from './components/PageTransitionLoader';
 import { HistorySectionSkeleton } from './components/common/SkeletonLoaders';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { PwaUpdateBanner } from './components/common/PwaUpdateBanner';
+import { NetworkSyncIndicator } from './components/common/NetworkSyncIndicator';
 import {
   fetchSchedulesFromCloud,
   fetchUsersFromCloud,
@@ -45,7 +44,7 @@ import {
   hydrateAgendasWithLocalAttendance,
   flushOfflineAttendanceQueue,
 } from './services/actualAttendanceService';
-import { exportScheduleToTemplateExcel, isGenericStaffRole } from './services/scheduleExcelService';
+import { isGenericStaffRole } from './utils/scheduleDateUtils';
 import {
   isSamePersonName,
   hydrateMasterStoresFromIdb,
@@ -77,7 +76,7 @@ import {
 import { Shield, ArrowLeft } from 'lucide-react';
 import { GpsEnforcerGuard } from './components/common/GpsEnforcerGuard';
 
-// Code-split heavy components to make initial splash & login load instantly on mobile
+// Code-split heavy & non-splash components to make initial splash & login load instantly on mobile
 const AdminPortal = lazy(() =>
   import('./components/admin/AdminPortal').then((m) => ({ default: m.AdminPortal }))
 );
@@ -92,6 +91,18 @@ const NsoModuleHost = lazy(() =>
 );
 const HistoryView = lazy(() =>
   import('./components/HistoryView').then((m) => ({ default: m.HistoryView }))
+);
+const CalendarScheduleView = lazy(() =>
+  import('./components/CalendarScheduleView').then((m) => ({ default: m.CalendarScheduleView }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const NewAgendaModal = lazy(() =>
+  import('./components/NewAgendaModal').then((m) => ({ default: m.NewAgendaModal }))
+);
+const AgendaDetailView = lazy(() =>
+  import('./components/AgendaDetailView').then((m) => ({ default: m.AgendaDetailView }))
 );
 const ExcelScheduleUploadModal = lazy(() =>
   import('./components/ExcelScheduleUploadModal').then((m) => ({
@@ -1141,9 +1152,11 @@ export const App: React.FC = () => {
   // Must stay accessible without FMCU Teams login so store crew & audience can scan QR codes directly
   if (typeof window !== 'undefined' && isPublicNsoPathname(window.location.pathname)) {
     return (
-      <Suspense fallback={<PageTransitionLoader visible={true} />}>
-        <NsoModuleHost user={user} initialPath={window.location.pathname} />
-      </Suspense>
+      <ErrorBoundary fallbackTitle="Gagal Memuat Halaman NSO" fullScreen>
+        <Suspense fallback={<PageTransitionLoader visible={true} />}>
+          <NsoModuleHost user={user} initialPath={window.location.pathname} />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -1159,6 +1172,8 @@ export const App: React.FC = () => {
           />
         )}
         <PwaInstallPrompt readyToShow={!showSplash} />
+        <PwaUpdateBanner hidden={showSplash} />
+        <NetworkSyncIndicator hidden={showSplash} />
         <LoginPage
           users={users}
           onLogin={handleLogin}
@@ -1178,21 +1193,23 @@ export const App: React.FC = () => {
         (selectedAgenda?.title || '').replace(/^nso\s*[:\-–]?\s*/i, '').trim();
 
     return (
-      <Suspense fallback={<PageTransitionLoader visible={true} />}>
-        <NsoModuleHost
-          user={user}
-          initialPath={startPath}
-          initialStoreName={prefillStore}
-          onExit={() => {
-            if (directNsoPath) {
-              setDirectNsoPath(null);
-              setMobileScreen('main');
-            } else {
-              setMobileScreen(isMobileLayout ? 'detail' : 'main');
-            }
-          }}
-        />
-      </Suspense>
+      <ErrorBoundary fallbackTitle="Gagal Memuat Form NSO" fullScreen>
+        <Suspense fallback={<PageTransitionLoader visible={true} />}>
+          <NsoModuleHost
+            user={user}
+            initialPath={startPath}
+            initialStoreName={prefillStore}
+            onExit={() => {
+              if (directNsoPath) {
+                setDirectNsoPath(null);
+                setMobileScreen('main');
+              } else {
+                setMobileScreen(isMobileLayout ? 'detail' : 'main');
+              }
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -1208,18 +1225,22 @@ export const App: React.FC = () => {
           />
         )}
         <PwaInstallPrompt readyToShow={!showSplash} />
+        <PwaUpdateBanner hidden={showSplash} />
+        <NetworkSyncIndicator hidden={showSplash} />
         <PageTransitionLoader visible={isPageTransitioning} />
-        <Suspense fallback={showSplash ? null : <PageTransitionLoader visible={true} />}>
-          <ExecutivePortal
-            executiveUser={user}
-            agendas={agendas}
-            users={users}
-            onLogout={handleLogout}
-            onSwitchToUserView={() => setAdminPreviewMode(true)}
-            onReplaySplash={() => setShowSplash(true)}
-            onOpenLiveMaps={() => setShowLiveMapsModal(true)}
-          />
-        </Suspense>
+        <ErrorBoundary fallbackTitle="Gagal Memuat Portal Executive">
+          <Suspense fallback={showSplash ? null : <PageTransitionLoader visible={true} />}>
+            <ExecutivePortal
+              executiveUser={user}
+              agendas={agendas}
+              users={users}
+              onLogout={handleLogout}
+              onSwitchToUserView={() => setAdminPreviewMode(true)}
+              onReplaySplash={() => setShowSplash(true)}
+              onOpenLiveMaps={() => setShowLiveMapsModal(true)}
+            />
+          </Suspense>
+        </ErrorBoundary>
         {showLiveMapsModal && (
           <Suspense fallback={null}>
             <LiveStoreMapsModal
@@ -1249,25 +1270,29 @@ export const App: React.FC = () => {
           />
         )}
         <PwaInstallPrompt readyToShow={!showSplash} />
+        <PwaUpdateBanner hidden={showSplash} />
+        <NetworkSyncIndicator hidden={showSplash} />
         <PageTransitionLoader visible={isPageTransitioning} />
-        <Suspense fallback={showSplash ? null : <PageTransitionLoader visible={true} />}>
-          <AdminPortal
-            adminUser={user}
-            agendas={agendas}
-            users={users}
-            onAddAgenda={handleAddNewAgenda}
-            onAddAgendasBatch={handleAddAgendasBatch}
-            onUpdateAgenda={handleUpdateAgenda}
-            onDeleteAgenda={handleDeleteAgenda}
-            onImportExcel={handleImportExcel}
-            onSwitchToUserView={() => setAdminPreviewMode(true)}
-            onLogout={handleLogout}
-            onAddUser={handleAddUser}
-            onResetUserPassword={handleResetUserPassword}
-            onReplaySplash={() => setShowSplash(true)}
-            onOpenLiveMaps={() => setShowLiveMapsModal(true)}
-          />
-        </Suspense>
+        <ErrorBoundary fallbackTitle="Gagal Memuat Portal Admin">
+          <Suspense fallback={showSplash ? null : <PageTransitionLoader visible={true} />}>
+            <AdminPortal
+              adminUser={user}
+              agendas={agendas}
+              users={users}
+              onAddAgenda={handleAddNewAgenda}
+              onAddAgendasBatch={handleAddAgendasBatch}
+              onUpdateAgenda={handleUpdateAgenda}
+              onDeleteAgenda={handleDeleteAgenda}
+              onImportExcel={handleImportExcel}
+              onSwitchToUserView={() => setAdminPreviewMode(true)}
+              onLogout={handleLogout}
+              onAddUser={handleAddUser}
+              onResetUserPassword={handleResetUserPassword}
+              onReplaySplash={() => setShowSplash(true)}
+              onOpenLiveMaps={() => setShowLiveMapsModal(true)}
+            />
+          </Suspense>
+        </ErrorBoundary>
         {showLiveMapsModal && (
           <Suspense fallback={null}>
             <LiveStoreMapsModal
@@ -1296,6 +1321,8 @@ export const App: React.FC = () => {
         />
       )}
       <PwaInstallPrompt readyToShow={!showSplash} />
+      <PwaUpdateBanner hidden={showSplash || mobileScreen === 'visit-form'} />
+      <NetworkSyncIndicator hidden={showSplash} />
       <PageTransitionLoader visible={isPageTransitioning} />
       {isInitialCloudSyncing && !showSplash && (
         <div
@@ -1339,35 +1366,39 @@ export const App: React.FC = () => {
       {mobileScreen === 'visit-form' && selectedAgenda ? (
         /* Full UI/UX FORM VISIT (KHUSUS AGENDA VISIT) */
         <div className="flex-1 min-h-0 w-full h-full bg-[#F8F9FD] flex flex-col overflow-hidden">
-          <Suspense fallback={<PageTransitionLoader visible={true} />}>
-            <VisitReportForm
-              key={selectedAgenda.id}
-              agenda={selectedAgenda}
-              allAgendas={agendas}
-              onUpdateAgenda={handleUpdateAgenda}
-              user={user}
-              onBack={() => setMobileScreen(isMobileLayout ? 'detail' : 'main')}
-            />
-          </Suspense>
+          <ErrorBoundary fallbackTitle="Gagal Memuat Form Visit">
+            <Suspense fallback={<PageTransitionLoader visible={true} />}>
+              <VisitReportForm
+                key={selectedAgenda.id}
+                agenda={selectedAgenda}
+                allAgendas={agendas}
+                onUpdateAgenda={handleUpdateAgenda}
+                user={user}
+                onBack={() => setMobileScreen(isMobileLayout ? 'detail' : 'main')}
+              />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       ) : isMobileLayout ? (
         /* Mobile & Tablet Adaptive Full-Screen Web App */
         <div className="flex-1 w-full max-w-md sm:max-w-2xl md:max-w-4xl lg:max-w-5xl mx-auto min-h-screen bg-[#F8F9FD] flex flex-col relative transition-all duration-300 overflow-x-hidden">
           {mobileScreen === 'detail' && selectedAgenda ? (
             /* Halaman Detail Agenda */
-            <AgendaDetailView
-              agenda={selectedAgenda}
-              allAgendas={agendas}
-              onUpdateAgenda={handleUpdateAgenda}
-              currentUser={user}
-              onBack={() => setMobileScreen('main')}
-              onOpenVisitForm={() => {
-                setMobileScreen('visit-form');
-              }}
-              onOpenNsoForm={() => {
-                setMobileScreen('nso-form');
-              }}
-            />
+            <Suspense fallback={<PageTransitionLoader visible={true} />}>
+              <AgendaDetailView
+                agenda={selectedAgenda}
+                allAgendas={agendas}
+                onUpdateAgenda={handleUpdateAgenda}
+                currentUser={user}
+                onBack={() => setMobileScreen('main')}
+                onOpenVisitForm={() => {
+                  setMobileScreen('visit-form');
+                }}
+                onOpenNsoForm={() => {
+                  setMobileScreen('nso-form');
+                }}
+              />
+            </Suspense>
           ) : (
             <>
               {/* Section 1: Your Weekly Schedule (Satu-satunya section dengan Navbar) */}
@@ -1392,19 +1423,25 @@ export const App: React.FC = () => {
 
               {/* Section 2: Jadwal Agenda Kerja (Full halaman tanpa navbar) */}
               {mobileTab === 'calendar' && (
-                <CalendarScheduleView
-                  user={user}
-                  agendas={agendas}
-                  onBack={() => setMobileTab('home')}
-                  onSelectAgenda={handleSelectAgenda}
-                  onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
-                  onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
-                  onToggleComplete={handleToggleComplete}
-                  onDeleteAgenda={user?.isAdmin ? handleDeleteAgenda : undefined}
-                  onExportExcel={(person) => exportScheduleToTemplateExcel(agendas, users, person || 'ALL')}
-                  initialDate={selectedDate}
-                  isReadOnly={Boolean(user?.isExecutiveViewer || user?.accessLevel === 'EXECUTIVE_VIEWER')}
-                />
+                <Suspense fallback={<PageTransitionLoader visible={true} />}>
+                  <CalendarScheduleView
+                    user={user}
+                    agendas={agendas}
+                    onBack={() => setMobileTab('home')}
+                    onSelectAgenda={handleSelectAgenda}
+                    onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
+                    onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
+                    onToggleComplete={handleToggleComplete}
+                    onDeleteAgenda={user?.isAdmin ? handleDeleteAgenda : undefined}
+                    onExportExcel={(person) => {
+                      void import('./services/scheduleExcelService').then((m) =>
+                        m.exportScheduleToTemplateExcel(agendas, users, person || 'ALL')
+                      );
+                    }}
+                    initialDate={selectedDate}
+                    isReadOnly={Boolean(user?.isExecutiveViewer || user?.accessLevel === 'EXECUTIVE_VIEWER')}
+                  />
+                </Suspense>
               )}
 
               {/* Section 3: Coverage Store & History Aktivitas */}
@@ -1422,14 +1459,16 @@ export const App: React.FC = () => {
 
               {/* Section 4: Akun & Profil (Full halaman tanpa navbar) */}
               {mobileTab === 'profile' && (
-                <ProfileView
-                  user={user}
-                  medicinesCount={agendas.filter((a) => a.pic?.toLowerCase().includes(user.name.toLowerCase())).length}
-                  onBack={() => setMobileTab('home')}
-                  onLogout={handleLogout}
-                  onUpdateUser={handleUpdateUser}
-                  onReplaySplash={() => setShowSplash(true)}
-                />
+                <Suspense fallback={<PageTransitionLoader visible={true} />}>
+                  <ProfileView
+                    user={user}
+                    medicinesCount={agendas.filter((a) => a.pic?.toLowerCase().includes(user.name.toLowerCase())).length}
+                    onBack={() => setMobileTab('home')}
+                    onLogout={handleLogout}
+                    onUpdateUser={handleUpdateUser}
+                    onReplaySplash={() => setShowSplash(true)}
+                  />
+                </Suspense>
               )}
             </>
           )}
@@ -1474,11 +1513,13 @@ export const App: React.FC = () => {
 
       {/* New Agenda Creation Modal (Admin Only) */}
       {showNewAgendaModal && user?.isAdmin && (
-        <NewAgendaModal
-          initialDate={selectedDate}
-          onClose={() => setShowNewAgendaModal(false)}
-          onAddAgenda={handleAddNewAgenda}
-        />
+        <Suspense fallback={null}>
+          <NewAgendaModal
+            initialDate={selectedDate}
+            onClose={() => setShowNewAgendaModal(false)}
+            onAddAgenda={handleAddNewAgenda}
+          />
+        </Suspense>
       )}
 
       {/* Upload Schedule by Excel Modal (Desktop & Mobile - Admin Only) */}

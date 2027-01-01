@@ -20,7 +20,7 @@ import {
 import { ScheduleAgenda, User, SCHEDULE_CATEGORY_OPTIONS } from '../types';
 import { DeveloperFooter } from './DeveloperFooter';
 import { isSamePersonName } from '../data/masterStoresData';
-import { getMondayOfWeek } from '../services/scheduleExcelService';
+import { getMondayOfWeek } from '../utils/scheduleDateUtils';
 
 interface CalendarScheduleViewProps {
   user?: User | null;

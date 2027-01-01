@@ -101,10 +101,19 @@ export default function FacilitatorHome() {
   const [newNikInput, setNewNikInput] = useState('');
   const [newNikNameInput, setNewNikNameInput] = useState('');
   const [isSavingNik, setIsSavingNik] = useState(false);
+  const [isCleaningOldStores, setIsCleaningOldStores] = useState(false);
   const secretTapCountRef = useRef(0);
   const secretTapResetTimerRef = useRef<number | null>(null);
   const secretPinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinAccess, setPinAccess] = useState<{ item: StoreHistoryItem; action: 'open' | 'clear'; targetUrl?: string; error?: string } | null>(null);
+
+  const oldStores90d = useMemo(() => {
+    const cutoffMs = Date.now() - 90 * 24 * 60 * 60 * 1000;
+    return items.filter((item) => {
+      const ts = Date.parse(item.updatedAt || '');
+      return Number.isFinite(ts) && ts > 0 && ts < cutoffMs;
+    });
+  }, [items]);
 
   const masterStores = useMemo(() => {
     try { return getMasterStores(); } catch { return [] as MasterStore[]; }
@@ -865,6 +874,64 @@ export default function FacilitatorHome() {
                   ) : null}
                 </div>
               ))}
+            </div>
+            <div
+              style={{
+                marginTop: 14,
+                padding: '10px 12px',
+                borderRadius: 12,
+                border: '1px solid #e2e8f0',
+                background: '#f8fafc',
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'grid', gap: 2 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, color: '#0f172a' }}>
+                  Maintenance &amp; Kapasitas NSO
+                </span>
+                <span style={{ fontSize: 11, color: '#64748b' }}>
+                  Total {items.length} store • {oldStores90d.length} store &gt; 90 hari
+                </span>
+              </div>
+              <button
+                className="nso-v3-icon-btn danger compact"
+                type="button"
+                disabled={isCleaningOldStores || oldStores90d.length === 0}
+                onClick={async () => {
+                  if (oldStores90d.length === 0 || isCleaningOldStores) return;
+                  const confirmed = window.confirm(
+                    `Hapus ${oldStores90d.length} laporan NSO yang terakhir diperbarui lebih dari 90 hari lalu?\n\nPastikan PDF laporan store lama sudah diarsipkan terlebih dahulu.`
+                  );
+                  if (!confirmed) return;
+                  setIsCleaningOldStores(true);
+                  setSecretPanelNotice(`Membersihkan ${oldStores90d.length} store lama...`);
+                  let deletedCount = 0;
+                  for (const oldItem of oldStores90d) {
+                    try {
+                      deleteReport(oldItem.id);
+                      try {
+                        localStorage.removeItem(`nso-store-pin-ok:${oldItem.id}`);
+                      } catch {
+                        // ignore
+                      }
+                      await deleteRemoteReport(oldItem.id);
+                      deletedCount += 1;
+                    } catch {
+                      // continue cleaning remaining stores safely
+                    }
+                  }
+                  await refresh();
+                  setIsCleaningOldStores(false);
+                  setSecretPanelNotice(`Selesai membersihkan ${deletedCount} dari ${oldStores90d.length} store > 90 hari.`);
+                }}
+              >
+                <Trash2 size={12} />
+                <span>{isCleaningOldStores ? 'Membersihkan...' : 'Bersihkan > 90 Hari'}</span>
+              </button>
             </div>
             <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px dashed #cbd5e1' }}>
               {showAddNikForm ? (
