@@ -137,12 +137,16 @@ export const RescheduleVisitModal: React.FC<RescheduleVisitModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-200 select-none"
+      className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/65 backdrop-blur-xs fmcu-sheet-backdrop select-none"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-white rounded-t-[28px] sm:rounded-3xl shadow-2xl border border-slate-100 flex flex-col max-h-[92vh] sm:max-h-[88vh] overflow-hidden animate-in slide-in-from-bottom-4 duration-200"
+        className="w-full max-w-lg bg-white rounded-t-[28px] sm:rounded-3xl shadow-2xl border border-slate-100 flex flex-col max-h-[92vh] sm:max-h-[88vh] overflow-hidden fmcu-sheet-panel"
       >
+        {/* Subtle Mobile Bottom-Sheet Drag Handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-1 bg-indigo-600 shrink-0" aria-hidden="true">
+          <span className="w-10 h-1 rounded-full bg-white/40" />
+        </div>
         {/* Header */}
         <div className="px-5 py-4 bg-gradient-to-r from-indigo-600 to-blue-600 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

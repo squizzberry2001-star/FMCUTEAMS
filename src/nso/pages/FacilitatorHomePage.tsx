@@ -10,6 +10,8 @@ import { deleteRemoteReport, listRemoteReports, subscribeReports, convex, upsert
 import { normalizeStoreName } from '@nso/lib/normalize';
 import { useNsoRouter } from '@nso/routerShim';
 import { getMasterStores, MasterStore } from '../../data/masterStoresData';
+import { showToast } from '../../components/common/ToastHost';
+import { triggerHaptic } from '../../utils/haptics';
 
 // SHA-256 hashes for offline/local-dev fallback only (zero plaintext secret in client bundle)
 const OFFLINE_NSO_SECRET_HASHES = new Set([
@@ -102,7 +104,18 @@ export default function FacilitatorHome() {
   const [newNikNameInput, setNewNikNameInput] = useState('');
   const [isSavingNik, setIsSavingNik] = useState(false);
   const [isCleaningOldStores, setIsCleaningOldStores] = useState(false);
+  const [topbarScrolled, setTopbarScrolled] = useState(false);
   const secretTapCountRef = useRef(0);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const next = window.scrollY > 8;
+      setTopbarScrolled((prev) => (prev === next ? prev : next));
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
   const secretTapResetTimerRef = useRef<number | null>(null);
   const secretPinInputRef = useRef<HTMLInputElement | null>(null);
   const [pinAccess, setPinAccess] = useState<{ item: StoreHistoryItem; action: 'open' | 'clear'; targetUrl?: string; error?: string } | null>(null);
@@ -508,9 +521,10 @@ export default function FacilitatorHome() {
       try {
         await upsertRemoteReport(report);
       } catch (e: any) {
-        alert(`Gagal membuat ke server: ${e.message || String(e)}`);
+        showToast(`Gagal sinkronisasi ke server: ${e.message || String(e)}`, 'error', 4200);
       }
     }
+    triggerHaptic('success');
     try { localStorage.setItem(`nso-store-pin-ok:${report.id}`, '1'); } catch { /* ignore */ }
     navigate(`/facilitator/${report.id}`);
   }
@@ -518,7 +532,7 @@ export default function FacilitatorHome() {
   return (
     <main className="app-shell nso-v3-page">
       {/* Single Clean White Header */}
-      <header className="nso-v3-topbar">
+      <header className={`nso-v3-topbar ${topbarScrolled ? 'scrolled' : ''}`}>
         <div className="nso-v3-topbar-left">
           {onExitNso ? (
             <button type="button" className="nso-v3-icon-btn" onClick={onExitNso}>
@@ -671,7 +685,7 @@ export default function FacilitatorHome() {
               </div>
             ) : null}
 
-            {!loadingHistory && filteredHistory.map((item) => {
+            {!loadingHistory && filteredHistory.map((item, idx) => {
               const localFallback = !item.facilitator ? getReport(item.id) : null;
               const fac1 = (item.facilitator || localFallback?.general?.facilitator || '').trim();
               const fac2 = (item.facilitator2 || localFallback?.general?.facilitator2 || '').trim();
@@ -679,7 +693,9 @@ export default function FacilitatorHome() {
               return (
               <div
                 key={item.id}
+                className="nso-v3-history-card"
                 style={{
+                  ['--stagger-idx' as any]: Math.min(idx, 5),
                   display: 'flex',
                   flexWrap: 'wrap',
                   alignItems: 'center',

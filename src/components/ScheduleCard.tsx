@@ -14,11 +14,13 @@ import {
   CalendarClock,
 } from 'lucide-react';
 import { ScheduleAgenda, ScheduleCategory } from '../types';
+import { triggerHaptic } from '../utils/haptics';
 
 interface ScheduleCardProps {
   agenda: ScheduleAgenda;
   onClick?: (agenda: ScheduleAgenda) => void;
   onOpenMenu?: (agenda: ScheduleAgenda, e: React.MouseEvent) => void;
+  staggerIndex?: number;
 }
 
 const SHORT_DAYS_ID = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
@@ -41,6 +43,7 @@ function formatAgendaDateLabel(dateStr: string): string {
 export const ScheduleCard: React.FC<ScheduleCardProps> = ({
   agenda,
   onClick,
+  staggerIndex,
 }) => {
   const renderCategoryIcon = (category: ScheduleCategory) => {
     switch (category) {
@@ -93,10 +96,21 @@ export const ScheduleCard: React.FC<ScheduleCardProps> = ({
     return 'bg-[#EEF3FF] text-[#5C7CFA] border border-blue-100';
   };
 
+  const staggerStyle =
+    staggerIndex !== undefined
+      ? ({ '--stagger-idx': Math.min(staggerIndex, 5) } as React.CSSProperties)
+      : undefined;
+
   return (
     <div
-      onClick={() => onClick && onClick(agenda)}
-      className="group relative bg-white rounded-[26px] p-3.5 sm:p-4 transition-all duration-300 hover:shadow-soft-md cursor-pointer border border-transparent hover:border-teal-100/60 shadow-soft-card flex items-start justify-between gap-3"
+      onClick={() => {
+        triggerHaptic('light');
+        if (onClick) onClick(agenda);
+      }}
+      style={staggerStyle}
+      className={`group relative bg-white rounded-[26px] p-3.5 sm:p-4 transition-[transform,box-shadow,border-color,background-color] duration-200 ease-out hover:shadow-soft-md active:scale-[0.985] active:bg-slate-50/70 cursor-pointer border border-transparent hover:border-teal-100/60 shadow-soft-card flex items-start justify-between gap-3 ${
+        staggerIndex !== undefined ? 'fmcu-card-stagger' : ''
+      }`}
     >
       <div className="flex items-start gap-3.5 min-w-0 flex-1">
         {/* Category Icon Container */}

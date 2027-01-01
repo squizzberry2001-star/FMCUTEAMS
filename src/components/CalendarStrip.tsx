@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useMemo } from 'react';
 import { getMondayOfWeek } from '../utils/scheduleDateUtils';
+import { triggerHaptic } from '../utils/haptics';
 
 export interface CalendarFocusTrigger {
   mode: 'today' | 'week';
@@ -213,7 +214,10 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
             data-actual-week-start={item.isActualWeekStart ? 'true' : undefined}
             data-splash-target={item.isToday ? 'actual-date-pill' : undefined}
             data-selected-date-pill={isSelected ? 'true' : undefined}
-            onClick={() => onSelectDate(item.dateString)}
+            onClick={() => {
+              if (!isSelected) triggerHaptic('light');
+              onSelectDate(item.dateString);
+            }}
             style={
               isSelected
                 ? item.isToday
@@ -229,7 +233,7 @@ export const CalendarStrip: React.FC<CalendarStripProps> = ({
                   }
                 : undefined
             }
-            className={`flex flex-col items-center justify-center transition-all duration-300 shrink-0 snap-start ${
+            className={`flex flex-col items-center justify-center transition-[transform,background-color,color,box-shadow] duration-200 ease-out active:scale-95 shrink-0 snap-start ${
               isEightPillsActualWeek
                 ? 'w-[calc((100%-28px)/8)] min-w-[38px] sm:min-w-[42px] px-0.5 sm:px-1'
                 : 'w-[calc((100%-36px)/7)] min-w-[42px] sm:min-w-[46px]'

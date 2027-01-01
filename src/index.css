@@ -782,10 +782,169 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   will-change: transform;
 }
 
+/* ==========================================================================
+   SNAPPY GPU-COMPOSITED VIEW TRANSITIONS, STAGGER, BOTTOM-SHEET & MICRO-FEEDBACK
+   100% transform/opacity only (zero layout thrashing, battery-friendly 60fps)
+   ========================================================================== */
+@keyframes fmcuViewEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fmcuDrillIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fmcuCardStaggerIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes fmcuSheetBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fmcuSheetUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 28px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes fmcuModalPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes fmcuCheckPop {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.65);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes fmcuToastIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes fmcuToastOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.96);
+  }
+}
+
+.fmcu-view-enter {
+  animation: fmcuViewEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fmcu-drill-enter {
+  animation: fmcuDrillIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fmcu-card-stagger {
+  animation: fmcuCardStaggerIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--stagger-idx, 0) * 26ms);
+}
+
+.fmcu-sheet-backdrop {
+  animation: fmcuSheetBackdropIn 160ms ease-out both;
+}
+
+.fmcu-sheet-panel {
+  animation: fmcuSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (min-width: 640px) {
+  .fmcu-sheet-panel {
+    animation: fmcuModalPop 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+.fmcu-check-pop {
+  animation: fmcuCheckPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fmcu-toast-enter {
+  animation: fmcuToastIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fmcu-toast-exit {
+  animation: fmcuToastOut 180ms ease-in both;
+}
+
+/* Global reduced-motion protection for battery-saver & accessibility */
 @media (prefers-reduced-motion: reduce) {
   .fmcu-skeleton::after,
   .fmcu-skeleton-dark::after,
-  .fmcu-top-sync-indicator {
-    animation: none;
+  .fmcu-top-sync-indicator,
+  .fmcu-view-enter,
+  .fmcu-drill-enter,
+  .fmcu-card-stagger,
+  .fmcu-sheet-backdrop,
+  .fmcu-sheet-panel,
+  .fmcu-check-pop,
+  .fmcu-toast-enter,
+  .fmcu-toast-exit,
+  .admin-view-enter,
+  .admin-drawer-right,
+  .admin-sheet-up,
+  .animate-flowing-shimmer,
+  .animate-ball-floating {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
   }
 }

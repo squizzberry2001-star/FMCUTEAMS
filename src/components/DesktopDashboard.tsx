@@ -499,48 +499,54 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
         <div className="w-full max-w-[1240px] mx-auto">
           {activeMenu === 'schedule' ? (
             /* Halaman Master Kalender */
-            <Suspense fallback={<HistorySectionSkeleton />}>
-              <CalendarScheduleView
-                user={user}
-                agendas={agendas}
-                onBack={() => setActiveMenu('dashboard')}
-                onSelectAgenda={onSelectAgenda}
-                onOpenNewAgenda={user.isAdmin ? onOpenNewAgenda : undefined}
-                onOpenExcelUpload={user.isAdmin ? onOpenExcelUpload : undefined}
-                onToggleComplete={onToggleComplete}
-                onEditAgenda={user.isAdmin && onUpdateAgenda ? (item) => onSelectAgenda(item) : undefined}
-                onDeleteAgenda={user.isAdmin ? onDeleteAgenda : undefined}
-                onExportExcel={(filterPerson) => {
-                  void import('../services/scheduleExcelService').then((m) =>
-                    m.exportScheduleToTemplateExcel(agendas, users, filterPerson || 'ALL')
-                  );
-                }}
-                initialDate={selectedDate}
-                isReadOnly={Boolean(user.isExecutiveViewer || user.accessLevel === 'EXECUTIVE_VIEWER')}
-              />
-            </Suspense>
+            <div key="desktop-schedule" className="fmcu-view-enter">
+              <Suspense fallback={<HistorySectionSkeleton />}>
+                <CalendarScheduleView
+                  user={user}
+                  agendas={agendas}
+                  onBack={() => setActiveMenu('dashboard')}
+                  onSelectAgenda={onSelectAgenda}
+                  onOpenNewAgenda={user.isAdmin ? onOpenNewAgenda : undefined}
+                  onOpenExcelUpload={user.isAdmin ? onOpenExcelUpload : undefined}
+                  onToggleComplete={onToggleComplete}
+                  onEditAgenda={user.isAdmin && onUpdateAgenda ? (item) => onSelectAgenda(item) : undefined}
+                  onDeleteAgenda={user.isAdmin ? onDeleteAgenda : undefined}
+                  onExportExcel={(filterPerson) => {
+                    void import('../services/scheduleExcelService').then((m) =>
+                      m.exportScheduleToTemplateExcel(agendas, users, filterPerson || 'ALL')
+                    );
+                  }}
+                  initialDate={selectedDate}
+                  isReadOnly={Boolean(user.isExecutiveViewer || user.accessLevel === 'EXECUTIVE_VIEWER')}
+                />
+              </Suspense>
+            </div>
           ) : activeMenu === 'coverage' ? (
             /* Halaman Coverage Store & Leaderboard */
-            <Suspense fallback={<HistorySectionSkeleton />}>
-              <HistoryView
-                user={user}
-                agendas={agendas}
-                users={users}
-                onSelectAgenda={onSelectAgenda}
-                onBack={() => setActiveMenu('dashboard')}
-              />
-            </Suspense>
+            <div key="desktop-coverage" className="fmcu-view-enter">
+              <Suspense fallback={<HistorySectionSkeleton />}>
+                <HistoryView
+                  user={user}
+                  agendas={agendas}
+                  users={users}
+                  onSelectAgenda={onSelectAgenda}
+                  onBack={() => setActiveMenu('dashboard')}
+                />
+              </Suspense>
+            </div>
           ) : activeMenu === 'profile' ? (
             /* Halaman Akun & Pengaturan Profil Desktop (Lebar penuh, 2 kolom seimbang) */
-            <Suspense fallback={<HistorySectionSkeleton />}>
-              <ProfileView
-                user={user}
-                medicinesCount={agendas.filter((a) => isSamePersonName(a.pic, fullName)).length}
-                onBack={() => setActiveMenu('dashboard')}
-                onLogout={onLogout}
-                onUpdateUser={onUpdateUser}
-              />
-            </Suspense>
+            <div key="desktop-profile" className="fmcu-view-enter">
+              <Suspense fallback={<HistorySectionSkeleton />}>
+                <ProfileView
+                  user={user}
+                  medicinesCount={agendas.filter((a) => isSamePersonName(a.pic, fullName)).length}
+                  onBack={() => setActiveMenu('dashboard')}
+                  onLogout={onLogout}
+                  onUpdateUser={onUpdateUser}
+                />
+              </Suspense>
+            </div>
           ) : (
             /* Halaman Utama: Daily & Weekly Schedule */
             <>
@@ -817,7 +823,10 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
               </div>
 
               {/* List Schedule Agenda Grid */}
-              <div className="grid grid-cols-1 2xl:grid-cols-2 gap-4 pb-8">
+              <div
+                key={`${selectedPeriod}-${selectedDate}`}
+                className="grid grid-cols-1 2xl:grid-cols-2 gap-4 pb-8 fmcu-view-enter"
+              >
                 {isSyncingSchedules && agendas.length === 0 ? (
                   <AgendaListSkeleton variant="desktop" count={4} />
                 ) : filteredAgendas.length === 0 ? (
@@ -873,7 +882,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                     ))}
                   </div>
                 ) : (
-                  filteredAgendas.map((agenda) => (
+                  filteredAgendas.map((agenda, idx) => (
                     <div
                       key={agenda.id}
                       className={`transition-all ${
@@ -882,6 +891,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                     >
                       <ScheduleCard
                         agenda={agenda}
+                        staggerIndex={idx}
                         onClick={onSelectAgenda}
                       />
                     </div>

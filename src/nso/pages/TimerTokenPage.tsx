@@ -32,6 +32,8 @@ import {
 import { computeSyncedElapsedMs, getServerNowIso, getServerNowMs, syncServerClock } from '@nso/lib/serverTime';
 import { msToTimer, uid } from '@nso/lib/normalize';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
+import { showToast } from '../../components/common/ToastHost';
+import { triggerHaptic } from '../../utils/haptics';
 
 const SERVICE_CATEGORIES = [
   {
@@ -994,6 +996,8 @@ export default function CustomerTimerPage() {
     try {
       const saved = await submitAudienceTimer(token, record);
       savePersistedTimerState(token, activeGroup.id, null);
+      triggerHaptic('success');
+      showToast(`Waktu ${record.elapsedText} berhasil terekam`, 'success', 2200);
       setMessage('');
       applyLoadedReport(saved, true);
     } catch (error) {
@@ -1204,7 +1208,10 @@ export default function CustomerTimerPage() {
                     className={`ct-trx-pill ${pillStateClass}`}
                     disabled={!isClickable && !isSelected}
                     onClick={() => {
-                      if (isClickable) void switchToTransaction(transaction.id);
+                      if (isClickable) {
+                        triggerHaptic('light');
+                        void switchToTransaction(transaction.id);
+                      }
                     }}
                     title={
                       isSelected
@@ -1224,7 +1231,7 @@ export default function CustomerTimerPage() {
                     <span className="ct-trx-sub">
                       {isRecorded ? (
                         <>
-                          <Check size={10} strokeWidth={3} />
+                          <Check size={10} strokeWidth={3} className="nso-v3-check-pop" />
                           <span>{transaction.actualTime}</span>
                         </>
                       ) : isSelected && running ? (

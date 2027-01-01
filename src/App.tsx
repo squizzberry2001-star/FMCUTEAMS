@@ -1423,52 +1423,58 @@ export const App: React.FC = () => {
 
               {/* Section 2: Jadwal Agenda Kerja (Full halaman tanpa navbar) */}
               {mobileTab === 'calendar' && (
-                <Suspense fallback={<PageTransitionLoader visible={true} />}>
-                  <CalendarScheduleView
-                    user={user}
-                    agendas={agendas}
-                    onBack={() => setMobileTab('home')}
-                    onSelectAgenda={handleSelectAgenda}
-                    onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
-                    onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
-                    onToggleComplete={handleToggleComplete}
-                    onDeleteAgenda={user?.isAdmin ? handleDeleteAgenda : undefined}
-                    onExportExcel={(person) => {
-                      void import('./services/scheduleExcelService').then((m) =>
-                        m.exportScheduleToTemplateExcel(agendas, users, person || 'ALL')
-                      );
-                    }}
-                    initialDate={selectedDate}
-                    isReadOnly={Boolean(user?.isExecutiveViewer || user?.accessLevel === 'EXECUTIVE_VIEWER')}
-                  />
-                </Suspense>
+                <div className="flex-1 flex flex-col min-h-0 fmcu-view-enter">
+                  <Suspense fallback={<PageTransitionLoader visible={true} />}>
+                    <CalendarScheduleView
+                      user={user}
+                      agendas={agendas}
+                      onBack={() => setMobileTab('home')}
+                      onSelectAgenda={handleSelectAgenda}
+                      onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
+                      onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
+                      onToggleComplete={handleToggleComplete}
+                      onDeleteAgenda={user?.isAdmin ? handleDeleteAgenda : undefined}
+                      onExportExcel={(person) => {
+                        void import('./services/scheduleExcelService').then((m) =>
+                          m.exportScheduleToTemplateExcel(agendas, users, person || 'ALL')
+                        );
+                      }}
+                      initialDate={selectedDate}
+                      isReadOnly={Boolean(user?.isExecutiveViewer || user?.accessLevel === 'EXECUTIVE_VIEWER')}
+                    />
+                  </Suspense>
+                </div>
               )}
 
               {/* Section 3: Coverage Store & History Aktivitas */}
               {mobileTab === 'history' && (
-                <Suspense fallback={<HistorySectionSkeleton />}>
-                  <HistoryView
-                    user={user}
-                    agendas={agendas}
-                    users={users}
-                    onBack={() => setMobileTab('home')}
-                    onSelectAgenda={handleSelectAgenda}
-                  />
-                </Suspense>
+                <div className="flex-1 flex flex-col min-h-0 fmcu-view-enter">
+                  <Suspense fallback={<HistorySectionSkeleton />}>
+                    <HistoryView
+                      user={user}
+                      agendas={agendas}
+                      users={users}
+                      onBack={() => setMobileTab('home')}
+                      onSelectAgenda={handleSelectAgenda}
+                    />
+                  </Suspense>
+                </div>
               )}
 
               {/* Section 4: Akun & Profil (Full halaman tanpa navbar) */}
               {mobileTab === 'profile' && (
-                <Suspense fallback={<PageTransitionLoader visible={true} />}>
-                  <ProfileView
-                    user={user}
-                    medicinesCount={agendas.filter((a) => a.pic?.toLowerCase().includes(user.name.toLowerCase())).length}
-                    onBack={() => setMobileTab('home')}
-                    onLogout={handleLogout}
-                    onUpdateUser={handleUpdateUser}
-                    onReplaySplash={() => setShowSplash(true)}
-                  />
-                </Suspense>
+                <div className="flex-1 flex flex-col min-h-0 fmcu-view-enter">
+                  <Suspense fallback={<PageTransitionLoader visible={true} />}>
+                    <ProfileView
+                      user={user}
+                      medicinesCount={agendas.filter((a) => a.pic?.toLowerCase().includes(user.name.toLowerCase())).length}
+                      onBack={() => setMobileTab('home')}
+                      onLogout={handleLogout}
+                      onUpdateUser={handleUpdateUser}
+                      onReplaySplash={() => setShowSplash(true)}
+                    />
+                  </Suspense>
+                </div>
               )}
             </>
           )}

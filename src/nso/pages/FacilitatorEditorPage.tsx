@@ -99,6 +99,8 @@ import {
   upsertRemoteReport
 } from '@nso/lib/remoteStore';
 import { ActiveNsoEditor, subscribeNsoStorePresence } from '@nso/lib/presenceService';
+import { showToast } from '../../components/common/ToastHost';
+import { triggerHaptic } from '../../utils/haptics';
 import { computeSyncedElapsedMs, getServerNowIso, getServerNowMs, syncServerClock } from '@nso/lib/serverTime';
 
 const PhotoEditModal = lazy(() =>
@@ -622,7 +624,9 @@ function QrModal({
     navigator.clipboard
       .writeText(modal.url)
       .then(() => {
+        triggerHaptic('light');
         setCopied(true);
+        showToast('Link QR berhasil disalin', 'success', 2000);
         window.setTimeout(() => setCopied(false), 1800);
       })
       .catch(() => {});
@@ -1420,11 +1424,41 @@ export default function FacilitatorEditor() {
   const [status, setStatus] = useState('Memuat data...');
   const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
-  // 5-Phase & Sub-Tab navigation state
+  // 5-Phase & Sub-Tab navigation state (with directional slide + scroll-aware topbar)
   const [activePhase, setActivePhase] = useState<PhaseId>('info');
+  const [phaseDir, setPhaseDir] = useState<'forward' | 'back'>('forward');
+  const [topbarScrolled, setTopbarScrolled] = useState(false);
   const [crewSubTab, setCrewSubTab] = useState<CrewSubTab>('list');
   const [closingSubTab, setClosingSubTab] = useState<ClosingSubTab>('photos');
   const [photoBucket, setPhotoBucket] = useState<PhotoBucket>('doc');
+
+  function selectPhase(nextPhase: PhaseId) {
+    if (nextPhase === activePhase) return;
+    const prevIdx = PHASE_ORDER.indexOf(activePhase);
+    const nextIdx = PHASE_ORDER.indexOf(nextPhase);
+    setPhaseDir(nextIdx >= prevIdx ? 'forward' : 'back');
+    setActivePhase(nextPhase);
+    triggerHaptic('light');
+  }
+
+  function smoothScrollToDomId(domId: string) {
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        const el = document.getElementById(domId);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    });
+  }
+
+  useEffect(() => {
+    const onScroll = () => {
+      const next = window.scrollY > 8;
+      setTopbarScrolled((prev) => (prev === next ? prev : next));
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   // Clean UI toggles (default 2-Slot mode on Crew / Tes)
   const [infoCompact, setInfoCompact] = useState(false);
@@ -1692,7 +1726,8 @@ export default function FacilitatorEditor() {
             console.error('Firebase save error:', e);
             const msg = e.message || String(e);
             if (msg.includes('maximum size') || msg.includes('exceeds')) {
-              alert('Gagal Sinkronisasi Realtime!\n\nKapasitas laporan melebihi batas (1 MB). Hapus beberapa foto lama agar foto baru tersimpan.');
+              triggerHaptic('warning');
+              showToast('Kapasitas dokumen mendekati batas 1 MB. Hapus sebagian foto lama agar sinkron.', 'error', 5500);
             }
             setStatus('Tersimpan lokal (cloud error)');
             setSyncStatus('error');
@@ -1999,6 +2034,9 @@ export default function FacilitatorEditor() {
     if (nextGroup.transactions[0]) {
       setOpenTrxIdByGroup((prev) => ({ ...prev, [nextGroup.id]: nextGroup.transactions[0].id }));
     }
+    triggerHaptic('light');
+    showToast(`${nextGroup.title} ditambahkan`, 'success', 1800);
+    smoothScrollToDomId(`nso-group-${nextGroup.id}`);
   }
 
   function deleteSpeedGroup(group: SpeedAccuracyGroup) {
@@ -2044,6 +2082,8 @@ export default function FacilitatorEditor() {
       )
     }));
     setOpenTrxIdByGroup((prev) => ({ ...prev, [groupId]: created.id }));
+    triggerHaptic('light');
+    smoothScrollToDomId(`nso-trx-${created.id}`);
   }
 
   function updateGroup(groupId: string, nextGroup: Partial<SpeedAccuracyGroup>) {
@@ -2413,10 +2453,16 @@ export default function FacilitatorEditor() {
 
   const allCrewNames = sortedCrews.map((c) => c.name);
 
+  const activePhaseIndex = Math.max(0, PHASE_ORDER.indexOf(activePhase));
+  const progressRingRadius = 6;
+  const progressRingCircumference = 2 * Math.PI * progressRingRadius;
+  const progressRingOffset =
+    progressRingCircumference * (1 - Math.min(100, Math.max(0, progress?.percent ?? 0)) / 100);
+
   return (
     <main className="app-shell facilitator-app nso-v2-editor nso-v3-page">
-      {/* SINGLE UNIFIED 54PX PURE-WHITE STICKY HEADER */}
-      <header className="nso-v3-topbar no-print">
+      {/* SINGLE UNIFIED 54PX PURE-WHITE STICKY HEADER (Scroll-Aware Elevation) */}
+      <header className={`nso-v3-topbar no-print ${topbarScrolled ? 'scrolled' : ''}`}>
         <div className="nso-v3-topbar-left">
           <Link className="nso-v3-icon-btn square" href="/facilitator" title="Beranda NSO" aria-label="Kembali ke Beranda NSO">
             <ArrowLeft size={16} />
@@ -2487,7 +2533,10 @@ export default function FacilitatorEditor() {
                 </span>
               ) : null}
               {activeGroup ? (
-                <span style={{ color: '#059669', fontWeight: 800 }}>• LIVE {activeGroup.title.replace('KELOMPOK ', 'K')}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#059669', fontWeight: 800 }}>
+                  <i className="nso-v3-live-dot" aria-hidden="true" />
+                  <span>LIVE {activeGroup.title.replace('KELOMPOK ', 'K')}</span>
+                </span>
               ) : null}
             </div>
           </div>
@@ -2498,17 +2547,37 @@ export default function FacilitatorEditor() {
             <button
               type="button"
               className="nso-v3-icon-btn compact"
-              onClick={() => setShowProgressModal(true)}
+              onClick={() => {
+                triggerHaptic('light');
+                setShowProgressModal(true);
+              }}
               title="Cek kelengkapan form"
             >
-              <CheckCircle2 size={14} style={{ color: progress.percent === 100 ? '#059669' : '#64748b' }} />
-              <span>{progress.percent}%</span>
+              <svg className="nso-v3-progress-ring" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r={progressRingRadius} fill="none" stroke="#e2e8f0" strokeWidth="2.2" />
+                <circle
+                  className="nso-v3-progress-ring-fill"
+                  cx="8"
+                  cy="8"
+                  r={progressRingRadius}
+                  fill="none"
+                  stroke={progress.percent === 100 ? '#059669' : '#0072bc'}
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeDasharray={progressRingCircumference}
+                  strokeDashoffset={progressRingOffset}
+                />
+              </svg>
+              <span style={{ fontVariantNumeric: 'tabular-nums' }}>{progress.percent}%</span>
             </button>
           ) : null}
           <button
             type="button"
             className="nso-v3-icon-btn blue compact"
-            onClick={() => setShowQrHub(true)}
+            onClick={() => {
+              triggerHaptic('light');
+              setShowQrHub(true);
+            }}
             title="Pusat QR Live"
           >
             <QrCode size={14} />
@@ -2526,12 +2595,21 @@ export default function FacilitatorEditor() {
       </header>
 
       <div className="nso-v3-container">
-        {/* SINGLE RESPONSIVE 5-PHASE ICON DOCK (Top Strip on Desktop / Thumb-Zone Bottom Navbar on Mobile) */}
-        <nav className="nso-v3-phase-dock no-print" aria-label="Navigasi Section NSO">
+        {/* SINGLE RESPONSIVE 5-PHASE ICON DOCK WITH SLIDING EMERALD PILL */}
+        <nav className="nso-v3-phase-dock has-slider no-print" aria-label="Navigasi Section NSO">
+          <div className="nso-v3-phase-slider-track" aria-hidden="true">
+            <div
+              className="nso-v3-phase-slider-cell"
+              style={{ transform: `translate3d(${activePhaseIndex * 100}%, 0, 0)` }}
+            >
+              <span className="nso-v3-phase-slider-pill" />
+            </div>
+          </div>
+
           <button
             type="button"
             className={`nso-v3-phase-tab ${activePhase === 'info' ? 'active' : ''}`}
-            onClick={() => setActivePhase('info')}
+            onClick={() => selectPhase('info')}
             title={PHASE_META.info.full}
             aria-current={activePhase === 'info' ? 'page' : undefined}
           >
@@ -2545,13 +2623,13 @@ export default function FacilitatorEditor() {
           <button
             type="button"
             className={`nso-v3-phase-tab ${activePhase === 'crew' ? 'active' : ''}`}
-            onClick={() => setActivePhase('crew')}
+            onClick={() => selectPhase('crew')}
             title={PHASE_META.crew.full}
             aria-current={activePhase === 'crew' ? 'page' : undefined}
           >
             <span className="nso-v3-phase-icon">
               <Users size={19} strokeWidth={activePhase === 'crew' ? 2.3 : 1.9} />
-              {report.crews.length > 0 ? <em className="nso-v3-phase-badge">{report.crews.length}</em> : null}
+              {report.crews.length > 0 ? <em key={report.crews.length} className="nso-v3-phase-badge">{report.crews.length}</em> : null}
             </span>
             <b>{PHASE_META.crew.short}</b>
           </button>
@@ -2559,14 +2637,14 @@ export default function FacilitatorEditor() {
           <button
             type="button"
             className={`nso-v3-phase-tab ${activePhase === 'speed' ? 'active' : ''}`}
-            onClick={() => setActivePhase('speed')}
+            onClick={() => selectPhase('speed')}
             title={PHASE_META.speed.full}
             aria-current={activePhase === 'speed' ? 'page' : undefined}
           >
             <span className="nso-v3-phase-icon">
               <ClipboardCheck size={19} strokeWidth={activePhase === 'speed' ? 2.3 : 1.9} />
               {report.crews.length > 0 ? (
-                <em className={`nso-v3-phase-badge ${evaluatedCrewCount === report.crews.length ? 'ok' : ''}`}>
+                <em key={`${evaluatedCrewCount}/${report.crews.length}`} className={`nso-v3-phase-badge ${evaluatedCrewCount === report.crews.length ? 'ok' : ''}`}>
                   {evaluatedCrewCount}/{report.crews.length}
                 </em>
               ) : null}
@@ -2577,7 +2655,7 @@ export default function FacilitatorEditor() {
           <button
             type="button"
             className={`nso-v3-phase-tab ${activePhase === 'team' ? 'active' : ''}`}
-            onClick={() => setActivePhase('team')}
+            onClick={() => selectPhase('team')}
             title={PHASE_META.team.full}
             aria-current={activePhase === 'team' ? 'page' : undefined}
           >
@@ -2586,7 +2664,7 @@ export default function FacilitatorEditor() {
               {activeGroup ? (
                 <i className="nso-v3-phase-dot live" aria-label="Timer aktif" />
               ) : report.speedGroups.length > 0 ? (
-                <em className="nso-v3-phase-badge">{report.speedGroups.length}</em>
+                <em key={report.speedGroups.length} className="nso-v3-phase-badge">{report.speedGroups.length}</em>
               ) : null}
             </span>
             <b>{PHASE_META.team.short}</b>
@@ -2595,13 +2673,13 @@ export default function FacilitatorEditor() {
           <button
             type="button"
             className={`nso-v3-phase-tab ${activePhase === 'closing' ? 'active' : ''}`}
-            onClick={() => setActivePhase('closing')}
+            onClick={() => selectPhase('closing')}
             title={PHASE_META.closing.full}
             aria-current={activePhase === 'closing' ? 'page' : undefined}
           >
             <span className="nso-v3-phase-icon">
               <Camera size={19} strokeWidth={activePhase === 'closing' ? 2.3 : 1.9} />
-              {totalPhotosCount > 0 ? <em className="nso-v3-phase-badge">{totalPhotosCount}</em> : null}
+              {totalPhotosCount > 0 ? <em key={totalPhotosCount} className="nso-v3-phase-badge">{totalPhotosCount}</em> : null}
             </span>
             <b>{PHASE_META.closing.short}</b>
           </button>
@@ -2611,7 +2689,7 @@ export default function FacilitatorEditor() {
             PHASE 1: INFO TOKO & COVER
             ==================================================================== */}
         {activePhase === 'info' ? (
-          <section className="card nso-v2-card" id="general" style={{ display: 'grid', gap: 12 }}>
+          <section className={`card nso-v2-card nso-v3-phase-stage dir-${phaseDir}`} id="general" style={{ display: 'grid', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Info Toko &amp; Cover</h2>
               <button
@@ -2766,7 +2844,7 @@ export default function FacilitatorEditor() {
             PHASE 2: CREW & BEHAVIOR (DEFAULT 2-SLOT MINIMALIST GRID)
             ==================================================================== */}
         {activePhase === 'crew' ? (
-          <section className="card nso-v2-card" id="crew" style={{ display: 'grid', gap: 10 }}>
+          <section className={`card nso-v2-card nso-v3-phase-stage dir-${phaseDir}`} id="crew" style={{ display: 'grid', gap: 10 }}>
             <div className="nso-v3-seg-tabs cols-2" role="tablist" aria-label="Submenu Crew">
               <button type="button" role="tab" aria-selected={crewSubTab === 'list'} className={`nso-v3-seg-tab ${crewSubTab === 'list' ? 'active' : ''}`} onClick={() => setCrewSubTab('list')}>
                 <Users size={14} />
@@ -2793,6 +2871,8 @@ export default function FacilitatorEditor() {
                     const nextCrew = makeCrew();
                     patch((r) => ({ ...r, crews: [...r.crews, nextCrew] }));
                     setOpenCrewIds((prev) => ({ ...prev, [nextCrew.id]: true }));
+                    triggerHaptic('light');
+                    smoothScrollToDomId(`nso-crew-${nextCrew.id}`);
                   }}
                 >
                   <UserPlus size={14} />
@@ -2840,7 +2920,7 @@ export default function FacilitatorEditor() {
                     const isOpen = Boolean(openCrewIds[crew.id]);
                     const shortName = formatMinimalCrewName(crew.name, allCrewNames);
                     return (
-                      <div className={`nso-v3-crew-card ${isOpen ? 'is-open' : ''}`} key={crew.id}>
+                      <div id={`nso-crew-${crew.id}`} className={`nso-v3-crew-card ${isOpen ? 'is-open' : ''}`} key={crew.id}>
                         <div className="nso-v3-crew-mini">
                           <button
                             type="button"
@@ -2974,7 +3054,10 @@ export default function FacilitatorEditor() {
         {/* ====================================================================
             PHASE 3: TES CREW (Default 2 Slot; kept mounted so active timers NEVER reset!)
             ==================================================================== */}
-        <section className={`card nso-v2-card ${activePhase === 'speed' ? '' : 'section-hidden'}`} id="crew-speed">
+        <section
+          className={`card nso-v2-card ${activePhase === 'speed' ? `nso-v3-phase-stage dir-${phaseDir}` : 'section-hidden'}`}
+          id="crew-speed"
+        >
           <div className="nso-v3-speed-head">
             <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Tes Crew</h2>
             <div className="nso-v3-seg-tabs cols-2 auto-width compact" style={{ width: 158, flexShrink: 0 }} aria-label="Mode tampilan slot">
@@ -3059,7 +3142,7 @@ export default function FacilitatorEditor() {
             PHASE 4: SIMULASI TEAM (LIVE MISSION CONTROL + MINIMALIST CREW ROLES)
             ==================================================================== */}
         {activePhase === 'team' ? (
-          <section className="card nso-v2-card" id="team-speed" style={{ display: 'grid', gap: 10 }}>
+          <section className={`card nso-v2-card nso-v3-phase-stage dir-${phaseDir}`} id="team-speed" style={{ display: 'grid', gap: 10 }}>
             <div style={{ display: 'grid', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <h2 className="nso-v2-card-title" style={{ margin: 0 }}>Simulasi Team</h2>
@@ -3148,7 +3231,7 @@ export default function FacilitatorEditor() {
                 const isSelectedGroup = selectedSpeedGroupId === group.id;
                 const recordedCount = group.transactions.filter((t) => t.actualTime).length;
                 return (
-                  <div key={group.id} className={`group-tab-card ${isSelectedGroup ? 'active' : ''} ${group.timerEnabled ? 'live' : ''}`}>
+                  <div key={group.id} id={`nso-group-${group.id}`} className={`group-tab-card ${isSelectedGroup ? 'active' : ''} ${group.timerEnabled ? 'live' : ''}`}>
                     <button type="button" className="group-tab-main" onClick={() => setOpenGroupId(group.id)}>
                       <span>{group.title}</span>
                       <small>{group.timerEnabled ? '● LIVE' : `${recordedCount}/${group.transactions.length} trx`}</small>
@@ -3252,7 +3335,7 @@ export default function FacilitatorEditor() {
                           : '';
                       const canResetSlot = Boolean(trx.actualTime || trx.lockedByDeviceId || isLiveRunning || isLivePaused);
                       return (
-                        <div key={trx.id} className={`nso-v3-trx-card ${isOpen ? 'open' : ''}`}>
+                        <div key={trx.id} id={`nso-trx-${trx.id}`} className={`nso-v3-trx-card ${isOpen ? 'open' : ''}`}>
                           <button
                             type="button"
                             className="nso-v3-trx-head"
@@ -3288,7 +3371,7 @@ export default function FacilitatorEditor() {
                               >
                                 {trx.actualTime || (isLiveRunning ? `● ${liveElapsedText}` : isLivePaused ? liveElapsedText : '--:--')}
                               </span>
-                              {isOpen ? <ChevronUp size={14} style={{ color: '#64748b' }} /> : <ChevronDown size={14} style={{ color: '#64748b' }} />}
+                              <ChevronDown size={14} className={`nso-v3-chevron ${isOpen ? 'open' : ''}`} style={{ color: isOpen ? '#059669' : '#64748b' }} />
                             </div>
                           </button>
 
@@ -3522,7 +3605,7 @@ export default function FacilitatorEditor() {
             PHASE 5: EVIDENCE (1. FOTO -> 2. SUMMARY & CEK -> 3. SISA)
             ==================================================================== */}
         {activePhase === 'closing' ? (
-          <section className="card nso-v2-card" id="closing" style={{ display: 'grid', gap: 12 }}>
+          <section className={`card nso-v2-card nso-v3-phase-stage dir-${phaseDir}`} id="closing" style={{ display: 'grid', gap: 12 }}>
             <div className="nso-v3-seg-tabs cols-3" role="tablist" aria-label="Submenu Evidence">
               <button
                 type="button"
@@ -3732,7 +3815,7 @@ export default function FacilitatorEditor() {
                               ) : null}
                             </div>
                           </div>
-                          {isOpen ? <ChevronUp size={15} style={{ color: '#2563eb', flexShrink: 0 }} /> : <ChevronDown size={15} style={{ color: '#64748b', flexShrink: 0 }} />}
+                          <ChevronDown size={15} className={`nso-v3-chevron ${isOpen ? 'open' : ''}`} style={{ color: isOpen ? '#2563eb' : '#64748b', flexShrink: 0 }} />
                         </button>
                         {isOpen ? (
                           <div className="nso-v3-summary-editor">
@@ -4239,7 +4322,7 @@ function SinglePhotoTile({
       if (!uploadedUrl || uploadedUrl.length < 10) throw new Error('URL hasil upload foto kosong.');
       onReplace(uploadedUrl);
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Gagal menyimpan hasil edit foto.');
+      showToast(error instanceof Error ? error.message : 'Gagal menyimpan hasil edit foto.', 'error', 4200);
     } finally {
       setUploading(false);
     }
@@ -4428,7 +4511,7 @@ function PhotoBucketPanel({
       if (!uploadedUrl || uploadedUrl.length < 10) throw new Error('URL hasil upload foto kosong.');
       onReplace(index, uploadedUrl);
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Gagal menyimpan hasil edit foto.');
+      showToast(error instanceof Error ? error.message : 'Gagal menyimpan hasil edit foto.', 'error', 4200);
     } finally {
       setUploadingIndex(null);
     }

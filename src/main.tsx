@@ -1,6 +1,7 @@
 import React, { Suspense, lazy } from 'react';
 import ReactDOM from 'react-dom/client';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { ToastHost } from './components/common/ToastHost';
 import './index.css';
 
 // Public QR routes (/timer/:token, /audience/:token, /checklist/:token, /leftover/:token)
@@ -35,6 +36,7 @@ const BootFallback = () => (
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary fullScreen fallbackTitle="Aplikasi Mengalami Gangguan Sementara">
+      <ToastHost />
       <Suspense fallback={<BootFallback />}>
         {isPublicNsoQrRoute ? (
           <PublicNsoHost initialPath={window.location.pathname} />

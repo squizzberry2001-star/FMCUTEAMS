@@ -513,7 +513,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </div>
 
       {/* Section 1 Item 3 & 5: List Schedule Agenda */}
-      <div className="space-y-3 pt-1">
+      <div key={`${selectedPeriod}-${selectedDate}`} className="space-y-3 pt-1 fmcu-view-enter">
         {isSyncingSchedules && agendas.length === 0 ? (
           <AgendaListSkeleton variant="mobile" count={4} />
         ) : displayedAgendas.length === 0 ? (
@@ -530,7 +530,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => handleSelectPeriodTab('AllTeam')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-teal-50 text-teal-700 text-xs font-bold border border-teal-200/60 hover:bg-teal-100 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-teal-50 text-teal-700 text-xs font-bold border border-teal-200/60 hover:bg-teal-100 active:scale-[0.97] transition-all cursor-pointer"
                 >
                   <span>
                     Lihat Semua Tim 1 Minggu ({agendas.filter((a) => a.date >= teamWeekStartStr && a.date <= teamWeekEndStr).length})
@@ -593,10 +593,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           </div>
         ) : (
-          displayedAgendas.map((agenda) => (
+          displayedAgendas.map((agenda, idx) => (
             <ScheduleCard
               key={agenda.id}
               agenda={agenda}
+              staggerIndex={idx}
               onClick={onSelectAgenda}
             />
           ))

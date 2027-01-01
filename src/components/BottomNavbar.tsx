@@ -1,5 +1,6 @@
 import React from 'react';
 import { LayoutGrid, CalendarDays, ClipboardList, User as UserIcon } from 'lucide-react';
+import { triggerHaptic } from '../utils/haptics';
 
 export type NavTabType = 'home' | 'calendar' | 'history' | 'profile';
 
@@ -17,6 +18,9 @@ export const BottomNavbar: React.FC<BottomNavbarProps> = ({
   onResetScale,
 }) => {
   const handleTabClick = (tab: NavTabType) => {
+    if (tab !== activeTab) {
+      triggerHaptic('light');
+    }
     if (onResetScale) {
       onResetScale();
     }
