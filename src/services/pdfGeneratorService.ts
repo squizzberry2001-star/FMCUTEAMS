@@ -166,39 +166,55 @@ async function loadImageViaElementAsBase64(url: string, timeoutMs = 8_000): Prom
   });
 }
 
+function upgradeDriveUrlToHd(url: string): string {
+  const driveId = extractDriveFileIdFromUrl(url);
+  if (!driveId) return url;
+  // Bare lh3.googleusercontent.com/d/<ID> without =w/=s defaults to a tiny 512px thumbnail!
+  // Also upgrade small mobile thumbnails (=w480 / sz=w480) to full HD 2400px for crisp PDF export.
+  const explicitSizeMatch = url.match(/=(?:w|s)(\d+)\b/i);
+  const explicitSize = explicitSizeMatch ? Number(explicitSizeMatch[1]) : -1;
+  if (explicitSize === 0 || explicitSize >= 1800) {
+    return url;
+  }
+  return `https://lh3.googleusercontent.com/d/${driveId}=w2400`;
+}
+
 /**
  * Convert any image URL (local asset, relative path, remote Drive URL, or data URI) to Base64.
- * Multi-strategy pipeline immune to browser non-CORS <img> cache poisoning and Drive CDN hiccups.
+ * Multi-strategy pipeline immune to browser non-CORS <img> cache poisoning and Drive 512px thumbnail downgrade.
  */
 export async function loadImageAsBase64(url: string): Promise<string> {
   if (!url || url === '__IDB__') return '';
   if (url.startsWith('data:image')) return url;
-  if (assetCache[url]) return assetCache[url];
+  const resolvedUrl = url.startsWith('http://') || url.startsWith('https://')
+    ? upgradeDriveUrlToHd(url)
+    : url;
+  if (assetCache[resolvedUrl]) return assetCache[resolvedUrl];
 
   // Avoid re-waiting 20+ seconds on a remote URL that just failed moments ago
-  const lastFailAt = failedAssetCache.get(url);
+  const lastFailAt = failedAssetCache.get(resolvedUrl);
   if (lastFailAt && Date.now() - lastFailAt < FAILED_ASSET_TTL_MS) {
     return '';
   }
 
   // Local /assets/... paths: direct fetch -> blob -> dataURL (skips slow canvas decode + JPEG re-encode!)
-  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+  if (!resolvedUrl.startsWith('http://') && !resolvedUrl.startsWith('https://')) {
     try {
-      const res = await fetch(url, { cache: 'force-cache' });
+      const res = await fetch(resolvedUrl, { cache: 'force-cache' });
       if (res.ok) {
         const blob = await res.blob();
         const directLocalB64 = await blobToJpegOrPngDataUrl(blob);
         if (directLocalB64 && directLocalB64.startsWith('data:image')) {
-          assetCache[url] = directLocalB64;
+          assetCache[resolvedUrl] = directLocalB64;
           return directLocalB64;
         }
       }
     } catch {
       // fallback to Image element below
     }
-    const localB64 = await loadImageViaElementAsBase64(url, 5_000);
+    const localB64 = await loadImageViaElementAsBase64(resolvedUrl, 5_000);
     if (localB64 && localB64.startsWith('data:image')) {
-      assetCache[url] = localB64;
+      assetCache[resolvedUrl] = localB64;
       return localB64;
     }
     return '';
@@ -208,51 +224,51 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   // - lh3.googleusercontent.com serves Access-Control-Allow-Origin: * directly from Google's local edge CDN (~2x faster than proxying!)
   // - drive.google.com / drive.usercontent.google.com redirect without CORS, so hit edge-cached /api/proxy first!
   const isDriveRedirectHost =
-    /drive\.google\.com|drive\.usercontent\.google\.com/i.test(url);
+    /drive\.google\.com|drive\.usercontent\.google\.com/i.test(resolvedUrl);
 
   if (isDriveRedirectHost) {
-    const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 7_500);
+    const proxiedB64 = await fetchUrlViaProxyAsBase64(resolvedUrl, 7_500);
     if (proxiedB64 && proxiedB64.startsWith('data:image')) {
-      assetCache[url] = proxiedB64;
+      assetCache[resolvedUrl] = proxiedB64;
       return proxiedB64;
     }
 
-    const directB64 = await fetchImageDirectAsBase64(url, 3_500);
+    const directB64 = await fetchImageDirectAsBase64(resolvedUrl, 3_500);
     if (directB64 && directB64.startsWith('data:image')) {
-      assetCache[url] = directB64;
+      assetCache[resolvedUrl] = directB64;
       return directB64;
     }
 
-    const imgB64 = await loadImageViaElementAsBase64(url, 3_500);
+    const imgB64 = await loadImageViaElementAsBase64(resolvedUrl, 3_500);
     if (imgB64 && imgB64.startsWith('data:image')) {
-      assetCache[url] = imgB64;
+      assetCache[resolvedUrl] = imgB64;
       return imgB64;
     }
 
-    failedAssetCache.set(url, Date.now());
+    failedAssetCache.set(resolvedUrl, Date.now());
     return '';
   }
 
   // lh3.googleusercontent.com & other CORS-enabled CDNs: direct edge fetch FIRST -> /api/proxy fallback -> <img> fallback
-  const directB64 = await fetchImageDirectAsBase64(url, 4_000);
+  const directB64 = await fetchImageDirectAsBase64(resolvedUrl, 4_000);
   if (directB64 && directB64.startsWith('data:image')) {
-    assetCache[url] = directB64;
+    assetCache[resolvedUrl] = directB64;
     return directB64;
   }
 
-  const proxiedB64 = await fetchUrlViaProxyAsBase64(url, 7_500);
+  const proxiedB64 = await fetchUrlViaProxyAsBase64(resolvedUrl, 7_500);
   if (proxiedB64 && proxiedB64.startsWith('data:image')) {
-    assetCache[url] = proxiedB64;
+    assetCache[resolvedUrl] = proxiedB64;
     return proxiedB64;
   }
 
-  const imgB64 = await loadImageViaElementAsBase64(url, 3_500);
+  const imgB64 = await loadImageViaElementAsBase64(resolvedUrl, 3_500);
   if (imgB64 && imgB64.startsWith('data:image')) {
-    assetCache[url] = imgB64;
+    assetCache[resolvedUrl] = imgB64;
     return imgB64;
   }
 
-  failedAssetCache.set(url, Date.now());
+  failedAssetCache.set(resolvedUrl, Date.now());
   return '';
 }
 
@@ -804,8 +820,8 @@ export interface PdfGenerationOptions {
  */
 async function compressImageDataUrlForEmail(
   dataUrl: string,
-  maxDim = 1080,
-  quality = 0.72
+  maxDim = 1280,
+  quality = 0.82
 ): Promise<string> {
   if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
   // Gambar kecil (< ~95 KB base64) tidak perlu di-rekompres
@@ -833,6 +849,8 @@ async function compressImageDataUrlForEmail(
           resolve(dataUrl);
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, targetW, targetH);
         ctx.drawImage(img, 0, 0, targetW, targetH);
@@ -858,8 +876,8 @@ export async function generatePdfDoc(
   options?: PdfGenerationOptions
 ): Promise<JsPDFInstance> {
   const compactMode = Boolean(options?.compactForEmail);
-  const maxImgDim = options?.maxImageDim || 1080;
-  const imgQuality = options?.imageQuality || 0.72;
+  const maxImgDim = options?.maxImageDim || 1280;
+  const imgQuality = options?.imageQuality || 0.82;
 
   const loadPdfImage = async (src: string, customMaxDim?: number): Promise<string> => {
     const raw = await loadImageAsBase64(src);

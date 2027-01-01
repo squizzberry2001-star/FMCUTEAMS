@@ -4,9 +4,10 @@ export interface PdfExportProgress {
   stage: string;
 }
 
-const IMAGE_PRELOAD_TIMEOUT_MS = 8000;
-const PAGE_CAPTURE_TIMEOUT_MS = 20000;
-const MAX_INLINE_IMAGE_PX = 1600;
+const IMAGE_PRELOAD_TIMEOUT_MS = 10_000;
+const PAGE_CAPTURE_TIMEOUT_MS = 24_000;
+const MAX_INLINE_IMAGE_PX = 2400;
+const MAX_OVERLAY_PHOTO_PX = 1600;
 
 async function waitForFrame() {
   await new Promise<void>((resolve) =>
@@ -30,7 +31,26 @@ function extractCssUrls(bgValue: string): string[] {
   return urls;
 }
 
-async function blobToSizedJpegDataUrl(blob: Blob): Promise<string> {
+function blobToRawDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Preserve original full-resolution JPEG/PNG bytes with ZERO canvas re-compression loss.
+ * Only transcode WebP/AVIF/GIF via high-quality canvas fallback for jsPDF/html2canvas compatibility.
+ */
+async function blobToCrispDataUrl(blob: Blob): Promise<string> {
+  const mime = (blob.type || '').toLowerCase();
+  if (mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png') {
+    const raw = await blobToRawDataUrl(blob);
+    if (raw.startsWith('data:image/')) return raw;
+  }
+
   if (typeof createImageBitmap === 'function') {
     const bitmap = await createImageBitmap(blob);
     try {
@@ -44,10 +64,12 @@ async function blobToSizedJpegDataUrl(blob: Blob): Promise<string> {
       canvas.height = targetH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return '';
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, targetW, targetH);
       ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
       canvas.width = 0;
       canvas.height = 0;
       return dataUrl;
@@ -76,10 +98,12 @@ async function blobToSizedJpegDataUrl(blob: Blob): Promise<string> {
           resolve('');
           return;
         }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, targetW, targetH);
         ctx.drawImage(img, 0, 0, targetW, targetH);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
         canvas.width = 0;
         canvas.height = 0;
         cleanup();
@@ -121,7 +145,7 @@ async function fetchImageAsDataUrl(url: string): Promise<string> {
     if (blob.type && !blob.type.startsWith('image/') && blob.type !== 'application/octet-stream') {
       return '';
     }
-    return await blobToSizedJpegDataUrl(blob);
+    return await blobToCrispDataUrl(blob);
   } catch {
     return '';
   } finally {
@@ -163,7 +187,7 @@ async function preloadImagesAsDataUrls(
     onProgress?.({
       current: 0,
       total: pages.length,
-      stage: `Memuat foto (0/${totalUrls})...`,
+      stage: `Memuat foto HD (0/${totalUrls})...`,
     });
 
     let cursor = 0;
@@ -182,7 +206,7 @@ async function preloadImagesAsDataUrls(
             onProgress?.({
               current: 0,
               total: pages.length,
-              stage: `Memuat foto (${completed}/${totalUrls})...`,
+              stage: `Memuat foto HD (${completed}/${totalUrls})...`,
             });
           }
         }
@@ -248,6 +272,175 @@ function inlineCachedImagesInClone(
   });
 }
 
+interface PhotoOverlaySlot {
+  dataUrl: string;
+  xPt: number;
+  yPt: number;
+  wPt: number;
+  hPt: number;
+  alignY: 'top' | 'center';
+  radiusPt: number;
+}
+
+function collectPagePhotoSlots(
+  page: HTMLElement,
+  pageWidth: number,
+  pageHeight: number,
+  imageCache: Map<string, string>
+): PhotoOverlaySlot[] {
+  const pageRect = page.getBoundingClientRect();
+  if (!pageRect.width || !pageRect.height) return [];
+
+  const scaleX = pageWidth / pageRect.width;
+  const scaleY = pageHeight / pageRect.height;
+  const slots: PhotoOverlaySlot[] = [];
+
+  const nodes = page.querySelectorAll<HTMLElement>(
+    '.cover-photo, .crew-card-photo-cover, .photo-filled'
+  );
+
+  nodes.forEach((el) => {
+    const inlineBg = el.style?.backgroundImage;
+    if (!inlineBg || inlineBg === 'none') return;
+    const urls = extractCssUrls(inlineBg);
+    const firstUrl = urls[0];
+    if (!firstUrl) return;
+    const dataUrl = firstUrl.startsWith('data:image/')
+      ? firstUrl
+      : imageCache.get(firstUrl) || '';
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) return;
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 8 || rect.height < 8) return;
+
+    const cs = window.getComputedStyle(el);
+    const bTop = parseFloat(cs.borderTopWidth) || 0;
+    const bRight = parseFloat(cs.borderRightWidth) || 0;
+    const bBottom = parseFloat(cs.borderBottomWidth) || 0;
+    const bLeft = parseFloat(cs.borderLeftWidth) || 0;
+    const radiusPx = parseFloat(cs.borderTopLeftRadius) || 0;
+
+    const xPt = (rect.left - pageRect.left) * scaleX + bLeft;
+    const yPt = (rect.top - pageRect.top) * scaleY + bTop;
+    const wPt = rect.width * scaleX - bLeft - bRight;
+    const hPt = rect.height * scaleY - bTop - bBottom;
+
+    if (wPt <= 4 || hPt <= 4) return;
+    if (xPt < -2 || yPt < -2 || xPt + wPt > pageWidth + 2 || yPt + hPt > pageHeight + 2) return;
+
+    const isCrew = el.classList.contains('crew-card-photo-cover');
+    slots.push({
+      dataUrl,
+      xPt,
+      yPt,
+      wPt,
+      hPt,
+      alignY: isCrew ? 'top' : 'center',
+      radiusPt: Math.max(0, radiusPx - Math.max(bLeft, bTop)),
+    });
+  });
+
+  return slots;
+}
+
+/**
+ * Render an exact aspect-cover HD JPEG crop for a PDF photo box using high-quality resampling.
+ * Stamping this directly into jsPDF keeps photos crystal sharp even at 400%+ zoom!
+ */
+async function renderCrispCoverCrop(slot: PhotoOverlaySlot, isMobile: boolean): Promise<string> {
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        if (!srcW || !srcH) {
+          resolve('');
+          return;
+        }
+
+        const density = isMobile ? 3.5 : 4.2;
+        const maxEdge = isMobile ? 1280 : MAX_OVERLAY_PHOTO_PX;
+        let outW = Math.max(1, Math.round(slot.wPt * density));
+        let outH = Math.max(1, Math.round(slot.hPt * density));
+
+        // Never upscale beyond source resolution + respect maxEdge cap
+        const boxAspect = slot.wPt / slot.hPt;
+        const srcAspect = srcW / srcH;
+        const usableSrcW = srcAspect > boxAspect ? srcH * boxAspect : srcW;
+        const usableSrcH = srcAspect > boxAspect ? srcH : srcW / boxAspect;
+
+        const capRatio = Math.min(
+          1,
+          maxEdge / Math.max(outW, outH),
+          usableSrcW / outW,
+          usableSrcH / outH
+        );
+        outW = Math.max(64, Math.round(outW * capRatio));
+        outH = Math.max(64, Math.round(outH * capRatio));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = outW;
+        canvas.height = outH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve('');
+          return;
+        }
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outW, outH);
+
+        // Preserve rounded corners cleanly if the card has border-radius
+        const r = Math.min(
+          (slot.radiusPt / slot.wPt) * outW,
+          outW / 2,
+          outH / 2
+        );
+        if (r > 0.5) {
+          ctx.beginPath();
+          ctx.moveTo(r, 0);
+          ctx.lineTo(outW - r, 0);
+          ctx.quadraticCurveTo(outW, 0, outW, r);
+          ctx.lineTo(outW, outH - r);
+          ctx.quadraticCurveTo(outW, outH, outW - r, outH);
+          ctx.lineTo(r, outH);
+          ctx.quadraticCurveTo(0, outH, 0, outH - r);
+          ctx.lineTo(0, r);
+          ctx.quadraticCurveTo(0, 0, r, 0);
+          ctx.closePath();
+          ctx.clip();
+        }
+
+        // Exact CSS `background-size: cover` math
+        let sx = 0;
+        let sy = 0;
+        let sw = srcW;
+        let sh = srcH;
+        if (srcAspect > boxAspect) {
+          sw = srcH * boxAspect;
+          sx = (srcW - sw) / 2;
+        } else {
+          sh = srcW / boxAspect;
+          sy = slot.alignY === 'top' ? (srcH - sh) * 0.12 : (srcH - sh) / 2;
+        }
+
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+        const crisp = canvas.toDataURL('image/jpeg', 0.93);
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(crisp);
+      } catch {
+        resolve('');
+      }
+    };
+    img.onerror = () => resolve('');
+    img.src = slot.dataUrl;
+  });
+}
+
 function triggerPdfDownload(pdf: any, safeName: string): void {
   try {
     const blob = pdf.output('blob');
@@ -285,8 +478,9 @@ export async function exportReportToPdf(
   const pageHeight = 540;
   const isMobile =
     /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '') || window.innerWidth <= 920;
-  const exportScale = isMobile ? 1.8 : 2.2;
-  const jpegQuality = 0.88;
+  // Crisp high-DPI page capture (2.4x mobile = 2304x1296 = 2.98 MP safe for iOS; 3.0x desktop = 2880x1620)
+  const exportScale = isMobile ? 2.4 : 3.0;
+  const jpegQuality = 0.94;
 
   document.body.classList.add('exporting-pdf');
   await waitForFrame();
@@ -309,8 +503,11 @@ export async function exportReportToPdf(
       onProgress?.({
         current: index + 1,
         total: pages.length,
-        stage: `Merender halaman ${index + 1} / ${pages.length}...`,
+        stage: `Merender halaman HD ${index + 1} / ${pages.length}...`,
       });
+
+      // Measure exact photo box coordinates BEFORE capture while .exporting-pdf is unscaled 960x540
+      const photoSlots = collectPagePhotoSlots(page, pageWidth, pageHeight, imageCache);
 
       page.setAttribute('data-pdf-capture-target', '1');
       let canvas: HTMLCanvasElement;
@@ -409,6 +606,27 @@ export async function exportReportToPdf(
 
       canvas.width = 0;
       canvas.height = 0;
+
+      // Overlay each individual photo directly into jsPDF at native HD resolution so zoomed-in photos stay razor-sharp!
+      for (const slot of photoSlots) {
+        try {
+          const crispPhoto = await renderCrispCoverCrop(slot, isMobile);
+          if (crispPhoto) {
+            pdf.addImage(
+              crispPhoto,
+              'JPEG',
+              slot.xPt,
+              slot.yPt,
+              slot.wPt,
+              slot.hPt,
+              undefined,
+              'FAST'
+            );
+          }
+        } catch {
+          // Non-fatal: html2canvas base slide already contains the photo
+        }
+      }
 
       // Yield 1 event-loop tick so UI progress stays responsive
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));

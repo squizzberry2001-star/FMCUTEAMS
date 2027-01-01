@@ -206,6 +206,8 @@ export function ImageInput({ label, storeId, multiple, aspect = 'portrait', onUp
     if (!ctx) throw new Error('Gagal memproses gambar (Canvas API tidak didukung).');
 
     // Fill background with white in case of transparency
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, width, height);
 
@@ -216,7 +218,7 @@ export function ImageInput({ label, storeId, multiple, aspect = 'portrait', onUp
     const dx = (width - drawW) / 2 + offset.x * (width / rect.width);
     const dy = (height - drawH) / 2 + offset.y * (height / rect.height);
     ctx.drawImage(image, dx, dy, drawW, drawH);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', highRes ? 0.92 : 0.88));
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', highRes ? 0.94 : 0.92));
     if (!blob) throw new Error('HP Anda kehabisan memori saat mengecilkan foto ini. Cobalah foto yang ukurannya lebih kecil, atau gunakan format JPG.');
     return new File([blob], currentCrop.file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' });
   }

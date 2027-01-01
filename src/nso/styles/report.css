@@ -1186,7 +1186,7 @@
   border-radius: 6px 6px 0 0 !important;
 }
 
-/* --- HD PDF EXPORT ENHANCEMENTS --- */
+/* --- HD PDF EXPORT ENHANCEMENTS (Smooth high-quality photo interpolation — NEVER crisp-edges nearest-neighbor!) --- */
 .exporting-pdf img,
 .exporting-pdf .photo-filled,
 .exporting-pdf .cover-photo,
@@ -1195,6 +1195,5 @@
 .pdf-hd-export .photo-filled,
 .pdf-hd-export .cover-photo,
 .pdf-hd-export .crew-card-photo-cover {
-  image-rendering: -webkit-optimize-contrast !important;
-  image-rendering: crisp-edges !important;
+  image-rendering: auto !important;
 }

@@ -197,17 +197,35 @@ export default async function handler(req: any, res: any) {
   const timeout = setTimeout(() => controller.abort(), 14_000);
 
   try {
-    const candidates: string[] = [rawUrl];
+    const candidates: string[] = [];
     const driveId = extractGoogleDriveFileId(rawUrl);
     if (driveId) {
-      const altUrls = [
-        `https://lh3.googleusercontent.com/d/${driveId}=w1600`,
-        `https://drive.google.com/thumbnail?id=${driveId}&sz=w1600`,
-        `https://drive.usercontent.google.com/download?id=${driveId}&export=view`,
-      ];
-      for (const alt of altUrls) {
+      // Bare lh3.googleusercontent.com/d/<ID> without =w/=s defaults to a tiny 512px thumbnail!
+      // Always prioritize full-HD (=w2400) variants first unless caller already asked for >=1600px or =s0.
+      const explicitSizeMatch = rawUrl.match(/=(?:w|s)(\d+)\b/i);
+      const explicitSize = explicitSizeMatch ? Number(explicitSizeMatch[1]) : -1;
+      const isAlreadyFullRes = explicitSize === 0 || explicitSize >= 1600;
+
+      const prioritized = isAlreadyFullRes
+        ? [
+            rawUrl,
+            `https://lh3.googleusercontent.com/d/${driveId}=w2400`,
+            `https://drive.google.com/thumbnail?id=${driveId}&sz=w2400`,
+            `https://drive.usercontent.google.com/download?id=${driveId}&export=view`,
+            `https://lh3.googleusercontent.com/d/${driveId}=w1600`,
+          ]
+        : [
+            `https://lh3.googleusercontent.com/d/${driveId}=w2400`,
+            `https://drive.google.com/thumbnail?id=${driveId}&sz=w2400`,
+            `https://drive.usercontent.google.com/download?id=${driveId}&export=view`,
+            `https://lh3.googleusercontent.com/d/${driveId}=w1600`,
+            rawUrl,
+          ];
+      for (const alt of prioritized) {
         if (!candidates.includes(alt)) candidates.push(alt);
       }
+    } else {
+      candidates.push(rawUrl);
     }
 
     for (const candidateUrl of candidates) {

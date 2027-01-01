@@ -162,18 +162,17 @@ function resolveDriveUrl(url?: string): string | undefined {
   if (!url) return url;
   let finalUrl = url;
 
-  // Extract Google Drive ID if present from any Drive URL format and upgrade to HD 2560px
-  const driveIdMatch = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=view&)?id=)([a-zA-Z0-9_-]+)/) ||
-                       url.match(/drive\.google\.com\/thumbnail\?id=([a-zA-Z0-9_-]+)/);
+  // Extract Google Drive ID from ANY format (including bare lh3.googleusercontent.com/d/<ID> which otherwise defaults to 512px!)
+  const driveIdMatch =
+    url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/) ||
+    url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=view&)?id=)([a-zA-Z0-9_-]+)/) ||
+    url.match(/drive\.google\.com\/thumbnail\?id=([a-zA-Z0-9_-]+)/) ||
+    (url.includes('drive.google.com') ? url.match(/[?&]id=([a-zA-Z0-9_-]+)/) : null);
+
   if (driveIdMatch && driveIdMatch[1]) {
-    finalUrl = `https://drive.google.com/thumbnail?id=${driveIdMatch[1]}&sz=w2560`;
-  } else if (url.includes('drive.google.com') && url.includes('id=')) {
-    const idMatch = url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-    if (idMatch && idMatch[1]) {
-      finalUrl = `https://drive.google.com/thumbnail?id=${idMatch[1]}&sz=w2560`;
-    }
+    finalUrl = `https://lh3.googleusercontent.com/d/${driveIdMatch[1]}=w2400`;
   } else if (url.includes('drive.google.com') && url.includes('&sz=')) {
-    finalUrl = url.replace(/&sz=w?\d+/, '&sz=w2560');
+    finalUrl = url.replace(/&sz=w?\d+/, '&sz=w2400');
   }
 
   // Prevent html2canvas CORS issues by proxying Google Drive images through our API

@@ -3208,9 +3208,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
       img.onload = () => {
         try {
-          let w = img.naturalWidth || img.width || 1200;
-          let h = img.naturalHeight || img.height || 900;
-          const maxDim = 1024;
+          let w = img.naturalWidth || img.width || 1600;
+          let h = img.naturalHeight || img.height || 1200;
+          const maxDim = 1600;
           if (w > maxDim || h > maxDim) {
             if (w > h) {
               h = Math.round((h * maxDim) / w);
@@ -3230,8 +3230,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             return reject(new Error('Canvas context unavailable'));
           }
 
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(img, 0, 0, w, h);
-          const cleanUrl = canvas.toDataURL('image/jpeg', 0.78);
+          const cleanUrl = canvas.toDataURL('image/jpeg', 0.90);
           canvas.width = 0;
           canvas.height = 0;
           cleanup();
@@ -3357,7 +3359,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
           ctx.restore();
 
-          const stampedOut = canvas.toDataURL('image/jpeg', 0.82);
+          const stampedOut = canvas.toDataURL('image/jpeg', 0.92);
           canvas.width = 0;
           canvas.height = 0;
           resolve(stampedOut);
@@ -3404,6 +3406,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           topCanvas.height = halfH + overlap;
           const topCtx = topCanvas.getContext('2d');
           if (topCtx) {
+            topCtx.imageSmoothingEnabled = true;
+            topCtx.imageSmoothingQuality = 'high';
             topCtx.drawImage(
               img,
               0, 0, w, halfH + overlap, // source
@@ -3419,6 +3423,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           bottomCanvas.height = sh;
           const bottomCtx = bottomCanvas.getContext('2d');
           if (bottomCtx) {
+            bottomCtx.imageSmoothingEnabled = true;
+            bottomCtx.imageSmoothingQuality = 'high';
             bottomCtx.drawImage(
               img,
               0, sy, w, sh, // source
@@ -3426,8 +3432,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             );
           }
 
-          const topBase64 = topCanvas.toDataURL('image/jpeg', 0.80);
-          const bottomBase64 = bottomCanvas.toDataURL('image/jpeg', 0.80);
+          const topBase64 = topCanvas.toDataURL('image/jpeg', 0.92);
+          const bottomBase64 = bottomCanvas.toDataURL('image/jpeg', 0.92);
           topCanvas.width = 0;
           topCanvas.height = 0;
           bottomCanvas.width = 0;

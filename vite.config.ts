@@ -56,10 +56,16 @@ function nsoLocalApiPlugin(): Plugin {
             res.end('Host not permitted');
             return;
           }
+          // Upgrade bare lh3.googleusercontent.com/d/<ID> (which defaults to 512px) to full HD =w2400
+          let fetchUrl = targetUrl;
+          const lh3Match = targetUrl.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]{10,})(?:=([a-z]\d+))?/i);
+          if (lh3Match && lh3Match[1] && !lh3Match[2]) {
+            fetchUrl = `https://lh3.googleusercontent.com/d/${lh3Match[1]}=w2400`;
+          }
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 12_000);
           try {
-            const upstream = await fetch(targetUrl, {
+            const upstream = await fetch(fetchUrl, {
               redirect: 'follow',
               signal: controller.signal,
               headers: {

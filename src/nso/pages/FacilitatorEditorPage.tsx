@@ -310,9 +310,12 @@ function updateArrayItem<T extends { id?: string; crewId?: string }>(items: T[],
 
 function resolveDriveUrl(url?: string): string | undefined {
   if (!url) return url;
-  const driveIdMatch = url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=view&)?id=)([a-zA-Z0-9_-]+)/) || url.match(/drive\.google\.com\/thumbnail\?id=([a-zA-Z0-9_-]+)/);
-  if (driveIdMatch && driveIdMatch[1]) return `https://drive.google.com/thumbnail?id=${driveIdMatch[1]}&sz=w2560`;
-  if (url.includes('drive.google.com') && url.includes('&sz=')) return url.replace(/&sz=w?\d+/, '&sz=w2560');
+  const driveIdMatch =
+    url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/) ||
+    url.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?(?:export=view&)?id=)([a-zA-Z0-9_-]+)/) ||
+    url.match(/drive\.google\.com\/thumbnail\?id=([a-zA-Z0-9_-]+)/);
+  if (driveIdMatch && driveIdMatch[1]) return `https://lh3.googleusercontent.com/d/${driveIdMatch[1]}=w2400`;
+  if (url.includes('drive.google.com') && url.includes('&sz=')) return url.replace(/&sz=w?\d+/, '&sz=w2400');
   return url;
 }
 
