@@ -21,6 +21,7 @@ import {
 } from '../../services/userLivePresenceService';
 import { ClassifiedAgenda, exportRowsToExcel } from './adminTypes';
 import { AdminMobileSheet } from './AdminMobileSheet';
+import { confirmDialog } from '../common/ConfirmDialogHost';
 
 interface AdminLiveMonitorViewProps {
   users: User[];
@@ -219,9 +220,15 @@ export const AdminLiveMonitorView: React.FC<AdminLiveMonitorViewProps> = ({
     setTimeout(() => setToastMsg(null), 4000);
   };
 
-  const handleResetPw = (userName: string) => {
+  const handleResetPw = async (userName: string) => {
     if (!onResetUserPassword) return;
-    if (!window.confirm(`Reset password "${userName}" kembali ke NIK / default?`)) return;
+    const ok = await confirmDialog({
+      title: 'Reset Password Pengguna',
+      message: `Reset password "${userName}" kembali ke NIK / default?`,
+      confirmLabel: 'Reset Password',
+      tone: 'danger',
+    });
+    if (!ok) return;
     onResetUserPassword(userName);
     setToastMsg(`Password "${userName}" berhasil di-reset.`);
     setTimeout(() => setToastMsg(null), 3500);

@@ -75,6 +75,7 @@ import {
 } from './services/userAuthSyncService';
 import { Shield, ArrowLeft } from 'lucide-react';
 import { GpsEnforcerGuard } from './components/common/GpsEnforcerGuard';
+import { showToast } from './components/common/ToastHost';
 
 // Code-split heavy & non-splash components to make initial splash & login load instantly on mobile
 const AdminPortal = lazy(() =>
@@ -875,8 +876,10 @@ export const App: React.FC = () => {
             currentName.toLowerCase().includes(picName.toLowerCase())));
 
       if (!isAssigned) {
-        alert(
-          `Akses Ditolak: Form visit hanya dapat dibuka oleh personel yang dijadwalkan (${picName}).`
+        showToast(
+          `Akses ditolak: Form visit hanya dapat dibuka oleh ${picName}.`,
+          'warning',
+          4000
         );
         setMobileScreen('main');
       }

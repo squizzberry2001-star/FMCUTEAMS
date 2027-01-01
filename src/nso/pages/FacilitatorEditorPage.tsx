@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
 import {
@@ -101,6 +101,7 @@ import {
 } from '@nso/lib/remoteStore';
 import { ActiveNsoEditor, subscribeNsoStorePresence } from '@nso/lib/presenceService';
 import { showToast } from '../../components/common/ToastHost';
+import { confirmDialog } from '../../components/common/ConfirmDialogHost';
 import { triggerHaptic } from '../../utils/haptics';
 import { computeSyncedElapsedMs, getServerNowIso, getServerNowMs, syncServerClock } from '@nso/lib/serverTime';
 
@@ -1039,7 +1040,7 @@ function groupHasCompleteRoles(group: SpeedAccuracyGroup) {
   return (Object.entries(required) as [GroupRole, number][]).every(([role, count]) => (group.roleAssignments?.[role] ?? []).filter(Boolean).length >= count);
 }
 
-function BehaviorCrewCard({
+const BehaviorCrewCard = memo(function BehaviorCrewCard({
   row,
   crewName,
   shortName,
@@ -1175,7 +1176,13 @@ function BehaviorCrewCard({
       ) : null}
     </div>
   );
-}
+}, (prev, next) =>
+  prev.row === next.row &&
+  prev.crewName === next.crewName &&
+  prev.shortName === next.shortName &&
+  prev.crewLevel === next.crewLevel &&
+  prev.isOpen === next.isOpen
+);
 
 function SpeedSlotCard({
   slotIndex,
@@ -1547,11 +1554,23 @@ export default function FacilitatorEditor() {
     return subscribeNsoStorePresence(presenceStoreId, presenceEditorName, setPeerEditors);
   }, [presenceStoreId, presenceEditorName]);
 
-  const docCapacity = useMemo(() => {
-    if (!report) return { bytes: 0, percent: 0 };
-    return estimateNsoReportBytes(report);
+  const [docCapacity, setDocCapacity] = useState<{ bytes: number; percent: number }>({ bytes: 0, percent: 0 });
+  useEffect(() => {
+    if (!report) {
+      setDocCapacity({ bytes: 0, percent: 0 });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const latest = latestReportRef.current;
+      if (!latest) return;
+      const next = estimateNsoReportBytes(latest);
+      setDocCapacity((prev) =>
+        prev.percent === next.percent && Math.abs(prev.bytes - next.bytes) < 4096 ? prev : next
+      );
+    }, 900);
+    return () => window.clearTimeout(timer);
   }, [
-    report?.updatedAt,
+    report?.id,
     report?.crews.length,
     report?.speedGroups.length,
     report?.timers.length,
@@ -1935,8 +1954,16 @@ export default function FacilitatorEditor() {
     patch((r) => ({ ...r, behaviorRows: updateArrayItem(r.behaviorRows, crewId, { ...nextRow, updatedAt: ts }) }));
   }
 
-  function setAllCrewsBehaviorOk(checkAll: boolean) {
-    if (!checkAll && !confirm('Reset checklist behavior semua crew?')) return;
+  async function setAllCrewsBehaviorOk(checkAll: boolean) {
+    if (!checkAll) {
+      const ok = await confirmDialog({
+        title: 'Reset Behavior Crew',
+        message: 'Reset checklist behavior semua crew menjadi belum dicentang?',
+        confirmLabel: 'Reset',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
     window.navigator?.vibrate?.(40);
     const ts = getServerNowIso();
     const fullValues = Object.fromEntries(BEHAVIOR_METRICS.map((m) => [m, checkAll ? 'Y' : 'N'])) as CrewBehaviorRow['values'];
@@ -2054,8 +2081,14 @@ export default function FacilitatorEditor() {
     smoothScrollToDomId(`nso-group-${nextGroup.id}`);
   }
 
-  function deleteSpeedGroup(group: SpeedAccuracyGroup) {
-    if (!confirm(`Hapus ${group.title}?`)) return;
+  async function deleteSpeedGroup(group: SpeedAccuracyGroup) {
+    const ok = await confirmDialog({
+      title: `Hapus ${group.title}`,
+      message: `Hapus ${group.title} beserta seluruh transaksi dan data timer di dalamnya?`,
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+    });
+    if (!ok) return;
     const remainingGroups = report?.speedGroups.filter((item) => item.id !== group.id) ?? [];
     const nextOpenGroupId = remainingGroups.some((item) => item.id === openGroupId)
       ? openGroupId
@@ -2076,6 +2109,7 @@ export default function FacilitatorEditor() {
       };
     });
     setOpenGroupId(nextOpenGroupId);
+    showToast(`${group.title} dihapus`, 'info', 2200);
   }
 
   function addTransactionToGroup(groupId: string) {
@@ -3321,9 +3355,16 @@ export default function FacilitatorEditor() {
                                   <button
                                     type="button"
                                     className="nso-v3-icon-btn compact"
-                                    onClick={() => {
-                                      if (!confirm(`Reset & buka kunci Transaksi ${trx.label || idx + 1}?`)) return;
+                                    onClick={async () => {
+                                      const ok = await confirmDialog({
+                                        title: 'Reset & Buka Kunci Transaksi',
+                                        message: `Reset timer & buka kunci Transaksi ${trx.label || idx + 1}?`,
+                                        confirmLabel: 'Reset / Unlock',
+                                        tone: 'danger',
+                                      });
+                                      if (!ok) return;
                                       handleResetTransaction(group.id, trx.id);
+                                      showToast(`Transaksi ${trx.label || idx + 1} di-reset`, 'info', 2000);
                                     }}
                                   >
                                     <RotateCcw size={11} />
@@ -3969,13 +4010,33 @@ export default function FacilitatorEditor() {
                               className="lo-del-btn"
                               aria-label={`Hapus ${item.product}`}
                               title="Hapus sisa produk"
-                              onClick={() => {
-                                if (!confirm(`Hapus sisa produk "${item.product}"?`)) return;
+                              onClick={async () => {
+                                const ok = await confirmDialog({
+                                  title: 'Hapus Sisa Produk',
+                                  message: `Hapus sisa produk "${item.product}"?`,
+                                  confirmLabel: 'Hapus',
+                                  tone: 'danger',
+                                });
+                                if (!ok) return;
+                                const deletedItem = item;
                                 patch((r) => ({
                                   ...r,
-                                  leftoverProducts: (r.leftoverProducts ?? []).filter((line) => line.id !== item.id),
-                                  deletedLeftoverIds: Array.from(new Set([...(r.deletedLeftoverIds ?? []), item.id]))
+                                  leftoverProducts: (r.leftoverProducts ?? []).filter((line) => line.id !== deletedItem.id),
+                                  deletedLeftoverIds: Array.from(new Set([...(r.deletedLeftoverIds ?? []), deletedItem.id]))
                                 }));
+                                showToast({
+                                  message: `"${deletedItem.product}" dihapus`,
+                                  tone: 'info',
+                                  durationMs: 4500,
+                                  actionLabel: 'Urungkan',
+                                  onAction: () => {
+                                    patch((r) => ({
+                                      ...r,
+                                      leftoverProducts: [deletedItem, ...(r.leftoverProducts ?? [])],
+                                      deletedLeftoverIds: (r.deletedLeftoverIds ?? []).filter((idVal) => idVal !== deletedItem.id),
+                                    }));
+                                  },
+                                });
                               }}
                             >
                               <Trash2 size={14} />
@@ -4357,16 +4418,36 @@ export default function FacilitatorEditor() {
                         <button
                           type="button"
                           className="nso-v3-icon-btn danger compact"
-                          onClick={() => {
-                            if (!confirm(`Hapus crew ${editingCrew.name || 'ini'}?`)) return;
-                            const deletedId = editingCrew.id;
+                          onClick={async () => {
+                            const ok = await confirmDialog({
+                              title: 'Hapus Crew',
+                              message: `Hapus crew ${editingCrew.name || 'ini'} dari daftar?`,
+                              confirmLabel: 'Hapus',
+                              tone: 'danger',
+                            });
+                            if (!ok) return;
+                            const deletedCrew = editingCrew;
                             patch((r) => ({
                               ...r,
-                              crews: r.crews.filter((c) => c.id !== deletedId),
-                              deletedCrewIds: [...(r.deletedCrewIds ?? []), deletedId],
+                              crews: r.crews.filter((c) => c.id !== deletedCrew.id),
+                              deletedCrewIds: Array.from(new Set([...(r.deletedCrewIds ?? []), deletedCrew.id])),
                             }));
                             setEditingCrewId(null);
-                            showToast('Crew berhasil dihapus', 'info', 2200);
+                            showToast({
+                              message: `Crew ${deletedCrew.name || ''} dihapus`.trim(),
+                              tone: 'info',
+                              durationMs: 5000,
+                              actionLabel: 'Urungkan',
+                              onAction: () => {
+                                patch((r) => ({
+                                  ...r,
+                                  crews: r.crews.some((c) => c.id === deletedCrew.id)
+                                    ? r.crews
+                                    : [...r.crews, deletedCrew],
+                                  deletedCrewIds: (r.deletedCrewIds ?? []).filter((idVal) => idVal !== deletedCrew.id),
+                                }));
+                              },
+                            });
                           }}
                         >
                           <Trash2 size={14} />
@@ -4402,7 +4483,7 @@ async function dataUrlToImageFile(dataUrl: string, filename: string): Promise<Fi
   return new File([blob], filename, { type: blob.type || 'image/jpeg' });
 }
 
-function SinglePhotoTile({
+const SinglePhotoTile = memo(function SinglePhotoTile({
   photoUrl,
   title,
   badgeLabel,
@@ -4487,11 +4568,18 @@ function SinglePhotoTile({
           type="button"
           className="nso-v3-photo-corner-btn delete"
           disabled={uploading}
-          onClick={(e) => {
+          onClick={async (e) => {
             e.stopPropagation();
-            if (!confirm(`Hapus ${title}?`)) return;
+            const ok = await confirmDialog({
+              title: 'Hapus Foto',
+              message: `Hapus ${title}?`,
+              confirmLabel: 'Hapus',
+              tone: 'danger',
+            });
+            if (!ok) return;
             setPreviewOpen(false);
             onDelete();
+            showToast('Foto dihapus', 'info', 2000);
           }}
           title="Hapus foto"
           aria-label={`Hapus ${title}`}
@@ -4587,9 +4675,15 @@ function SinglePhotoTile({
         : null}
     </>
   );
-}
+}, (prev, next) =>
+  prev.photoUrl === next.photoUrl &&
+  prev.title === next.title &&
+  prev.badgeLabel === next.badgeLabel &&
+  prev.storeId === next.storeId &&
+  prev.variant === next.variant
+);
 
-function PhotoBucketPanel({
+const PhotoBucketPanel = memo(function PhotoBucketPanel({
   id,
   title,
   storeId,
@@ -4673,7 +4767,7 @@ function PhotoBucketPanel({
 
       {photos.length === 0 ? (
         <div style={{ padding: 22, borderRadius: 12, border: '1.5px dashed #cbd5e1', background: '#f8fafc', textAlign: 'center', color: '#64748b', fontSize: 12.5 }}>
-          Belum ada foto. Klik tombol Camera atau Gallery di atas.
+          Belum ada foto. Klik ikon kamera atau galeri di atas.
         </div>
       ) : (
         <div className="nso-v3-photo-grid">
@@ -4710,11 +4804,18 @@ function PhotoBucketPanel({
                   type="button"
                   className="nso-v3-photo-corner-btn delete"
                   disabled={isSavingThis}
-                  onClick={(e) => {
+                  onClick={async (e) => {
                     e.stopPropagation();
-                    if (!confirm('Hapus foto ini?')) return;
+                    const ok = await confirmDialog({
+                      title: 'Hapus Foto',
+                      message: `Hapus foto ke-${index + 1} dari ${title}?`,
+                      confirmLabel: 'Hapus',
+                      tone: 'danger',
+                    });
+                    if (!ok) return;
                     if (previewIndex === index) setPreviewIndex(null);
                     onDelete(index);
+                    showToast('Foto dihapus', 'info', 2000);
                   }}
                   title="Hapus foto"
                   aria-label={`Hapus foto ${index + 1}`}
@@ -4850,4 +4951,10 @@ function PhotoBucketPanel({
         : null}
     </div>
   );
-}
+}, (prev, next) =>
+  prev.photos === next.photos &&
+  prev.id === next.id &&
+  prev.title === next.title &&
+  prev.storeId === next.storeId &&
+  prev.aspect === next.aspect
+);

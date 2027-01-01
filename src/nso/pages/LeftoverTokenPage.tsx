@@ -29,6 +29,7 @@ import { mergeProductMasters } from '@nso/lib/productMaster';
 import { useLiveProductMaster } from '@nso/lib/liveProductMaster';
 import { LeftoverProductLine, ProductCategory, ProductMasterItem, ReportData } from '@nso/lib/types';
 import { uid } from '@nso/lib/normalize';
+import { confirmDialog } from '../../components/common/ConfirmDialogHost';
 
 type CategoryFilter = 'ALL' | ProductCategory;
 
@@ -296,8 +297,14 @@ export default function LeftoverProductPage() {
     }));
   }
 
-  function deleteLine(item: LeftoverProductLine) {
-    if (!confirm(`Hapus "${item.product || 'produk ini'}" dari daftar sisa?`)) return;
+  async function deleteLine(item: LeftoverProductLine) {
+    const ok = await confirmDialog({
+      title: 'Hapus Sisa Produk',
+      message: `Hapus "${item.product || 'produk ini'}" dari daftar sisa?`,
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+    });
+    if (!ok) return;
     deletedIdsRef.current.add(item.id);
     patch((current) => ({
       ...current,

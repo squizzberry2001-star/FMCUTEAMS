@@ -1052,43 +1052,98 @@ export function pingUploadServer() {
   }
 }
 
-export async function uploadMedia(file: File, storeId: string): Promise<string> {
+export interface UploadMediaOptions {
+  maxRetries?: number;
+  timeoutMs?: number;
+  onRetry?: (nextAttempt: number, maxAttempts: number) => void;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function waitForOnlineBrief(maxWaitMs = 4500): Promise<void> {
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('online', finish);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, maxWaitMs);
+    window.addEventListener('online', finish, { once: true });
+  });
+}
+
+export async function uploadMedia(file: File, storeId: string, options?: UploadMediaOptions): Promise<string> {
   if (GOOGLE_SCRIPT_URL && GOOGLE_SCRIPT_URL.startsWith('https://script.google.com')) {
-    try {
-      const base64Url = await fileToDataUrl(file);
-      const extension = file.name.includes('.') ? file.name.split('.').pop() : 'jpg';
-      const filename = `${Date.now()}_${uid('media')}.${String(extension || 'jpg').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'jpg'}`;
+    const maxAttempts = Math.max(1, Math.min(5, options?.maxRetries ?? 3));
+    const timeoutMs = Math.max(8_000, options?.timeoutMs ?? 28_000);
+    const base64Url = await fileToDataUrl(file);
+    const extension = file.name.includes('.') ? file.name.split('.').pop() : 'jpg';
+    const filename = `${Date.now()}_${uid('media')}.${String(extension || 'jpg').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'jpg'}`;
+    const payloadBody = JSON.stringify({
+      filename: `${storeId}_${filename}`,
+      mimeType: file.type || 'image/jpeg',
+      base64: base64Url
+    });
 
-      const response = await fetch(GOOGLE_SCRIPT_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          filename: `${storeId}_${filename}`,
-          mimeType: file.type || 'image/jpeg',
-          base64: base64Url
-        })
-      });
+    let lastError: Error = new Error('Upload foto gagal.');
 
-      if (!response.ok) {
-        throw new Error(`Google Apps Script mengembalikan HTTP status ${response.status} (${response.statusText}).`);
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        await waitForOnlineBrief();
+        const response = await fetch(GOOGLE_SCRIPT_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: payloadBody,
+          signal: controller.signal
+        });
+        window.clearTimeout(timeoutId);
+
+        if (!response.ok) {
+          const nonRetryable = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
+          const err = new Error(`Google Apps Script mengembalikan HTTP status ${response.status} (${response.statusText}).`);
+          if (nonRetryable) throw Object.assign(err, { noRetry: true });
+          throw err;
+        }
+
+        const result = await response.json();
+        const photoUrl = result.url || result.directUrl || result.fileUrl || (result.fileId ? `https://lh3.googleusercontent.com/d/${result.fileId}` : '');
+        if ((result.success || result.status === 'success' || result.status === 'ONLINE') && photoUrl) {
+          return photoUrl;
+        }
+
+        throw new Error(result.error || result.message || 'Script Google Drive tidak mengembalikan URL foto.');
+      } catch (error) {
+        window.clearTimeout(timeoutId);
+        const isAbort = error instanceof Error && error.name === 'AbortError';
+        const rawMsg = error instanceof Error ? error.message : String(error);
+        const friendlyMsg = isAbort
+          ? 'Koneksi upload timeout. Sinyal terlalu lambat.'
+          : rawMsg.includes('Failed to fetch') || rawMsg.includes('NetworkError') || rawMsg.includes('Load failed')
+            ? 'Gagal menghubungi server upload. Periksa koneksi internet.'
+            : rawMsg;
+        lastError = new Error(friendlyMsg);
+
+        const noRetry = Boolean((error as { noRetry?: boolean } | null)?.noRetry);
+        if (noRetry || attempt >= maxAttempts) {
+          console.error(`Gagal upload ke Google Drive (percobaan ${attempt}/${maxAttempts}):`, error);
+          throw lastError;
+        }
+
+        const backoffMs = attempt === 1 ? 1100 : 2400;
+        options?.onRetry?.(attempt + 1, maxAttempts);
+        await waitMs(backoffMs);
       }
-
-      const result = await response.json();
-
-      const photoUrl = result.url || result.directUrl || result.fileUrl || (result.fileId ? `https://lh3.googleusercontent.com/d/${result.fileId}` : '');
-      if ((result.success || result.status === 'success' || result.status === 'ONLINE') && photoUrl) {
-        return photoUrl;
-      }
-
-      throw new Error(result.error || result.message || 'Script Google Drive tidak mengembalikan URL foto.');
-    } catch (error) {
-      console.error('Gagal upload ke Google Drive:', error);
-      const msg = error instanceof Error ? error.message : String(error);
-      if (msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('Load failed')) {
-        throw new Error('Gagal menghubungi Google Apps Script. Pastikan koneksi internet aktif.');
-      }
-      throw new Error(msg);
     }
+
+    throw lastError;
   }
 
   throw new Error('Sistem penyimpanan Google Drive belum dikonfigurasi.');

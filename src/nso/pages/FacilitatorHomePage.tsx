@@ -11,6 +11,7 @@ import { normalizeStoreName } from '@nso/lib/normalize';
 import { useNsoRouter } from '@nso/routerShim';
 import { getMasterStores, MasterStore } from '../../data/masterStoresData';
 import { showToast } from '../../components/common/ToastHost';
+import { confirmDialog } from '../../components/common/ConfirmDialogHost';
 import { triggerHaptic } from '../../utils/haptics';
 
 // SHA-256 hashes for offline/local-dev fallback only (zero plaintext secret in client bundle)
@@ -919,9 +920,12 @@ export default function FacilitatorHome() {
                 disabled={isCleaningOldStores || oldStores90d.length === 0}
                 onClick={async () => {
                   if (oldStores90d.length === 0 || isCleaningOldStores) return;
-                  const confirmed = window.confirm(
-                    `Hapus ${oldStores90d.length} laporan NSO yang terakhir diperbarui lebih dari 90 hari lalu?\n\nPastikan PDF laporan store lama sudah diarsipkan terlebih dahulu.`
-                  );
+                  const confirmed = await confirmDialog({
+                    title: 'Bersihkan Store > 90 Hari',
+                    message: `Hapus ${oldStores90d.length} laporan NSO yang terakhir diperbarui lebih dari 90 hari lalu?\n\nPastikan PDF laporan store lama sudah diarsipkan terlebih dahulu.`,
+                    confirmLabel: `Hapus ${oldStores90d.length} Store`,
+                    tone: 'danger',
+                  });
                   if (!confirmed) return;
                   setIsCleaningOldStores(true);
                   setSecretPanelNotice(`Membersihkan ${oldStores90d.length} store lama...`);

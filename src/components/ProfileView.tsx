@@ -28,6 +28,7 @@ import {
 } from '../services/userAuthSyncService';
 import { PageTransitionLoader } from './PageTransitionLoader';
 import { DeveloperFooter } from './DeveloperFooter';
+import { showToast } from './common/ToastHost';
 
 // Compress and center-crop avatar photo to 360x360 JPEG so it never exceeds localStorage quota
 const compressAvatarImage = (file: File): Promise<string> => {
@@ -111,7 +112,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      alert('Silakan pilih file gambar yang valid (JPG, PNG, atau WebP).');
+      showToast('Silakan pilih file gambar yang valid (JPG, PNG, atau WebP).', 'warning', 3200);
       return;
     }
 
@@ -147,7 +148,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setTimeout(() => setAvatarSuccess(null), 3500);
     } catch (err) {
       console.error('Gagal memproses foto profil:', err);
-      alert('Gagal memproses foto profil. Silakan pilih foto lain.');
+      showToast('Gagal memproses foto profil. Silakan pilih foto lain.', 'error', 3600);
     } finally {
       setIsUploadingAvatar(false);
       e.target.value = '';

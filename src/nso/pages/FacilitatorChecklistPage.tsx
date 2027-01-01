@@ -19,6 +19,8 @@ import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { MACHINE_STATUSES, READINESS_ACTIONS } from '@nso/lib/preparationChecklist';
 import { ReadinessItem, ReportData } from '@nso/lib/types';
 import { uid } from '@nso/lib/normalize';
+import { confirmDialog } from '../../components/common/ConfirmDialogHost';
+import { showToast } from '../../components/common/ToastHost';
 
 const AREA_OPTIONS = ['Equipment', 'Beverage', 'Kitchen', 'Tools', 'Raw Material', 'Other'];
 const SECTION_OPTIONS = ['Cashier', 'Beverage', 'Kitchen', 'Rawmat', 'Supplies', 'Tools', 'Layout', 'Cleaning'];
@@ -162,13 +164,20 @@ export default function FacilitatorChecklistSettingsPage() {
     }));
   }
 
-  function deleteItem(itemId: string) {
-    if (!confirm('Hapus item checklist ini?')) return;
+  async function deleteItem(itemId: string) {
+    const ok = await confirmDialog({
+      title: 'Hapus Item Checklist',
+      message: 'Hapus item checklist ini dari daftar kesiapan?',
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+    });
+    if (!ok) return;
     patch((current) => ({
       ...current,
       readinessChecklist: (current.readinessChecklist ?? []).filter((item) => item.id !== itemId),
       deletedReadinessIds: Array.from(new Set([...(current.deletedReadinessIds ?? []), itemId])),
     }));
+    showToast('Item checklist dihapus', 'info', 2000);
   }
 
   function addItem() {
@@ -180,8 +189,16 @@ export default function FacilitatorChecklistSettingsPage() {
     setExpandedIds((prev) => ({ ...prev, [created.id]: true }));
   }
 
-  function setAreaAllOk(markOk: boolean) {
-    if (!markOk && !confirm(`Reset status OK semua item di area ${activeArea}?`)) return;
+  async function setAreaAllOk(markOk: boolean) {
+    if (!markOk) {
+      const ok = await confirmDialog({
+        title: 'Reset Checklist Area',
+        message: `Reset status OK semua item di area ${activeArea}?`,
+        confirmLabel: 'Reset',
+        tone: 'danger',
+      });
+      if (!ok) return;
+    }
     window.navigator?.vibrate?.(40);
     const nowIso = getServerNowIso();
     patch((current) => ({

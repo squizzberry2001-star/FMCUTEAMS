@@ -7,10 +7,17 @@ export interface ToastPayload {
   message: string;
   tone?: ToastTone;
   durationMs?: number;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
-interface ActiveToast extends Required<ToastPayload> {
+interface ActiveToast {
   id: number;
+  message: string;
+  tone: ToastTone;
+  durationMs: number;
+  actionLabel?: string;
+  onAction?: () => void;
   exiting?: boolean;
 }
 
@@ -29,6 +36,8 @@ export function showToast(input: string | ToastPayload, tone: ToastTone = 'info'
           message: input.message,
           tone: input.tone ?? tone,
           durationMs: input.durationMs ?? durationMs,
+          actionLabel: input.actionLabel,
+          onAction: input.onAction,
         };
   if (!detail.message?.trim()) return;
   window.dispatchEvent(new CustomEvent<ToastPayload>(TOAST_EVENT, { detail }));
@@ -63,6 +72,8 @@ export const ToastHost: React.FC = () => {
         message: detail.message,
         tone: detail.tone ?? 'info',
         durationMs,
+        actionLabel: detail.actionLabel,
+        onAction: detail.onAction,
       };
 
       setToasts((prev) => [...prev.slice(-2), next]);
@@ -181,6 +192,33 @@ export const ToastHost: React.FC = () => {
             >
               {toast.message}
             </span>
+            {toast.actionLabel && toast.onAction ? (
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    toast.onAction?.();
+                  } finally {
+                    dismissNow(toast.id);
+                  }
+                }}
+                style={{
+                  height: 26,
+                  padding: '0 10px',
+                  borderRadius: 999,
+                  border: '1px solid #bbf7d0',
+                  background: '#ecfdf5',
+                  color: '#047857',
+                  fontSize: 11.5,
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {toast.actionLabel}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => dismissNow(toast.id)}

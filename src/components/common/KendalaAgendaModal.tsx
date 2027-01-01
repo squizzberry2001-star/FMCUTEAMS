@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ScheduleAgenda, User as UserType } from '../../types';
 import { formatTimeWibStr } from '../../services/userLivePresenceService';
+import { showToast } from './ToastHost';
 
 export interface KendalaAgendaModalProps {
   isOpen: boolean;
@@ -89,7 +90,7 @@ export const KendalaAgendaModal: React.FC<KendalaAgendaModalProps> = ({
   const handleSave = () => {
     const trimmed = kendalaText.trim();
     if (!trimmed) {
-      alert('Mohon tuliskan rincian kendala terlebih dahulu.');
+      showToast('Mohon tuliskan rincian kendala terlebih dahulu.', 'warning', 2800);
       return;
     }
 

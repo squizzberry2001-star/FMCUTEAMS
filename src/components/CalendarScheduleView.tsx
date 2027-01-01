@@ -21,6 +21,7 @@ import { ScheduleAgenda, User, SCHEDULE_CATEGORY_OPTIONS } from '../types';
 import { DeveloperFooter } from './DeveloperFooter';
 import { isSamePersonName } from '../data/masterStoresData';
 import { getMondayOfWeek } from '../utils/scheduleDateUtils';
+import { showToast } from './common/ToastHost';
 
 interface CalendarScheduleViewProps {
   user?: User | null;
@@ -291,7 +292,7 @@ export const CalendarScheduleView: React.FC<CalendarScheduleViewProps> = ({
     const appUrl = typeof window !== 'undefined' ? window.location.origin : 'https://fmcu-teams.web.app';
     const count = displayedAgendas.length;
     if (count === 0) {
-      alert('Tidak ada agenda yang terfilter untuk di-broadcast.');
+      showToast('Tidak ada agenda yang terfilter untuk di-broadcast.', 'warning', 2800);
       return;
     }
 

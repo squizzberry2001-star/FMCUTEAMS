@@ -115,6 +115,8 @@ import {
   isLikelyPrivateDrivePhotoUrl,
   isVisitReportCompatibleWithAgenda,
 } from '../../services/crossDeviceVisitSyncService';
+import { confirmDialog } from '../common/ConfirmDialogHost';
+import { showToast } from '../common/ToastHost';
 
 interface VisitReportFormProps {
   agenda: ScheduleAgenda;
@@ -3513,8 +3515,14 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     }
   };
 
-  const handleDeleteQsc = () => {
-    if (confirm('Hapus foto lembar QSC ini?')) {
+  const handleDeleteQsc = async () => {
+    const ok = await confirmDialog({
+      title: 'Hapus Foto QSC',
+      message: 'Hapus foto lembar QSC ini dari laporan visit?',
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+    });
+    if (ok) {
       const deletedTs = Date.now();
       markQscDeletedLocally(deletedTs);
       commitLocalFormMutation(
@@ -3530,6 +3538,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         }),
         { persistNow: true, savePhotosNow: true, pushCloudNow: true }
       );
+      showToast('Foto lembar QSC dihapus', 'info', 2200);
     }
   };
 
@@ -3695,7 +3704,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     const sourceText = latestObs.auditFinding?.replace(/<[^>]+>/g, ' ').trim() || '';
 
     if (!sourceText) {
-      alert('Kolom temuan wajib diisi terlebih dahulu sebelum AI dapat menganalisa.');
+      showToast('Kolom temuan wajib diisi terlebih dahulu sebelum AI dapat menganalisa.', 'warning', 3200);
       return;
     }
 
@@ -3728,11 +3737,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           { persistNow: true, pushCloudNow: true }
         );
       } else {
-        alert('Analisa AI gagal mendapatkan respon dari API Key. Silakan periksa koneksi internet atau coba beberapa saat lagi.');
+        showToast('Analisa AI gagal mendapatkan respon. Periksa koneksi internet atau coba lagi.', 'error', 4000);
       }
     } catch (err) {
       console.warn('TARO AI online analysis failed:', err);
-      alert('Analisa AI gagal menghubungi server. Silakan periksa koneksi internet Anda.');
+      showToast('Analisa AI gagal menghubungi server. Periksa koneksi internet Anda.', 'error', 4000);
     } finally {
       setAiLoadingIdx(null);
     }
@@ -3747,8 +3756,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       .filter((p) => p.caption.length > 0);
 
     if (validEvidences.length === 0) {
-      alert(
-        'Belum ada deskripsi foto di Section Bukti. Tambahkan foto & tuliskan deskripsi temuan di Section Bukti terlebih dahulu agar TARO AI dapat menganalisanya.'
+      showToast(
+        'Belum ada deskripsi foto di Section Bukti. Tuliskan deskripsi temuan di foto bukti terlebih dahulu.',
+        'warning',
+        3800
       );
       return;
     }
@@ -3789,11 +3800,11 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           { persistNow: true, pushCloudNow: true }
         );
       } else {
-        alert('Analisa AI gagal mendapatkan respon. Silakan periksa koneksi internet atau coba kembali.');
+        showToast('Analisa AI gagal mendapatkan respon. Periksa koneksi internet atau coba kembali.', 'error', 4000);
       }
     } catch (err) {
       console.error('TARO AI Analysis Error:', err);
-      alert('Terjadi kendala saat menganalisa kumpulan foto bukti dengan TARO AI.');
+      showToast('Terjadi kendala saat menganalisa kumpulan foto bukti dengan TARO AI.', 'error', 4000);
     } finally {
       setIsAiCompiling(false);
     }

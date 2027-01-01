@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { KendalaAgendaModal } from './common/KendalaAgendaModal';
 import { RescheduleVisitModal } from './common/RescheduleVisitModal';
+import { showToast } from './common/ToastHost';
 import { ScheduleAgenda, ScheduleCategory, User } from '../types';
 import {
   loadLeaflet,
@@ -176,13 +177,15 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
 
   const handleOpenVisitFormWithAutoIn = async () => {
     if (!isAssignedPerson) {
-      alert(
-        `Akses Ditolak: Form visit ini khusus untuk ${agenda.pic || 'personel yang dijadwalkan'}. Akun Anda (${currentUser?.name || 'User'}) tidak dijadwalkan pada kunjungan ini.`
+      showToast(
+        `Akses ditolak: Form visit khusus untuk ${agenda.pic || 'personel yang dijadwalkan'}.`,
+        'warning',
+        3800
       );
       return;
     }
     if (!isVisitOpenable) {
-      alert(`Form Visit terkunci. Jadwal kunjungan ke depan (${agenda.date}) belum tiba.`);
+      showToast(`Form Visit terkunci. Jadwal kunjungan (${agenda.date}) belum tiba.`, 'warning', 3200);
       return;
     }
     if (!agenda.actualIn) {
@@ -443,7 +446,7 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
               navigator.clipboard.writeText(
                 `${agenda.title} - ${agenda.date} ${agenda.time} WIB di ${agenda.location}`
               );
-              alert('Informasi agenda disalin ke clipboard!');
+              showToast('Informasi agenda disalin ke clipboard', 'success', 2200);
             }
           }}
           className="w-9 h-9 rounded-full iphone-glass-icon-btn flex items-center justify-center text-black active:scale-95 transition-transform cursor-pointer"

@@ -33,6 +33,8 @@ import {
 } from 'lucide-react';
 import { KendalaAgendaModal } from './common/KendalaAgendaModal';
 import { RescheduleVisitModal } from './common/RescheduleVisitModal';
+import { confirmDialog } from './common/ConfirmDialogHost';
+import { showToast } from './common/ToastHost';
 import { ScheduleAgenda, User, SCHEDULE_CATEGORY_OPTIONS } from '../types';
 import { CalendarStrip, CalendarFocusTrigger } from './CalendarStrip';
 import { DeveloperFooter } from './DeveloperFooter';
@@ -1268,9 +1270,16 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
               {user.isAdmin && onDeleteAgenda && (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.confirm(`Hapus agenda "${selectedAgenda.title}"? Perubahan akan langsung disinkronkan ke cloud.`)) {
+                  onClick={async () => {
+                    const ok = await confirmDialog({
+                      title: 'Hapus Agenda',
+                      message: `Hapus agenda "${selectedAgenda.title}"? Perubahan akan langsung disinkronkan ke cloud.`,
+                      confirmLabel: 'Hapus Agenda',
+                      tone: 'danger',
+                    });
+                    if (ok) {
                       onDeleteAgenda(selectedAgenda.id);
+                      showToast('Agenda dihapus', 'info', 2200);
                     }
                   }}
                   className="w-full py-2 px-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] flex items-center justify-center gap-1.5 border border-rose-200 transition-all active:scale-95 cursor-pointer mt-3"

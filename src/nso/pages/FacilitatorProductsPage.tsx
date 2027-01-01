@@ -16,6 +16,8 @@ import { ExternalLink, RefreshCw } from 'lucide-react';
 import { exportProductListPdf } from '@nso/lib/productListPdf';
 import { exportProductUsageExcel } from '@nso/lib/productUsageExcel';
 import { ProductLine, ProductMasterItem, ReportData, SpeedAccuracyGroup } from '@nso/lib/types';
+import { confirmDialog } from '../../components/common/ConfirmDialogHost';
+import { showToast } from '../../components/common/ToastHost';
 
 function IconButton({ icon, label, className = '', disabled, onClick, type = 'button' }: { icon: string; label: string; className?: string; disabled?: boolean; onClick?: () => void; type?: 'button' | 'submit' }) {
   return <button type={type} className={`icon-btn ${className}`} disabled={disabled} onClick={onClick} title={label} aria-label={label}><span>{icon}</span><b>{label}</b></button>;
@@ -238,12 +240,18 @@ export default function ProductAdminPage() {
     updateGroup(group.id, { transactions: group.transactions.map((trx) => trx.id === trxId ? { ...trx, ...nextTransaction, updatedAt: ts } : trx) });
   }
 
-  function deleteTransaction(group: SpeedAccuracyGroup, trxId: string) {
+  async function deleteTransaction(group: SpeedAccuracyGroup, trxId: string) {
     if (group.transactions.length <= 1) {
-      alert('Minimal harus ada 1 transaksi.');
+      showToast('Minimal harus ada 1 transaksi.', 'warning', 2600);
       return;
     }
-    if (!confirm('Hapus transaksi ini?')) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Transaksi',
+      message: 'Hapus transaksi ini dari kelompok simulasi?',
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+    });
+    if (!ok) return;
     const nextTransactions = group.transactions.filter((trx) => trx.id !== trxId);
     patch((r) => ({
       ...r,
@@ -253,6 +261,7 @@ export default function ProductAdminPage() {
       ),
     }));
     setSelectedTransactionId(nextTransactions[0]?.id ?? '');
+    showToast('Transaksi dihapus', 'info', 2000);
   }
 
   function addTransaction(group: SpeedAccuracyGroup) {
@@ -289,14 +298,20 @@ export default function ProductAdminPage() {
     updateTransaction(group, trxId, { products: [...transaction.products, { id: uid('prd'), product: first.name, article: first.article, category: first.category, qty: 1 }] });
   }
 
-  function deleteProduct(group: SpeedAccuracyGroup, trxId: string, productId: string) {
-    const ok = confirm('Hapus produk ini?');
+  async function deleteProduct(group: SpeedAccuracyGroup, trxId: string, productId: string) {
+    const ok = await confirmDialog({
+      title: 'Hapus Produk',
+      message: 'Hapus produk ini dari transaksi?',
+      confirmLabel: 'Hapus',
+      tone: 'danger',
+    });
     if (!ok) return;
     const transaction = group.transactions.find((trx) => trx.id === trxId);
     if (!transaction) return;
     const first = productMaster[0];
     const nextProducts = transaction.products.filter((product) => product.id !== productId);
     updateTransaction(group, trxId, { products: nextProducts.length ? nextProducts : first ? [{ id: uid('prd'), product: first.name, article: first.article, category: first.category, qty: 1 }] : [] });
+    showToast('Produk dihapus', 'info', 2000);
   }
 
   
@@ -308,8 +323,9 @@ export default function ProductAdminPage() {
       if (!master.length) throw new Error('Master produk tidak ditemukan di Excel.');
       patch((r) => ({ ...r, productMaster: master }));
       setStatus(`Master produk berhasil diupload: ${master.length} item.`);
+      showToast(`Master produk berhasil diupload (${master.length} item)`, 'success', 2800);
     } catch (error) {
-      alert(error instanceof Error ? error.message : 'Upload master produk gagal.');
+      showToast(error instanceof Error ? error.message : 'Upload master produk gagal.', 'error', 4000);
     } finally {
       setBusyLabel('');
     }
@@ -324,7 +340,13 @@ export default function ProductAdminPage() {
   
   async function saveGlobalTemplate() {
     if (!report) return;
-    if (!confirm('Jadikan kelompok dan produk saat ini sebagai Template Bawaan untuk pembuatan report NSO baru?')) return;
+    const ok = await confirmDialog({
+      title: 'Simpan Template Bawaan',
+      message: 'Jadikan kelompok dan produk saat ini sebagai Template Bawaan untuk pembuatan report NSO baru?',
+      confirmLabel: 'Simpan Template',
+      tone: 'primary',
+    });
+    if (!ok) return;
     try {
       const templateData = {
         speedGroups: report.speedGroups,
@@ -338,9 +360,9 @@ export default function ProductAdminPage() {
         evictNsoLocalStorageReports(report.id, 0);
         localStorage.setItem('nso_global_template', serialized);
       }
-      alert('Template bawaan berhasil disimpan! Semua report NSO baru akan menggunakan produk dan kelompok ini.');
+      showToast('Template bawaan berhasil disimpan untuk report NSO baru!', 'success', 3200);
     } catch (e) {
-      alert('Gagal menyimpan template: ' + String(e));
+      showToast('Gagal menyimpan template: ' + String(e), 'error', 4000);
     }
   }
 
