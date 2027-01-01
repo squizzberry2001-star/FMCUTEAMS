@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { uploadMedia, pingUploadServer } from '@nso/lib/remoteStore';
 
 interface ImageInputProps {
@@ -12,6 +13,7 @@ interface ImageInputProps {
   existingImageUrl?: string;
   editOnly?: boolean;
   highRes?: boolean;
+  minimal?: boolean;
 }
 
 interface CropState {
@@ -46,7 +48,7 @@ function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
 }
 
-export function ImageInput({ label, storeId, multiple, aspect = 'portrait', onUploaded, existingImageUrl, editOnly = false, highRes = false }: ImageInputProps) {
+export function ImageInput({ label, storeId, multiple, aspect = 'portrait', onUploaded, existingImageUrl, editOnly = false, highRes = false, minimal = false }: ImageInputProps) {
   const [queue, setQueue] = useState<File[]>([]);
   const [crop, setCrop] = useState<CropState | null>(null);
   const [zoom, setZoom] = useState(1.08);
@@ -241,7 +243,7 @@ export function ImageInput({ label, storeId, multiple, aspect = 'portrait', onUp
   const busy = uploading || preparingEdit;
 
   return (
-    <div className={`image-input-modern ${editOnly ? 'image-input-edit-only' : ''}`}>
+    <div className={`image-input-modern ${editOnly ? 'image-input-edit-only' : ''} ${minimal ? 'nso-v3-img-minimal' : ''}`}>
       {editOnly ? (
         existingImageUrl ? (
           <button className="icon-btn small-icon secondary" type="button" title="Edit Crop Foto" onClick={editExistingPhoto} disabled={busy}>
@@ -262,104 +264,107 @@ export function ImageInput({ label, storeId, multiple, aspect = 'portrait', onUp
       )}
       {busy ? <span className="mini-upload-loading"><span className="spinner" /> {uploading ? 'Uploading...' : 'Menyiapkan foto...'}</span> : null}
 
-      {crop ? (
-        <div className="modal-backdrop crop-modal-backdrop">
-          <div className="modal-card crop-modal-card">
-            <div className="section-header compact-header">
-              <div>
-                <p className="eyebrow">Crop Foto</p>
-                <h2>{label}</h2>
-              </div>
-              <button className="icon-btn" type="button" title="Tutup" onClick={closeCrop}>✕</button>
-            </div>
-            <div className="crop-frame-wrapper">
-              <div
-                ref={frameRef}
-                className={`crop-frame ${aspect}`}
-                style={aspect === 'original' && naturalRatio ? { aspectRatio: String(naturalRatio) } : undefined}
-                onPointerDown={startDrag}
-                onPointerMove={moveDrag}
-                onPointerUp={stopDrag}
-                onPointerCancel={stopDrag}
-                onDoubleClick={(e) => {
-                  e.preventDefault();
-                  setZoom((prev) => (prev > 1.8 ? 1.08 : Number((prev + 0.6).toFixed(2))));
-                }}
-              >
-                <img
-                  ref={imageRef}
-                  src={crop.url}
-                  alt="Crop preview"
-                  draggable={false}
-                  onLoad={(event) => {
-                    const img = event.currentTarget;
-                    if (img.naturalWidth && img.naturalHeight) setNaturalRatio(img.naturalWidth / img.naturalHeight);
-                  }}
-                  style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}
-                />
-                <div className="crop-guide">
-                  {aspect === 'portrait' ? (
-                    <svg className="crop-silhouette" viewBox="0 0 100 133" preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', stroke: 'rgba(255,255,255,0.6)', strokeWidth: '1.5', fill: 'none', strokeDasharray: '4 4' }}>
-                      {/* Head */}
-                      <ellipse cx="50" cy="40" rx="20" ry="26" />
-                      {/* Shoulders */}
-                      <path d="M 20 133 C 20 90, 80 90, 80 133" />
-                    </svg>
-                  ) : (
-                    <div className="crop-grid" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', border: 'none', backgroundImage: 'linear-gradient(to right, transparent 33.33%, rgba(255,255,255,0.3) 33.33%, rgba(255,255,255,0.3) 33.53%, transparent 33.53%, transparent 66.66%, rgba(255,255,255,0.3) 66.66%, rgba(255,255,255,0.3) 66.86%, transparent 66.86%), linear-gradient(to bottom, transparent 33.33%, rgba(255,255,255,0.3) 33.33%, rgba(255,255,255,0.3) 33.53%, transparent 33.53%, transparent 66.66%, rgba(255,255,255,0.3) 66.66%, rgba(255,255,255,0.3) 66.86%, transparent 66.86%)' }} />
-                  )}
+      {crop && typeof document !== 'undefined'
+        ? createPortal(
+            <div className="modal-backdrop crop-modal-backdrop">
+              <div className="modal-card crop-modal-card">
+                <div className="section-header compact-header">
+                  <div>
+                    <p className="eyebrow">Crop Foto</p>
+                    <h2>{label}</h2>
+                  </div>
+                  <button className="icon-btn" type="button" title="Tutup" onClick={closeCrop}>✕</button>
                 </div>
+                <div className="crop-frame-wrapper">
+                  <div
+                    ref={frameRef}
+                    className={`crop-frame ${aspect}`}
+                    style={aspect === 'original' && naturalRatio ? { aspectRatio: String(naturalRatio) } : undefined}
+                    onPointerDown={startDrag}
+                    onPointerMove={moveDrag}
+                    onPointerUp={stopDrag}
+                    onPointerCancel={stopDrag}
+                    onDoubleClick={(e) => {
+                      e.preventDefault();
+                      setZoom((prev) => (prev > 1.8 ? 1.08 : Number((prev + 0.6).toFixed(2))));
+                    }}
+                  >
+                    <img
+                      ref={imageRef}
+                      src={crop.url}
+                      alt="Crop preview"
+                      draggable={false}
+                      onLoad={(event) => {
+                        const img = event.currentTarget;
+                        if (img.naturalWidth && img.naturalHeight) setNaturalRatio(img.naturalWidth / img.naturalHeight);
+                      }}
+                      style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}
+                    />
+                    <div className="crop-guide">
+                      {aspect === 'portrait' ? (
+                        <svg className="crop-silhouette" viewBox="0 0 100 133" preserveAspectRatio="none" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', stroke: 'rgba(255,255,255,0.6)', strokeWidth: '1.5', fill: 'none', strokeDasharray: '4 4' }}>
+                          {/* Head */}
+                          <ellipse cx="50" cy="40" rx="20" ry="26" />
+                          {/* Shoulders */}
+                          <path d="M 20 133 C 20 90, 80 90, 80 133" />
+                        </svg>
+                      ) : (
+                        <div className="crop-grid" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', border: 'none', backgroundImage: 'linear-gradient(to right, transparent 33.33%, rgba(255,255,255,0.3) 33.33%, rgba(255,255,255,0.3) 33.53%, transparent 33.53%, transparent 66.66%, rgba(255,255,255,0.3) 66.66%, rgba(255,255,255,0.3) 66.86%, transparent 66.86%), linear-gradient(to bottom, transparent 33.33%, rgba(255,255,255,0.3) 33.33%, rgba(255,255,255,0.3) 33.53%, transparent 33.53%, transparent 66.66%, rgba(255,255,255,0.3) 66.66%, rgba(255,255,255,0.3) 66.86%, transparent 66.86%)' }} />
+                      )}
+                    </div>
 
-                {/* Floating zoom toolbar on cursor hover */}
-                <div className="crop-floating-zoom" onPointerDown={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="crop-float-btn"
-                    title="Perkecil (−)"
-                    onClick={() => setZoom((z) => clamp(Number((z - 0.2).toFixed(2)), 1, 3.5))}
-                  >
-                    −
-                  </button>
-                  <span className="crop-float-badge" title="Tingkat Zoom">
-                    {Math.round(zoom * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    className="crop-float-btn"
-                    title="Perbesar (+)"
-                    onClick={() => setZoom((z) => clamp(Number((z + 0.2).toFixed(2)), 1, 3.5))}
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    className="crop-float-btn reset"
-                    title="Reset Zoom & Posisi"
-                    onClick={() => { setZoom(1.08); setOffset({ x: 0, y: 0 }); }}
-                  >
-                    ⟲
-                  </button>
-                </div>
+                    {/* Floating zoom toolbar on cursor hover */}
+                    <div className="crop-floating-zoom" onPointerDown={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="crop-float-btn"
+                        title="Perkecil (−)"
+                        onClick={() => setZoom((z) => clamp(Number((z - 0.2).toFixed(2)), 1, 3.5))}
+                      >
+                        −
+                      </button>
+                      <span className="crop-float-badge" title="Tingkat Zoom">
+                        {Math.round(zoom * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        className="crop-float-btn"
+                        title="Perbesar (+)"
+                        onClick={() => setZoom((z) => clamp(Number((z + 0.2).toFixed(2)), 1, 3.5))}
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className="crop-float-btn reset"
+                        title="Reset Zoom & Posisi"
+                        onClick={() => { setZoom(1.08); setOffset({ x: 0, y: 0 }); }}
+                      >
+                        ⟲
+                      </button>
+                    </div>
 
-                <div className="crop-hover-hint">
-                  Scroll mouse di foto untuk zoom • Drag untuk geser
+                    <div className="crop-hover-hint">
+                      Scroll mouse di foto untuk zoom • Drag untuk geser
+                    </div>
+                  </div>
+                </div>
+                <div className="crop-controls">
+                  <div className="crop-zoom-header">
+                    <label>Zoom Foto: <b>{Math.round(zoom * 100)}%</b></label>
+                    <span className="crop-zoom-hint">Scroll kursor di foto / slider</span>
+                  </div>
+                  <input type="range" min="1" max="3.5" step="0.02" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} />
+                </div>
+                <div className="actions crop-actions">
+                  <button className="btn green" type="button" disabled={uploading} onClick={saveCrop}>{uploading ? <span className="spinner" /> : null}{uploading ? 'Uploading...' : 'Simpan Foto'}</button>
+                  <button className="btn secondary" type="button" disabled={uploading} onClick={closeCrop}>Batal</button>
                 </div>
               </div>
-            </div>
-            <div className="crop-controls">
-              <div className="crop-zoom-header">
-                <label>Zoom Foto: <b>{Math.round(zoom * 100)}%</b></label>
-                <span className="crop-zoom-hint">Scroll kursor di foto / slider</span>
-              </div>
-              <input type="range" min="1" max="3.5" step="0.02" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} />
-            </div>
-            <div className="actions crop-actions">
-              <button className="btn green" type="button" disabled={uploading} onClick={saveCrop}>{uploading ? <span className="spinner" /> : null}{uploading ? 'Uploading...' : 'Simpan Foto'}</button>
-              <button className="btn secondary" type="button" disabled={uploading} onClick={closeCrop}>Batal</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+            </div>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

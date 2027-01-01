@@ -7787,6 +7787,11 @@ table.app-table td {
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
 }
 
+.nso-v3-crew-card.is-selected {
+  border-color: #00a651;
+  box-shadow: 0 0 0 2px rgba(0, 166, 81, 0.16);
+}
+
 .nso-v3-crew-mini {
   display: flex;
   align-items: center;
@@ -12025,6 +12030,8 @@ table.app-table td {
   .nso-v3-history-card,
   .nso-v3-qr-backdrop,
   .nso-v3-qr-card,
+  .nso-v3-crew-modal-backdrop,
+  .nso-v3-crew-modal-card,
   .nso-v3-lightbox,
   .nso-v3-lightbox-img,
   .nso-v3-live-dot,
@@ -12034,5 +12041,344 @@ table.app-table td {
   .nso-v3-page .modal-card {
     animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================================================
+   NSO v3 MINIMALIST MODERN CREW EDITOR MODAL (Centered Desktop / Sheet Mobile)
+   ============================================================================ */
+.crop-modal-backdrop {
+  z-index: 160 !important;
+}
+
+.nso-v3-crew-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 135;
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: nsoQrFadeIn 150ms ease-out backwards;
+}
+
+.nso-v3-crew-modal-card {
+  position: relative;
+  width: min(440px, 100%);
+  max-height: calc(100svh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: #ffffff;
+  border-radius: 22px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08);
+  display: grid;
+  gap: 0;
+  animation: nsoQrPopIn 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.nso-v3-crew-modal-stripe {
+  height: 3.5px;
+  width: 100%;
+  background: linear-gradient(90deg, #00a651 0%, #00a651 50%, #0072bc 50%, #0072bc 100%);
+  border-radius: 22px 22px 0 0;
+}
+
+.nso-v3-crew-modal-handle {
+  display: none;
+}
+
+.nso-v3-crew-modal-body {
+  padding: 16px 18px 18px;
+  display: grid;
+  gap: 14px;
+}
+
+.nso-v3-crew-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nso-v3-crew-modal-eyebrow-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nso-v3-crew-modal-eyebrow {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #059669;
+  line-height: 1.2;
+}
+
+.nso-v3-crew-source-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  color: #047857;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.nso-v3-crew-modal-title {
+  margin: 2px 0 0 !important;
+  font-size: 16px !important;
+  font-weight: 800 !important;
+  color: #0f172a;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Unified Hero Photo + Compact Action Row */
+.nso-v3-crew-photo-panel {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 11px;
+  border-radius: 16px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-v3-crew-photo-panel .nso-v3-single-tile.crew {
+  width: 92px;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+}
+
+.nso-v3-crew-photo-panel .nso-v3-photo-corner-btn {
+  top: 5px;
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  border-radius: 8px;
+}
+
+.nso-v3-crew-photo-panel .nso-v3-photo-corner-btn.edit {
+  left: 5px;
+}
+
+.nso-v3-crew-photo-panel .nso-v3-photo-corner-btn.delete {
+  right: 5px;
+}
+
+.nso-v3-crew-photo-empty {
+  width: 92px;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  border: 1.5px dashed #cbd5e1;
+  background: #ffffff;
+  color: #94a3b8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.nso-v3-crew-photo-side {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.nso-v3-crew-photo-meta {
+  display: grid;
+  gap: 2px;
+}
+
+.nso-v3-crew-photo-meta b {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.2;
+}
+
+.nso-v3-crew-photo-meta span {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  line-height: 1.3;
+}
+
+/* Minimalist Light Camera / Gallery Buttons inside ImageInput minimal mode */
+.nso-v3-img-minimal .image-choice-row {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 7px !important;
+  width: 100% !important;
+}
+
+.nso-v3-img-minimal .image-choice-row .icon-btn.small-icon {
+  height: 36px !important;
+  min-height: 36px !important;
+  padding: 0 8px !important;
+  border-radius: 10px !important;
+  border: 1px solid #cbd5e1 !important;
+  background: #ffffff !important;
+  color: #0f172a !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  white-space: nowrap !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  transition: background 140ms ease, border-color 140ms ease, transform 100ms ease !important;
+}
+
+.nso-v3-img-minimal .image-choice-row .icon-btn.small-icon:hover:not(:disabled) {
+  background: #f1f5f9 !important;
+  border-color: #94a3b8 !important;
+}
+
+.nso-v3-img-minimal .image-choice-row .icon-btn.small-icon:active:not(:disabled) {
+  transform: scale(0.97) !important;
+}
+
+.nso-v3-img-minimal .image-choice-row .icon-btn.small-icon span {
+  width: 16px !important;
+  height: 16px !important;
+  min-width: 16px !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  color: #059669 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.nso-v3-img-minimal .image-choice-row .icon-btn.small-icon svg {
+  width: 15px !important;
+  height: 15px !important;
+}
+
+.nso-v3-img-minimal .image-input-label {
+  display: none !important;
+}
+
+/* Clean Compact 2-Row Crew Form */
+.nso-v3-crew-form {
+  display: grid;
+  gap: 10px;
+}
+
+.nso-v3-crew-form-row2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+  gap: 10px;
+}
+
+.nso-v3-crew-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nso-v3-crew-field label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  letter-spacing: 0.02em;
+}
+
+.nso-v3-crew-field input,
+.nso-v3-crew-field select {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 13.5px;
+  font-weight: 700;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nso-v3-crew-field input:focus,
+.nso-v3-crew-field select:focus {
+  border-color: #00a651;
+  box-shadow: 0 0 0 3px rgba(0, 166, 81, 0.14);
+}
+
+.nso-v3-crew-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.nso-v3-crew-modal-footer .nso-v3-icon-btn {
+  height: 38px;
+}
+
+.nso-v3-crew-modal-footer .nso-v3-icon-btn.primary {
+  min-width: 118px;
+}
+
+@media (max-width: 640px) {
+  .nso-v3-crew-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .nso-v3-crew-modal-card {
+    width: 100%;
+    max-width: 100%;
+    max-height: 90svh;
+    border-radius: 24px 24px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    animation: nsoSheetSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+
+  .nso-v3-crew-modal-stripe {
+    display: none;
+  }
+
+  .nso-v3-crew-modal-handle {
+    display: flex;
+    justify-content: center;
+    padding: 9px 0 2px;
+  }
+
+  .nso-v3-crew-modal-handle span {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: #cbd5e1;
+  }
+
+  .nso-v3-crew-modal-body {
+    padding: 8px 16px max(18px, env(safe-area-inset-bottom));
+    gap: 13px;
   }
 }

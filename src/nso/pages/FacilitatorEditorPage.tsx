@@ -1482,7 +1482,7 @@ export default function FacilitatorEditor() {
   const [editingTrxProductId, setEditingTrxProductId] = useState<string | null>(null);
 
   // Team, Crew & Speed state
-  const [openCrewIds, setOpenCrewIds] = useState<Record<string, boolean>>({});
+  const [editingCrewId, setEditingCrewId] = useState<string | null>(null);
   const [openBehaviorIds, setOpenBehaviorIds] = useState<Record<string, boolean>>({});
   const [openGroupId, setOpenGroupId] = useState('');
   const [showQuickTeamProducts, setShowQuickTeamProducts] = useState(false);
@@ -1523,6 +1523,17 @@ export default function FacilitatorEditor() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!editingCrewId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('.nso-v3-lightbox, .crop-modal-backdrop, .photo-editor-modal')) return;
+      setEditingCrewId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingCrewId]);
 
   const presenceStoreId = report?.id || '';
   const presenceEditorName =
@@ -2456,6 +2467,7 @@ export default function FacilitatorEditor() {
           : status;
 
   const allCrewNames = sortedCrews.map((c) => c.name);
+  const editingCrew = editingCrewId ? report.crews.find((c) => c.id === editingCrewId) ?? null : null;
 
   const activePhaseIndex = Math.max(0, PHASE_ORDER.indexOf(activePhase));
   const progressRingRadius = 6;
@@ -2845,9 +2857,8 @@ export default function FacilitatorEditor() {
                   onClick={() => {
                     const nextCrew = makeCrew();
                     patch((r) => ({ ...r, crews: [...r.crews, nextCrew] }));
-                    setOpenCrewIds((prev) => ({ ...prev, [nextCrew.id]: true }));
+                    setEditingCrewId(nextCrew.id);
                     triggerHaptic('light');
-                    smoothScrollToDomId(`nso-crew-${nextCrew.id}`);
                   }}
                 >
                   <UserPlus size={14} />
@@ -2890,19 +2901,20 @@ export default function FacilitatorEditor() {
               ) : (
                 <div className="nso-v3-crew-grid">
                   {sortedCrews.map((crew) => {
-                    const fromParticipant = crew.createdSource === 'audience';
                     const imageUrl = crew.photoUrl || crew.groomingPhotoUrl;
-                    const isOpen = Boolean(openCrewIds[crew.id]);
                     const shortName = formatMinimalCrewName(crew.name, allCrewNames);
+                    const isSelected = editingCrewId === crew.id;
                     return (
-                      <div id={`nso-crew-${crew.id}`} className={`nso-v3-crew-card ${isOpen ? 'is-open' : ''}`} key={crew.id}>
+                      <div id={`nso-crew-${crew.id}`} className={`nso-v3-crew-card ${isSelected ? 'is-selected' : ''}`} key={crew.id}>
                         <div className="nso-v3-crew-mini">
                           <button
                             type="button"
                             className="nso-v3-crew-trigger"
-                            aria-expanded={isOpen}
                             title={crew.name || 'Crew Baru'}
-                            onClick={() => setOpenCrewIds((prev) => ({ ...prev, [crew.id]: !isOpen }))}
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setEditingCrewId(crew.id);
+                            }}
                           >
                             {imageUrl ? (
                               <img className="nso-v3-avatar" src={resolveDriveUrl(imageUrl)} alt={crew.name} />
@@ -2917,86 +2929,17 @@ export default function FacilitatorEditor() {
                           <button
                             type="button"
                             className="nso-v3-icon-btn square"
-                            style={{ width: 28, height: 28, borderRadius: 8 }}
-                            title={isOpen ? 'Tutup' : 'Edit crew'}
-                            aria-label={isOpen ? 'Tutup' : `Edit ${crew.name}`}
-                            onClick={() => setOpenCrewIds((prev) => ({ ...prev, [crew.id]: !isOpen }))}
+                            style={{ width: 28, height: 28, minWidth: 28, borderRadius: 8 }}
+                            title="Edit crew"
+                            aria-label={`Edit ${crew.name || 'Crew'}`}
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setEditingCrewId(crew.id);
+                            }}
                           >
-                            {isOpen ? <ChevronUp size={13} /> : <Pencil size={12} />}
+                            <Pencil size={12} />
                           </button>
                         </div>
-                        {isOpen ? (
-                          <div className="nso-v2-accordion-body">
-                            <div className="grid grid-3">
-                              <Field label="Nama"><input value={crew.name} placeholder="NAMA LENGKAP" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, name: e.target.value.toUpperCase(), updatedAt: getServerNowIso() } : c)) }))} /></Field>
-                              <Field label="NIK"><input value={crew.nik} placeholder="Contoh: 2024001" inputMode="numeric" pattern="[0-9]*" onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, nik: e.target.value.replace(/\D/g, ''), updatedAt: getServerNowIso() } : c)) }))} /></Field>
-                              <Field label="Level"><select value={crew.level} onChange={(e) => patch((r) => ({ ...r, crews: r.crews.map((c) => (c.id === crew.id ? { ...c, level: e.target.value as any, updatedAt: getServerNowIso() } : c)) }))}>{CREW_LEVELS.map((level) => <option key={level}>{level}</option>)}</select></Field>
-                            </div>
-                            <div className="nso-v3-gap-group">
-                              <span className="nso-v3-gap-heading">Foto Crew</span>
-                              <div className="nso-v3-single-photo-wrap">
-                                {imageUrl ? (
-                                  <SinglePhotoTile
-                                    photoUrl={imageUrl}
-                                    title={`Foto Crew — ${crew.name || 'Crew'}`}
-                                    badgeLabel="Foto Crew"
-                                    storeId={report.id}
-                                    variant="crew"
-                                    onReplace={(nextUrl) =>
-                                      patch((r) => ({
-                                        ...r,
-                                        crews: r.crews.map((c) =>
-                                          c.id === crew.id ? { ...c, photoUrl: nextUrl, groomingPhotoUrl: nextUrl, updatedAt: getServerNowIso() } : c
-                                        ),
-                                      }))
-                                    }
-                                    onDelete={() =>
-                                      patch((r) => ({
-                                        ...r,
-                                        crews: r.crews.map((c) =>
-                                          c.id === crew.id ? { ...c, photoUrl: '', groomingPhotoUrl: '', updatedAt: getServerNowIso() } : c
-                                        ),
-                                      }))
-                                    }
-                                  />
-                                ) : null}
-                                <div className="nso-v3-single-photo-side">
-                                  {fromParticipant && imageUrl ? (
-                                    <span className="upload-status ok small-status">Dari peserta • Tap foto untuk perbesar</span>
-                                  ) : imageUrl ? (
-                                    <span className="upload-status ok small-status">Foto siap • Tap foto untuk perbesar</span>
-                                  ) : null}
-                                  <ImageInput
-                                    storeId={report.id}
-                                    label={imageUrl ? 'Ganti Foto' : 'Upload Foto'}
-                                    aspect="portrait"
-                                    onUploaded={(urls) =>
-                                      patch((r) => ({
-                                        ...r,
-                                        crews: r.crews.map((c) =>
-                                          c.id === crew.id ? { ...c, photoUrl: urls[0], groomingPhotoUrl: urls[0], updatedAt: getServerNowIso() } : c
-                                        ),
-                                      }))
-                                    }
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                              <button
-                                type="button"
-                                className="nso-v3-icon-btn danger compact"
-                                onClick={() => {
-                                  if (!confirm(`Hapus crew ${crew.name || 'ini'}?`)) return;
-                                  patch((r) => ({ ...r, crews: r.crews.filter((c) => c.id !== crew.id), deletedCrewIds: [...(r.deletedCrewIds ?? []), crew.id] }));
-                                }}
-                              >
-                                <Trash2 size={13} />
-                                <span>Hapus Crew</span>
-                              </button>
-                            </div>
-                          </div>
-                        ) : null}
                       </div>
                     );
                   })}
@@ -4238,6 +4181,217 @@ export default function FacilitatorEditor() {
           onClose={() => setQrModal(null)}
         />
       ) : null}
+
+      {editingCrew && typeof document !== 'undefined'
+        ? createPortal(
+            (() => {
+              const crewImageUrl = editingCrew.photoUrl || editingCrew.groomingPhotoUrl;
+              const fromParticipant = editingCrew.createdSource === 'audience';
+              return (
+                <div
+                  className="nso-v3-crew-modal-backdrop"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Edit Crew ${editingCrew.name || 'Baru'}`}
+                  onClick={() => setEditingCrewId(null)}
+                >
+                  <div className="nso-v3-crew-modal-card" onClick={(e) => e.stopPropagation()}>
+                    <div className="nso-v3-crew-modal-stripe" aria-hidden="true" />
+                    <div className="nso-v3-crew-modal-handle" aria-hidden="true">
+                      <span />
+                    </div>
+                    <div className="nso-v3-crew-modal-body">
+                      <div className="nso-v3-crew-modal-head">
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="nso-v3-crew-modal-eyebrow-row">
+                            <span className="nso-v3-crew-modal-eyebrow">Edit Crew</span>
+                            {fromParticipant ? (
+                              <span className="nso-v3-crew-source-pill">
+                                <CheckCircle2 size={10} />
+                                <span>Dari Peserta</span>
+                              </span>
+                            ) : null}
+                          </div>
+                          <h2 className="nso-v3-crew-modal-title">{editingCrew.name || 'Crew Baru'}</h2>
+                        </div>
+                        <button
+                          type="button"
+                          className="nso-v3-icon-btn square"
+                          onClick={() => setEditingCrewId(null)}
+                          aria-label="Tutup modal edit crew"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+
+                      <div className="nso-v3-crew-photo-panel">
+                        {crewImageUrl ? (
+                          <SinglePhotoTile
+                            photoUrl={crewImageUrl}
+                            title={`Foto Crew — ${editingCrew.name || 'Crew'}`}
+                            badgeLabel="Foto Crew"
+                            storeId={report.id}
+                            variant="crew"
+                            onReplace={(nextUrl) =>
+                              patch((r) => ({
+                                ...r,
+                                crews: r.crews.map((c) =>
+                                  c.id === editingCrew.id
+                                    ? { ...c, photoUrl: nextUrl, groomingPhotoUrl: nextUrl, updatedAt: getServerNowIso() }
+                                    : c
+                                ),
+                              }))
+                            }
+                            onDelete={() =>
+                              patch((r) => ({
+                                ...r,
+                                crews: r.crews.map((c) =>
+                                  c.id === editingCrew.id
+                                    ? { ...c, photoUrl: '', groomingPhotoUrl: '', updatedAt: getServerNowIso() }
+                                    : c
+                                ),
+                              }))
+                            }
+                          />
+                        ) : (
+                          <div className="nso-v3-crew-photo-empty">
+                            <User size={24} />
+                            <span>Belum ada</span>
+                          </div>
+                        )}
+                        <div className="nso-v3-crew-photo-side">
+                          <div className="nso-v3-crew-photo-meta">
+                            <b>Foto Crew</b>
+                            <span>
+                              {crewImageUrl
+                                ? 'Tap foto untuk perbesar • Ganti via kamera atau galeri'
+                                : 'Upload pasfoto 3:4 lewat kamera atau galeri'}
+                            </span>
+                          </div>
+                          <ImageInput
+                            storeId={report.id}
+                            label={crewImageUrl ? 'Ganti Foto' : 'Upload Foto'}
+                            aspect="portrait"
+                            minimal
+                            onUploaded={(urls) =>
+                              patch((r) => ({
+                                ...r,
+                                crews: r.crews.map((c) =>
+                                  c.id === editingCrew.id
+                                    ? { ...c, photoUrl: urls[0], groomingPhotoUrl: urls[0], updatedAt: getServerNowIso() }
+                                    : c
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="nso-v3-crew-form">
+                        <div className="nso-v3-crew-field">
+                          <label htmlFor="nso-crew-edit-name">Nama Lengkap</label>
+                          <input
+                            id="nso-crew-edit-name"
+                            value={editingCrew.name}
+                            placeholder="NAMA LENGKAP"
+                            onChange={(e) =>
+                              patch((r) => ({
+                                ...r,
+                                crews: r.crews.map((c) =>
+                                  c.id === editingCrew.id
+                                    ? { ...c, name: e.target.value.toUpperCase(), updatedAt: getServerNowIso() }
+                                    : c
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                        <div className="nso-v3-crew-form-row2">
+                          <div className="nso-v3-crew-field">
+                            <label htmlFor="nso-crew-edit-nik">NIK</label>
+                            <input
+                              id="nso-crew-edit-nik"
+                              value={editingCrew.nik}
+                              placeholder="Contoh: 2024001"
+                              inputMode="numeric"
+                              pattern="[0-9]*"
+                              onChange={(e) =>
+                                patch((r) => ({
+                                  ...r,
+                                  crews: r.crews.map((c) =>
+                                    c.id === editingCrew.id
+                                      ? { ...c, nik: e.target.value.replace(/\D/g, ''), updatedAt: getServerNowIso() }
+                                      : c
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                          <div className="nso-v3-crew-field">
+                            <label htmlFor="nso-crew-edit-level">Level</label>
+                            <select
+                              id="nso-crew-edit-level"
+                              value={editingCrew.level}
+                              onChange={(e) =>
+                                patch((r) => ({
+                                  ...r,
+                                  crews: r.crews.map((c) =>
+                                    c.id === editingCrew.id
+                                      ? { ...c, level: e.target.value as any, updatedAt: getServerNowIso() }
+                                      : c
+                                  ),
+                                }))
+                              }
+                            >
+                              {CREW_LEVELS.map((level) => (
+                                <option key={level} value={level}>
+                                  {level}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="nso-v3-crew-modal-footer">
+                        <button
+                          type="button"
+                          className="nso-v3-icon-btn danger compact"
+                          onClick={() => {
+                            if (!confirm(`Hapus crew ${editingCrew.name || 'ini'}?`)) return;
+                            const deletedId = editingCrew.id;
+                            patch((r) => ({
+                              ...r,
+                              crews: r.crews.filter((c) => c.id !== deletedId),
+                              deletedCrewIds: [...(r.deletedCrewIds ?? []), deletedId],
+                            }));
+                            setEditingCrewId(null);
+                            showToast('Crew berhasil dihapus', 'info', 2200);
+                          }}
+                        >
+                          <Trash2 size={14} />
+                          <span>Hapus</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="nso-v3-icon-btn primary"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            setEditingCrewId(null);
+                          }}
+                        >
+                          <Check size={15} />
+                          <span>Selesai</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })(),
+            document.body
+          )
+        : null}
     </main>
   );
 }
@@ -4270,8 +4424,7 @@ function SinglePhotoTile({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [zoomed, setZoomed] = useState(false);
 
-  const displayUrl =
-    (photoUrl.includes('drive.google.com/uc?export=view&id=') ? resolveDriveUrl(photoUrl) : photoUrl) || photoUrl;
+  const displayUrl = resolveDriveUrl(photoUrl) || photoUrl;
 
   useEffect(() => {
     if (!previewOpen) return;
@@ -4500,16 +4653,12 @@ function PhotoBucketPanel({
 
   const editingPhotoUrl =
     editingIndex !== null && photos[editingIndex]
-      ? photos[editingIndex].includes('drive.google.com/uc?export=view&id=')
-        ? resolveDriveUrl(photos[editingIndex])
-        : photos[editingIndex]
+      ? resolveDriveUrl(photos[editingIndex]) || photos[editingIndex]
       : '';
 
   const previewPhotoUrl =
     previewIndex !== null && photos[previewIndex]
-      ? photos[previewIndex].includes('drive.google.com/uc?export=view&id=')
-        ? resolveDriveUrl(photos[previewIndex])
-        : photos[previewIndex]
+      ? resolveDriveUrl(photos[previewIndex]) || photos[previewIndex]
       : '';
 
   return (
@@ -4529,7 +4678,7 @@ function PhotoBucketPanel({
       ) : (
         <div className="nso-v3-photo-grid">
           {photos.map((photo, index) => {
-            const displayUrl = photo.includes('drive.google.com/uc?export=view&id=') ? resolveDriveUrl(photo) : photo;
+            const displayUrl = resolveDriveUrl(photo) || photo;
             const isSavingThis = uploadingIndex === index;
             return (
               <div className={`nso-v3-photo-tile ${aspect === 'square' ? 'square' : ''}`} key={`${photo}-${index}`}>
