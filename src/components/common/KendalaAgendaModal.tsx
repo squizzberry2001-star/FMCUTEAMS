@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   X,
@@ -142,7 +143,7 @@ export const KendalaAgendaModal: React.FC<KendalaAgendaModalProps> = ({
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
-  return (
+  const modalContent = (
     <div
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -327,4 +328,6 @@ export const KendalaAgendaModal: React.FC<KendalaAgendaModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

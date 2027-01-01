@@ -11608,15 +11608,14 @@ table.app-table td {
 
 /* ============================================================================
    NSO v3 NATIVE-FEEL GPU MOTION LANGUAGE (Transform & Opacity Only, 60fps)
-   - Sticky topbar scroll elevation
-   - Sliding emerald pill on 5-phase dock (Desktop & Mobile)
-   - Directional phase transition (forward / back)
-   - Pure CSS Grid 0fr -> 1fr smooth accordions
-   - Mobile bottom-sheet modals & lightbox zoom-in
-   - Live timer subtle breathing pulse & SVG progress ring
+   CRITICAL CSS SAFETY:
+   - All container entrance animations end at `transform: none` with `backwards`
+     fill-mode so they NEVER create a permanent `position: fixed` containing block!
+   - Topbar stays strictly single-line 54px; live/presence pills live in flow ribbon.
+   - Sliding 5-phase dock uses gap: 0 for 0.00px mathematical alignment on all widths.
    ============================================================================ */
 
-/* 1. Scroll-aware topbar elevation (zero continuous paint; toggles once at scrollY > 8) */
+/* 1. Scroll-aware topbar elevation + anti-squish square icon button + overlay z-index */
 .nso-v3-topbar {
   transition: box-shadow 200ms ease, border-color 200ms ease;
 }
@@ -11626,9 +11625,81 @@ table.app-table td {
   box-shadow: 0 6px 20px -4px rgba(15, 23, 42, 0.08), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
 }
 
-/* 2. Sliding Active Pill on 5-Phase Dock (Desktop Top Strip + Mobile Bottom Navbar) */
-.nso-v3-phase-dock {
+.nso-v3-icon-btn.square {
+  flex-shrink: 0 !important;
+  min-width: 34px;
+}
+
+.nso-v3-qr-backdrop {
+  z-index: 140 !important;
+}
+
+.nso-v3-lightbox {
+  background: rgba(2, 6, 23, 0.98) !important;
+  overscroll-behavior: contain;
+}
+
+/* Compact in-flow live/presence/offline status ribbon (prevents topbar 2-line wrap overlap!) */
+.nso-v3-status-ribbon {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.nso-v3-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nso-v3-status-chip.live {
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+}
+
+.nso-v3-status-chip.peers {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+}
+
+.nso-v3-status-chip.offline {
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+}
+
+.nso-v3-status-chip.warn {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #b45309;
+}
+
+.nso-v3-status-chip.danger {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+/* 2. Sliding Active Pill on 5-Phase Dock (Exact 20% Columns, gap: 0 -> 0.00px Drift!) */
+.nso-v3-phase-dock.has-slider {
   position: relative;
+  gap: 0 !important;
 }
 
 .nso-v3-phase-slider-track {
@@ -11644,7 +11715,7 @@ table.app-table td {
   height: 100%;
   padding: 0 3px;
   box-sizing: border-box;
-  transition: transform 300ms cubic-bezier(0.25, 1, 0.35, 1);
+  transition: transform 280ms cubic-bezier(0.25, 1, 0.35, 1);
   will-change: transform;
 }
 
@@ -11668,30 +11739,34 @@ table.app-table td {
 }
 
 .nso-v3-phase-dock.has-slider .nso-v3-phase-tab.active {
-  background: transparent;
+  background: transparent !important;
 }
 
 .nso-v3-phase-dock.has-slider .nso-v3-phase-icon {
-  transition: background 180ms ease, color 180ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.nso-v3-phase-dock.has-slider .nso-v3-phase-tab.active .nso-v3-phase-icon {
-  transform: translateY(-1px) scale(1.04);
+  transition: background 180ms ease, color 180ms ease;
 }
 
 @keyframes nsoBadgePop {
   0% { transform: scale(0.75); }
-  65% { transform: scale(1.14); }
-  100% { transform: scale(1); }
+  65% { transform: scale(1.12); }
+  100% { transform: none; }
 }
 
 .nso-v3-phase-badge {
-  animation: nsoBadgePop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: nsoBadgePop 210ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @media (max-width: 768px) {
-  .nso-v3-phase-dock {
+  .nso-v3-phase-dock.has-slider {
     position: fixed;
+    gap: 0 !important;
+    padding: 6px 6px max(8px, env(safe-area-inset-bottom)) !important;
+  }
+
+  .nso-v3-phase-dock.has-slider .nso-v3-phase-tab {
+    justify-content: flex-start !important;
+    padding: 4px 0 2px !important;
+    gap: 3px !important;
   }
 
   .nso-v3-phase-slider-track {
@@ -11711,7 +11786,7 @@ table.app-table td {
   }
 
   .nso-v3-phase-slider-pill {
-    width: 46px;
+    width: 44px;
     height: 30px;
     border-radius: 999px;
     background: linear-gradient(180deg, #10b981 0%, #059669 100%);
@@ -11722,11 +11797,11 @@ table.app-table td {
   .nso-v3-phase-dock.has-slider .nso-v3-phase-tab.active .nso-v3-phase-icon {
     background: transparent !important;
     color: #ffffff;
-    transform: scale(1.04);
+    transform: none !important;
   }
 }
 
-/* 3. Directional Phase Switch Transition (Snappy 180ms GPU Slide) */
+/* 3. Directional Phase Switch Transition (Snappy 180ms GPU Slide, `backwards` releases transform!) */
 @keyframes nsoPhaseSlideForward {
   0% {
     opacity: 0;
@@ -11734,7 +11809,7 @@ table.app-table td {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -11745,19 +11820,19 @@ table.app-table td {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
 .nso-v3-phase-stage.dir-forward {
-  animation: nsoPhaseSlideForward 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nsoPhaseSlideForward 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .nso-v3-phase-stage.dir-back {
-  animation: nsoPhaseSlideBack 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nsoPhaseSlideBack 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
-/* 4. Pure CSS Grid 0fr -> 1fr Smooth Accordion (Zero JS Height Thrashing) */
+/* 4. Smooth Accordion & Rotating Chevron (`backwards` releases transform for nested overlays!) */
 .nso-v3-accordion {
   display: grid;
   grid-template-rows: 0fr;
@@ -11790,14 +11865,14 @@ table.app-table td {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
 .nso-v2-accordion-body,
 .nso-v3-trx-body,
 .nso-v3-summary-editor {
-  animation: nsoAccordionReveal 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nsoAccordionReveal 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 /* 5. Tactile Press Feedback & Morph Check / Progress Ring */
@@ -11817,21 +11892,21 @@ table.app-table td {
 @keyframes nsoCheckPop {
   0% { opacity: 0.4; transform: scale(0.7); }
   65% { opacity: 1; transform: scale(1.14); }
-  100% { opacity: 1; transform: scale(1); }
+  100% { opacity: 1; transform: none; }
 }
 
 .nso-v3-check-pop {
-  animation: nsoCheckPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nsoCheckPop 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
-/* 6. History Store Card Subtle Stagger & Hover/Press */
+/* 6. History Store Card Subtle Stagger & Hover/Press (`backwards` releases transform!) */
 @keyframes nsoCardIn {
   0% { opacity: 0; transform: translate3d(0, 6px, 0); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  100% { opacity: 1; transform: none; }
 }
 
 .nso-v3-history-card {
-  animation: nsoCardIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nsoCardIn 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   animation-delay: calc(var(--stagger-idx, 0) * 24ms);
   transition: border-color 150ms ease, box-shadow 150ms ease, transform 120ms ease;
 }
@@ -11841,38 +11916,41 @@ table.app-table td {
   box-shadow: 0 6px 18px -6px rgba(15, 23, 42, 0.08);
 }
 
-/* 7. Mobile Bottom-Sheet Slide-Up for NSO Modals (Thumb-Zone Ergonomics) */
+/* 7. Mobile Bottom-Sheet Slide-Up for NSO Modals (Excludes PIN Modal so mobile keyboard never covers input!) */
 @keyframes nsoSheetSlideUp {
   0% { opacity: 0; transform: translate3d(0, 26px, 0); }
-  100% { opacity: 1; transform: translate3d(0, 0, 0); }
+  100% { opacity: 1; transform: none; }
 }
 
 .nso-v3-page .modal-backdrop {
-  animation: nsoQrFadeIn 150ms ease-out both;
+  animation: nsoQrFadeIn 150ms ease-out backwards;
 }
 
 .nso-v3-page .modal-card {
-  animation: nsoQrPopIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nsoQrPopIn 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @media (max-width: 640px) {
-  .nso-v3-page .modal-backdrop {
+  .nso-v3-page .modal-backdrop:not(.pin-access-backdrop) {
+    display: flex !important;
     align-items: flex-end !important;
+    justify-content: center !important;
     padding: 0 !important;
   }
 
-  .nso-v3-page .modal-card {
+  .nso-v3-page .modal-backdrop:not(.pin-access-backdrop) .modal-card {
     width: 100% !important;
     max-width: 100% !important;
     max-height: 88svh !important;
+    overflow-y: auto !important;
     border-radius: 22px 22px 0 0 !important;
-    padding-top: 20px !important;
+    padding-top: 22px !important;
     padding-bottom: max(18px, env(safe-area-inset-bottom)) !important;
     position: relative;
-    animation: nsoSheetSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+    animation: nsoSheetSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards !important;
   }
 
-  .nso-v3-page .modal-card::before {
+  .nso-v3-page .modal-backdrop:not(.pin-access-backdrop) .modal-card::before {
     content: '';
     position: absolute;
     top: 8px;
@@ -11885,18 +11963,18 @@ table.app-table td {
   }
 }
 
-/* 8. Photo Lightbox Smooth Fade & Scale-In */
+/* 8. Photo Lightbox Smooth Fade & Scale-In (`backwards` never blocks zoom transform!) */
 @keyframes nsoLightboxZoom {
-  0% { opacity: 0; transform: scale(0.94); }
-  100% { opacity: 1; transform: scale(1); }
+  0% { opacity: 0; transform: scale(0.95); }
+  100% { opacity: 1; transform: none; }
 }
 
 .nso-v3-lightbox {
-  animation: nsoQrFadeIn 160ms ease-out both;
+  animation: nsoQrFadeIn 160ms ease-out backwards;
 }
 
 .nso-v3-lightbox-img {
-  animation: nsoLightboxZoom 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: nsoLightboxZoom 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .nso-v3-lb-nav {

@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
 import {
   AlertTriangle,
@@ -2469,75 +2470,9 @@ export default function FacilitatorEditor() {
           </Link>
           <div className="nso-v3-topbar-title">
             <b>{report.storeName || 'STORE BARU'}</b>
-            <div className="nso-v3-topbar-sub" style={{ flexWrap: 'wrap', gap: 5 }}>
+            <div className="nso-v3-topbar-sub">
               <span className={`nso-v3-dot ${!isOnline ? 'error' : syncStatus}`} />
               <span>{report.general.storeCode ? `${report.general.storeCode} • ` : ''}{!isOnline ? 'Offline' : syncLabel}</span>
-              {!isOnline ? (
-                <span
-                  title="Koneksi terputus. Perubahan tetap tersimpan di perangkat dan akan tersinkron saat online."
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    padding: '1px 6px',
-                    borderRadius: 999,
-                    background: '#fef3c7',
-                    border: '1px solid #fcd34d',
-                    color: '#92400e',
-                    fontSize: 10,
-                    fontWeight: 800,
-                  }}
-                >
-                  <WifiOff size={10} />
-                  <span>Lokal</span>
-                </span>
-              ) : null}
-              {peerEditors.length > 0 ? (
-                <span
-                  title={`Sedang dibuka bersama: ${peerEditors.map((p) => p.name).join(', ')}`}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    padding: '1px 6px',
-                    borderRadius: 999,
-                    background: '#eff6ff',
-                    border: '1px solid #bfdbfe',
-                    color: '#1d4ed8',
-                    fontSize: 10,
-                    fontWeight: 800,
-                  }}
-                >
-                  <Users size={10} />
-                  <span>{peerEditors.length + 1} aktif</span>
-                </span>
-              ) : null}
-              {docCapacity.percent >= 70 ? (
-                <span
-                  title={`Ukuran dokumen cloud ${Math.round(docCapacity.bytes / 1024)} KB / 1024 KB (${docCapacity.percent}%). Hindari catatan berlebih agar tetap ringan.`}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    padding: '1px 6px',
-                    borderRadius: 999,
-                    background: docCapacity.percent >= 88 ? '#fef2f2' : '#fffbeb',
-                    border: `1px solid ${docCapacity.percent >= 88 ? '#fecaca' : '#fde68a'}`,
-                    color: docCapacity.percent >= 88 ? '#b91c1c' : '#b45309',
-                    fontSize: 10,
-                    fontWeight: 800,
-                  }}
-                >
-                  <AlertTriangle size={10} />
-                  <span>{docCapacity.percent}%</span>
-                </span>
-              ) : null}
-              {activeGroup ? (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#059669', fontWeight: 800 }}>
-                  <i className="nso-v3-live-dot" aria-hidden="true" />
-                  <span>LIVE {activeGroup.title.replace('KELOMPOK ', 'K')}</span>
-                </span>
-              ) : null}
             </div>
           </div>
         </div>
@@ -2595,6 +2530,43 @@ export default function FacilitatorEditor() {
       </header>
 
       <div className="nso-v3-container">
+        {!isOnline || peerEditors.length > 0 || docCapacity.percent >= 70 || activeGroup ? (
+          <div className="nso-v3-status-ribbon no-print" role="status" aria-live="polite">
+            {activeGroup ? (
+              <span className="nso-v3-status-chip live">
+                <i className="nso-v3-live-dot" aria-hidden="true" />
+                <span>LIVE {activeGroup.title.replace('KELOMPOK ', 'K')}</span>
+              </span>
+            ) : null}
+            {peerEditors.length > 0 ? (
+              <span
+                className="nso-v3-status-chip peers"
+                title={`Sedang dibuka bersama: ${peerEditors.map((p) => p.name).join(', ')}`}
+              >
+                <Users size={11} />
+                <span>{peerEditors.length + 1} aktif</span>
+              </span>
+            ) : null}
+            {!isOnline ? (
+              <span
+                className="nso-v3-status-chip offline"
+                title="Koneksi terputus. Perubahan tetap tersimpan di perangkat dan akan tersinkron saat online."
+              >
+                <WifiOff size={11} />
+                <span>Offline • Lokal</span>
+              </span>
+            ) : null}
+            {docCapacity.percent >= 70 ? (
+              <span
+                className={`nso-v3-status-chip ${docCapacity.percent >= 88 ? 'danger' : 'warn'}`}
+                title={`Ukuran dokumen cloud ${Math.round(docCapacity.bytes / 1024)} KB / 1024 KB (${docCapacity.percent}%).`}
+              >
+                <AlertTriangle size={11} />
+                <span>Kapasitas {docCapacity.percent}%</span>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         {/* SINGLE RESPONSIVE 5-PHASE ICON DOCK WITH SLIDING EMERALD PILL */}
         <nav className="nso-v3-phase-dock has-slider no-print" aria-label="Navigasi Section NSO">
           <div className="nso-v3-phase-slider-track" aria-hidden="true">
@@ -4379,78 +4351,84 @@ function SinglePhotoTile({
         ) : null}
       </div>
 
-      {previewOpen ? (
-        <div className="nso-v3-lightbox" role="dialog" aria-modal="true" aria-label={`Preview ${title}`} onClick={() => setPreviewOpen(false)}>
-          <div className="nso-v3-lightbox-head" onClick={(e) => e.stopPropagation()}>
-            <div className="nso-v3-lightbox-title">
-              <b>{title}</b>
-              <span>Tap gambar untuk {zoomed ? 'perkecil' : 'perbesar'}</span>
-            </div>
-            <div className="nso-v3-lightbox-actions">
-              <button
-                type="button"
-                className="nso-v3-lb-btn square"
-                onClick={() => setZoomed((v) => !v)}
-                title={zoomed ? 'Perkecil' : 'Perbesar'}
-                aria-label={zoomed ? 'Perkecil gambar' : 'Perbesar gambar'}
-              >
-                {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
-              </button>
-              <button
-                type="button"
-                className="nso-v3-lb-btn"
-                onClick={() => {
-                  setPreviewOpen(false);
-                  setEditing(true);
-                }}
-              >
-                <Pencil size={14} />
-                <span>Edit</span>
-              </button>
-              <button
-                type="button"
-                className="nso-v3-lb-btn square"
-                onClick={() => setPreviewOpen(false)}
-                aria-label="Tutup preview"
-              >
-                <X size={17} />
-              </button>
-            </div>
-          </div>
+      {previewOpen && typeof document !== 'undefined'
+        ? createPortal(
+            <div className="nso-v3-lightbox" role="dialog" aria-modal="true" aria-label={`Preview ${title}`} onClick={() => setPreviewOpen(false)}>
+              <div className="nso-v3-lightbox-head" onClick={(e) => e.stopPropagation()}>
+                <div className="nso-v3-lightbox-title">
+                  <b>{title}</b>
+                  <span>Tap gambar untuk {zoomed ? 'perkecil' : 'perbesar'}</span>
+                </div>
+                <div className="nso-v3-lightbox-actions">
+                  <button
+                    type="button"
+                    className="nso-v3-lb-btn square"
+                    onClick={() => setZoomed((v) => !v)}
+                    title={zoomed ? 'Perkecil' : 'Perbesar'}
+                    aria-label={zoomed ? 'Perkecil gambar' : 'Perbesar gambar'}
+                  >
+                    {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="nso-v3-lb-btn"
+                    onClick={() => {
+                      setPreviewOpen(false);
+                      setEditing(true);
+                    }}
+                  >
+                    <Pencil size={14} />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="nso-v3-lb-btn square"
+                    onClick={() => setPreviewOpen(false)}
+                    aria-label="Tutup preview"
+                  >
+                    <X size={17} />
+                  </button>
+                </div>
+              </div>
 
-          <div className="nso-v3-lightbox-stage" onClick={() => setPreviewOpen(false)}>
-            <img
-              src={displayUrl}
-              alt={title}
-              className={`nso-v3-lightbox-img ${zoomed ? 'zoomed' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setZoomed((v) => !v);
-              }}
-            />
-          </div>
-        </div>
-      ) : null}
+              <div className="nso-v3-lightbox-stage" onClick={() => setPreviewOpen(false)}>
+                <img
+                  src={displayUrl}
+                  alt={title}
+                  className={`nso-v3-lightbox-img ${zoomed ? 'zoomed' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setZoomed((v) => !v);
+                  }}
+                />
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
 
-      {editing ? (
-        <Suspense
-          fallback={
-            <div className="nso-v3-lightbox" style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}>
-              <Loader2 size={26} className="ct-spin" />
-              <span style={{ fontSize: 13, fontWeight: 700 }}>Membuka editor foto...</span>
-            </div>
-          }
-        >
-          <PhotoEditModal
-            photo={{ id: `nso-${variant}-${storeId}`, photoUrl: displayUrl, caption: title, timestamp: '', gpsLocation: '' }}
-            index={0}
-            isCa={false}
-            badgeLabel={badgeLabel}
-            onSave={(updated) => void handleSaveEdited(updated.photoUrl)}
-            onClose={() => setEditing(false)}
-          />
-        </Suspense>
-      ) : null}
+      {editing && typeof document !== 'undefined'
+        ? createPortal(
+            <Suspense
+              fallback={
+                <div className="nso-v3-lightbox" style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+                  <Loader2 size={26} className="ct-spin" />
+                  <span style={{ fontSize: 13, fontWeight: 700 }}>Membuka editor foto...</span>
+                </div>
+              }
+            >
+              <PhotoEditModal
+                photo={{ id: `nso-${variant}-${storeId}`, photoUrl: displayUrl, caption: title, timestamp: '', gpsLocation: '' }}
+                index={0}
+                isCa={false}
+                badgeLabel={badgeLabel}
+                onSave={(updated) => void handleSaveEdited(updated.photoUrl)}
+                onClose={() => setEditing(false)}
+              />
+            </Suspense>,
+            document.body
+          )
+        : null}
     </>
   );
 }
@@ -4604,114 +4582,120 @@ function PhotoBucketPanel({
         </div>
       )}
 
-      {/* Full-Screen Image Lightbox (Click-to-Zoom) */}
-      {previewIndex !== null && previewPhotoUrl ? (
-        <div className="nso-v3-lightbox" role="dialog" aria-modal="true" aria-label={`Preview ${title}`} onClick={() => setPreviewIndex(null)}>
-          <div className="nso-v3-lightbox-head" onClick={(e) => e.stopPropagation()}>
-            <div className="nso-v3-lightbox-title">
-              <b>{title}</b>
-              <span>Foto {previewIndex + 1} dari {photos.length}</span>
-            </div>
-            <div className="nso-v3-lightbox-actions">
-              <button
-                type="button"
-                className="nso-v3-lb-btn square"
-                onClick={() => setZoomed((v) => !v)}
-                title={zoomed ? 'Perkecil' : 'Perbesar'}
-                aria-label={zoomed ? 'Perkecil gambar' : 'Perbesar gambar'}
-              >
-                {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
-              </button>
-              <button
-                type="button"
-                className="nso-v3-lb-btn"
-                onClick={() => {
-                  const targetIdx = previewIndex;
-                  setPreviewIndex(null);
-                  setEditingIndex(targetIdx);
+      {/* Full-Screen Image Lightbox (Portaled to document.body so fixed inset:0 ALWAYS covers full viewport!) */}
+      {previewIndex !== null && previewPhotoUrl && typeof document !== 'undefined'
+        ? createPortal(
+            <div className="nso-v3-lightbox" role="dialog" aria-modal="true" aria-label={`Preview ${title}`} onClick={() => setPreviewIndex(null)}>
+              <div className="nso-v3-lightbox-head" onClick={(e) => e.stopPropagation()}>
+                <div className="nso-v3-lightbox-title">
+                  <b>{title}</b>
+                  <span>Foto {previewIndex + 1} dari {photos.length}</span>
+                </div>
+                <div className="nso-v3-lightbox-actions">
+                  <button
+                    type="button"
+                    className="nso-v3-lb-btn square"
+                    onClick={() => setZoomed((v) => !v)}
+                    title={zoomed ? 'Perkecil' : 'Perbesar'}
+                    aria-label={zoomed ? 'Perkecil gambar' : 'Perbesar gambar'}
+                  >
+                    {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="nso-v3-lb-btn"
+                    onClick={() => {
+                      const targetIdx = previewIndex;
+                      setPreviewIndex(null);
+                      setEditingIndex(targetIdx);
+                    }}
+                  >
+                    <Pencil size={14} />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="nso-v3-lb-btn square"
+                    onClick={() => setPreviewIndex(null)}
+                    aria-label="Tutup preview"
+                  >
+                    <X size={17} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="nso-v3-lightbox-stage" onClick={() => setPreviewIndex(null)}>
+                <img
+                  src={previewPhotoUrl}
+                  alt={`${title} ${previewIndex + 1}`}
+                  className={`nso-v3-lightbox-img ${zoomed ? 'zoomed' : ''}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setZoomed((v) => !v);
+                  }}
+                />
+              </div>
+
+              {photos.length > 1 && previewIndex > 0 ? (
+                <button
+                  type="button"
+                  className="nso-v3-lb-nav prev"
+                  aria-label="Foto sebelumnya"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setZoomed(false);
+                    setPreviewIndex((curr) => (curr !== null && curr > 0 ? curr - 1 : curr));
+                  }}
+                >
+                  <ChevronLeft size={20} />
+                </button>
+              ) : null}
+
+              {photos.length > 1 && previewIndex < photos.length - 1 ? (
+                <button
+                  type="button"
+                  className="nso-v3-lb-nav next"
+                  aria-label="Foto berikutnya"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setZoomed(false);
+                    setPreviewIndex((curr) => (curr !== null && curr < photos.length - 1 ? curr + 1 : curr));
+                  }}
+                >
+                  <ChevronRight size={20} />
+                </button>
+              ) : null}
+            </div>,
+            document.body
+          )
+        : null}
+
+      {/* Full Photo Editor Modal (Portaled to document.body so it NEVER clips inside phase card!) */}
+      {editingIndex !== null && editingPhotoUrl && typeof document !== 'undefined'
+        ? createPortal(
+            <Suspense
+              fallback={
+                <div className="nso-v3-lightbox" style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+                  <Loader2 size={26} className="ct-spin" />
+                  <span style={{ fontSize: 13, fontWeight: 700 }}>Membuka editor foto...</span>
+                </div>
+              }
+            >
+              <PhotoEditModal
+                photo={{ id: `nso-${id}-${editingIndex}`, photoUrl: editingPhotoUrl, caption: title, timestamp: '', gpsLocation: '' }}
+                index={editingIndex}
+                isCa={false}
+                badgeLabel={shortBadge}
+                onSave={(updated) => {
+                  const targetIdx = editingIndex;
+                  void handleSaveEditedPhoto(targetIdx, updated.photoUrl);
                 }}
-              >
-                <Pencil size={14} />
-                <span>Edit</span>
-              </button>
-              <button
-                type="button"
-                className="nso-v3-lb-btn square"
-                onClick={() => setPreviewIndex(null)}
-                aria-label="Tutup preview"
-              >
-                <X size={17} />
-              </button>
-            </div>
-          </div>
-
-          <div className="nso-v3-lightbox-stage" onClick={() => setPreviewIndex(null)}>
-            <img
-              src={previewPhotoUrl}
-              alt={`${title} ${previewIndex + 1}`}
-              className={`nso-v3-lightbox-img ${zoomed ? 'zoomed' : ''}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setZoomed((v) => !v);
-              }}
-            />
-          </div>
-
-          {photos.length > 1 && previewIndex > 0 ? (
-            <button
-              type="button"
-              className="nso-v3-lb-nav prev"
-              aria-label="Foto sebelumnya"
-              onClick={(e) => {
-                e.stopPropagation();
-                setZoomed(false);
-                setPreviewIndex((curr) => (curr !== null && curr > 0 ? curr - 1 : curr));
-              }}
-            >
-              <ChevronLeft size={20} />
-            </button>
-          ) : null}
-
-          {photos.length > 1 && previewIndex < photos.length - 1 ? (
-            <button
-              type="button"
-              className="nso-v3-lb-nav next"
-              aria-label="Foto berikutnya"
-              onClick={(e) => {
-                e.stopPropagation();
-                setZoomed(false);
-                setPreviewIndex((curr) => (curr !== null && curr < photos.length - 1 ? curr + 1 : curr));
-              }}
-            >
-              <ChevronRight size={20} />
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Full Photo Editor Modal (Crop, Rotate 90°, Markup/Coretan, Ganti Foto) */}
-      {editingIndex !== null && editingPhotoUrl ? (
-        <Suspense
-          fallback={
-            <div className="nso-v3-lightbox" style={{ alignItems: 'center', justifyContent: 'center', gap: 10 }}>
-              <Loader2 size={26} className="ct-spin" />
-              <span style={{ fontSize: 13, fontWeight: 700 }}>Membuka editor foto...</span>
-            </div>
-          }
-        >
-          <PhotoEditModal
-            photo={{ id: `nso-${id}-${editingIndex}`, photoUrl: editingPhotoUrl, caption: title, timestamp: '', gpsLocation: '' }}
-            index={editingIndex}
-            isCa={false}
-            badgeLabel={shortBadge}
-            onSave={(updated) => {
-              const targetIdx = editingIndex;
-              void handleSaveEditedPhoto(targetIdx, updated.photoUrl);
-            }}
-            onClose={() => setEditingIndex(null)}
-          />
-        </Suspense>
-      ) : null}
+                onClose={() => setEditingIndex(null)}
+              />
+            </Suspense>,
+            document.body
+          )
+        : null}
     </div>
   );
 }

@@ -646,7 +646,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -657,7 +657,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translateX(0);
+    transform: none;
   }
 }
 
@@ -668,20 +668,20 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .admin-view-enter {
-  animation: adminViewEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: adminViewEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .admin-drawer-right {
-  animation: adminDrawerRight 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: adminDrawerRight 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .admin-sheet-up {
-  animation: adminSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: adminSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .admin-sheet-scroll {
@@ -793,7 +793,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -804,7 +804,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -815,7 +815,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
@@ -835,7 +835,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
   }
 }
 
@@ -846,7 +846,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
@@ -861,7 +861,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: scale(1);
+    transform: none;
   }
 }
 
@@ -872,7 +872,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
@@ -888,38 +888,38 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 }
 
 .fmcu-view-enter {
-  animation: fmcuViewEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fmcuViewEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .fmcu-drill-enter {
-  animation: fmcuDrillIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fmcuDrillIn 200ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .fmcu-card-stagger {
-  animation: fmcuCardStaggerIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fmcuCardStaggerIn 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   animation-delay: calc(var(--stagger-idx, 0) * 26ms);
 }
 
 .fmcu-sheet-backdrop {
-  animation: fmcuSheetBackdropIn 160ms ease-out both;
+  animation: fmcuSheetBackdropIn 160ms ease-out backwards;
 }
 
 .fmcu-sheet-panel {
-  animation: fmcuSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fmcuSheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 @media (min-width: 640px) {
   .fmcu-sheet-panel {
-    animation: fmcuModalPop 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: fmcuModalPop 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 }
 
 .fmcu-check-pop {
-  animation: fmcuCheckPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fmcuCheckPop 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .fmcu-toast-enter {
-  animation: fmcuToastIn 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fmcuToastIn 210ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .fmcu-toast-exit {
