@@ -25,6 +25,7 @@ import {
   LeftoverProductLine,
   ReadinessItem,
   ReportData,
+  SpeedAccuracyGroup,
   StoreHistoryItem,
   SummaryItem,
   SyncedTimerStatus,
@@ -38,7 +39,13 @@ import {
 import { getLiveProductMasterSnapshot } from './liveProductMaster';
 import { getServerNowIso } from './serverTime';
 import { normalizeStoreName, uid } from './normalize';
-import { makeCrew, syncCrewDependentRows } from './reportDefaults';
+import {
+  buildRoleComposition,
+  makeCrew,
+  renameCrewInSpeedGroups,
+  sanitizeRoleAssignments,
+  syncCrewDependentRows,
+} from './reportDefaults';
 
 // Compatibility exports: existing pages still import `convex` / `remoteDb`.
 // They now mean "Firebase Firestore is configured".
@@ -479,6 +486,21 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
       }
 
       const remoteGroupMetaNewer = isNewerIso(remoteGroup.updatedAt, group.updatedAt);
+      const localRolesClean = sanitizeRoleAssignments(group.roleAssignments);
+      const remoteRolesClean = sanitizeRoleAssignments(remoteGroup.roleAssignments);
+      const localHasRoles = Object.values(localRolesClean).some((arr) => arr.some((v) => Boolean(v.trim())));
+      const remoteHasRoles = Object.values(remoteRolesClean).some((arr) => arr.some((v) => Boolean(v.trim())));
+      let remoteGroupRoleNewer: boolean;
+      if (remoteGroup.roleUpdatedAt || group.roleUpdatedAt) {
+        remoteGroupRoleNewer = isNewerIso(remoteGroup.roleUpdatedAt, group.roleUpdatedAt);
+      } else if (localHasRoles && !remoteHasRoles) {
+        // Legacy docs without roleUpdatedAt: NEVER let an empty remote overwrite assigned local roles
+        remoteGroupRoleNewer = false;
+      } else if (!localHasRoles && remoteHasRoles) {
+        remoteGroupRoleNewer = true;
+      } else {
+        remoteGroupRoleNewer = remoteGroupMetaNewer;
+      }
       const remoteGroupTimerNewer =
         isNewerIso(remoteGroup.timerStateUpdatedAt, group.timerStateUpdatedAt) ||
         remoteTimerSessionNewer;
@@ -574,17 +596,23 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
         (t) => !localTrxIds.has(t.id) && !deletedTrxSet.has(t.id)
       );
 
+      const chosenRoleAssignments = remoteGroupRoleNewer ? remoteRolesClean : localRolesClean;
+      const chosenModeLabel = remoteGroupRoleNewer ? remoteGroup.modeLabel : group.modeLabel;
+      const chosenTeamMembers =
+        Object.values(chosenRoleAssignments).flat().filter(Boolean).join('\n') ||
+        (remoteGroupRoleNewer ? remoteGroup.teamMembers : group.teamMembers);
+      const chosenRoleComposition = remoteGroupRoleNewer
+        ? (remoteGroup.roleComposition || buildRoleComposition(chosenModeLabel, chosenRoleAssignments))
+        : (group.roleComposition || buildRoleComposition(chosenModeLabel, chosenRoleAssignments));
+
       return {
         ...group,
-        ...(remoteGroupMetaNewer
-          ? {
-              modeLabel: remoteGroup.modeLabel,
-              roleComposition: remoteGroup.roleComposition,
-              roleAssignments: remoteGroup.roleAssignments,
-              teamMembers: remoteGroup.teamMembers,
-              updatedAt: remoteGroup.updatedAt,
-            }
-          : {}),
+        modeLabel: chosenModeLabel,
+        roleComposition: chosenRoleComposition,
+        roleAssignments: chosenRoleAssignments,
+        roleUpdatedAt: latestIso(group.roleUpdatedAt, remoteGroup.roleUpdatedAt),
+        teamMembers: chosenTeamMembers,
+        updatedAt: latestIso(group.updatedAt, remoteGroup.updatedAt),
         timerEnabled: remoteGroupTimerNewer ? Boolean(remoteGroup.timerEnabled) : Boolean(group.timerEnabled),
         timerStateUpdatedAt: latestIso(group.timerStateUpdatedAt, remoteGroup.timerStateUpdatedAt),
         transactions: [...mergedTrx, ...missingRemoteTrx],
@@ -1270,10 +1298,14 @@ export async function submitAudienceProfile(token: string, payload: Record<strin
           createdSource: 'audience',
           updatedAt: ts,
         });
+    const prevCrewName = existingIndex >= 0 ? normalized.crews[existingIndex].name : '';
     const crews = existingIndex >= 0
       ? normalized.crews.map((crew, index) => index === existingIndex ? nextCrew : crew)
       : [...normalized.crews, nextCrew];
-    return syncCrewDependentRows({ ...normalized, crews, updatedAt: ts });
+    const nextSpeedGroups = prevCrewName
+      ? renameCrewInSpeedGroups(normalized.speedGroups, prevCrewName, name, ts)
+      : normalized.speedGroups;
+    return syncCrewDependentRows({ ...normalized, crews, speedGroups: nextSpeedGroups, updatedAt: ts });
   };
 
   if (!firebaseDb) {
@@ -1652,7 +1684,14 @@ export async function submitAudienceTimer(token: string, payload: TimerRecord): 
 export async function setFacilitatorGroupTimer(
   storeId: string,
   groupId: string,
-  enabled: boolean
+  enabled: boolean,
+  roleSnapshot?: {
+    modeLabel?: string;
+    roleAssignments?: SpeedAccuracyGroup['roleAssignments'];
+    roleComposition?: string;
+    teamMembers?: string;
+    roleUpdatedAt?: string;
+  }
 ): Promise<ReportData | null> {
   const ts = nowIso();
   const applyToggle = (current: ReportData): ReportData => ({
@@ -1660,11 +1699,40 @@ export async function setFacilitatorGroupTimer(
     activeSpeedGroupId: enabled ? groupId : '',
     timerSessionActive: enabled,
     timerSessionUpdatedAt: ts,
-    speedGroups: (current.speedGroups ?? []).map((g) => ({
-      ...g,
-      timerEnabled: enabled && g.id === groupId,
-      timerStateUpdatedAt: ts,
-    })),
+    speedGroups: (current.speedGroups ?? []).map((g) => {
+      if (g.id !== groupId) {
+        return {
+          ...g,
+          timerEnabled: false,
+          timerStateUpdatedAt: ts,
+        };
+      }
+      const nextGroup: SpeedAccuracyGroup = {
+        ...g,
+        timerEnabled: enabled,
+        timerStateUpdatedAt: ts,
+      };
+      if (roleSnapshot) {
+        const snapRoles = sanitizeRoleAssignments(roleSnapshot.roleAssignments);
+        const remoteRoles = sanitizeRoleAssignments(g.roleAssignments);
+        const snapHasRoles = Object.values(snapRoles).some((arr) => arr.some((v) => Boolean(v.trim())));
+        const remoteHasRoles = Object.values(remoteRoles).some((arr) => arr.some((v) => Boolean(v.trim())));
+        const snapIsNewer =
+          (roleSnapshot.roleUpdatedAt && isNewerIso(roleSnapshot.roleUpdatedAt, g.roleUpdatedAt)) ||
+          (snapHasRoles && !remoteHasRoles);
+        if (snapIsNewer) {
+          const resolvedMode = roleSnapshot.modeLabel || g.modeLabel;
+          nextGroup.modeLabel = resolvedMode;
+          nextGroup.roleAssignments = snapRoles;
+          nextGroup.teamMembers =
+            Object.values(snapRoles).flat().filter(Boolean).join('\n') || roleSnapshot.teamMembers || '';
+          nextGroup.roleComposition =
+            roleSnapshot.roleComposition || buildRoleComposition(resolvedMode, snapRoles);
+          nextGroup.roleUpdatedAt = roleSnapshot.roleUpdatedAt || ts;
+        }
+      }
+      return nextGroup;
+    }),
     updatedAt: ts,
   });
 

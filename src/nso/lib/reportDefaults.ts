@@ -187,9 +187,71 @@ export function makeTransaction(index: number, seed?: Partial<TransactionSet>, m
   };
 }
 
+export function sanitizeRoleAssignments(
+  raw?: SpeedAccuracyGroup['roleAssignments']
+): Partial<Record<GroupRole, string[]>> {
+  const source = raw ?? {};
+  const result: Partial<Record<GroupRole, string[]>> = {};
+  const roles: GroupRole[] = ['Cashier', 'Barista', 'Support'];
+  for (const role of roles) {
+    const arr = source[role];
+    if (!Array.isArray(arr) || arr.length === 0) continue;
+    // Preserve exact slot index positions while replacing sparse holes / undefined with '' (Firestore-safe!)
+    const dense = Array.from({ length: arr.length }, (_, idx) =>
+      typeof arr[idx] === 'string' ? arr[idx] : ''
+    );
+    while (dense.length > 0 && !dense[dense.length - 1].trim()) {
+      dense.pop();
+    }
+    if (dense.length > 0) {
+      result[role] = dense;
+    }
+  }
+  return result;
+}
+
+export function renameCrewInSpeedGroups(
+  groups: SpeedAccuracyGroup[],
+  oldName: string,
+  newName: string,
+  ts: string
+): SpeedAccuracyGroup[] {
+  const oldKey = oldName.trim().toUpperCase();
+  const nextVal = newName.trim();
+  if (!oldKey || !nextVal || oldKey === nextVal.toUpperCase()) return groups;
+  const roles: GroupRole[] = ['Cashier', 'Barista', 'Support'];
+  return groups.map((group) => {
+    const current = sanitizeRoleAssignments(group.roleAssignments);
+    let changed = false;
+    const updated: Partial<Record<GroupRole, string[]>> = {};
+    for (const role of roles) {
+      const list = current[role];
+      if (!list?.length) continue;
+      updated[role] = list.map((entry) => {
+        if (entry.trim().toUpperCase() === oldKey) {
+          changed = true;
+          return nextVal;
+        }
+        return entry;
+      });
+    }
+    if (!changed) return group;
+    const cleaned = sanitizeRoleAssignments(updated);
+    const teamMembers = Object.values(cleaned).flat().filter(Boolean).join('\n');
+    return {
+      ...group,
+      roleAssignments: cleaned,
+      teamMembers,
+      roleComposition: buildRoleComposition(group.modeLabel, cleaned),
+      roleUpdatedAt: ts,
+      updatedAt: ts,
+    };
+  });
+}
+
 export function normalizeSpeedGroup(group: SpeedAccuracyGroup, index = 1, master: ProductMasterItem[] = getLiveProductMasterSnapshot()): SpeedAccuracyGroup {
   const mode = (group.modeLabel || GROUP_MODES[Math.min(index - 1, GROUP_MODES.length - 1)] || GROUP_MODES[1]) as GroupMode;
-  const assignments = group.roleAssignments ?? {};
+  const assignments = sanitizeRoleAssignments(group.roleAssignments);
   const sourceTransactions = Array.isArray(group.transactions) ? group.transactions : [];
   const transactions = sourceTransactions.length
     ? sourceTransactions.map((trx, trxIndex) => makeTransaction(trxIndex + 1, trx, master))
@@ -203,7 +265,8 @@ export function normalizeSpeedGroup(group: SpeedAccuracyGroup, index = 1, master
     modeLabel: mode,
     roleComposition,
     roleAssignments: assignments,
-    teamMembers: group.teamMembers || Object.values(assignments).flat().filter(Boolean).join('\n'),
+    roleUpdatedAt: group.roleUpdatedAt,
+    teamMembers: Object.values(assignments).flat().filter(Boolean).join('\n') || group.teamMembers || '',
     transactions,
     timerEnabled: Boolean(group.timerEnabled),
     timerStateUpdatedAt: group.timerStateUpdatedAt,
@@ -241,15 +304,44 @@ export function createBlankReport(storeName = 'New Store'): ReportData {
     if (localTemplate) {
       const data = JSON.parse(localTemplate);
       if (data.speedGroups && Array.isArray(data.speedGroups)) {
-        speedGroups = data.speedGroups.map((group: any) => ({
-          ...group,
-          id: uid('grp'),
-          transactions: group.transactions.map((trx: any) => ({
-            ...trx,
-            id: uid('trx'),
-            products: trx.products.map((p: any) => ({ ...p, id: uid('prd') }))
-          }))
-        }));
+        speedGroups = data.speedGroups.map((group: any, gIdx: number) =>
+          normalizeSpeedGroup(
+            {
+              ...group,
+              id: uid('grp'),
+              roleAssignments: {},
+              roleUpdatedAt: undefined,
+              teamMembers: '',
+              roleComposition: buildRoleComposition(group.modeLabel, {}),
+              timerEnabled: false,
+              timerStateUpdatedAt: undefined,
+              updatedAt: undefined,
+              keterangan: '',
+              gapFinding: '',
+              correction: '',
+              transactions: (group.transactions ?? []).map((trx: any) => ({
+                ...trx,
+                id: uid('trx'),
+                actualTime: '',
+                capturedAt: undefined,
+                capturedByDeviceId: undefined,
+                lockedByDeviceId: undefined,
+                lockedAt: undefined,
+                timerStatus: 'idle',
+                timerStartedAtMs: undefined,
+                timerAccumulatedMs: undefined,
+                timerUpdatedAt: undefined,
+                actualTimeClearedAt: undefined,
+                keterangan: '',
+                gapFinding: '',
+                correction: '',
+                products: (trx.products ?? []).map((p: any) => ({ ...p, id: uid('prd') })),
+              })),
+            },
+            gIdx + 1,
+            liveMaster
+          )
+        );
       }
       if (data.productMaster && Array.isArray(data.productMaster)) {
         productMaster = mergeProductMasters(liveMaster, data.productMaster);

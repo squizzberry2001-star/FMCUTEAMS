@@ -108,7 +108,7 @@ import { computeSyncedElapsedMs, getServerNowIso, getServerNowMs, syncServerCloc
 const PhotoEditModal = lazy(() =>
   import('../../components/visit/PhotoEditModal').then((m) => ({ default: m.PhotoEditModal }))
 );
-import { buildRoleComposition, makeCrew, makeSpeedGroup, makeTransaction, roleSlotsForMode, syncCrewDependentRows } from '@nso/lib/reportDefaults';
+import { buildRoleComposition, makeCrew, makeSpeedGroup, makeTransaction, renameCrewInSpeedGroups, roleSlotsForMode, sanitizeRoleAssignments, syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { msToTimer, normalizeStoreName, uid } from '@nso/lib/normalize';
 import { calculateSuggestPosition, formatStandard, ICE_TEA_STANDARD_MS, isBaristaOk, isCashierOk, KSK_STANDARD_MS, timerClassName, timerTextToMs } from '@nso/lib/evaluation';
 import { exportProductListPdf } from '@nso/lib/productListPdf';
@@ -974,16 +974,26 @@ function InlineRoleChips({
   const assignments = group.roleAssignments ?? {};
 
   function updateSlot(role: GroupRole, roleIndex: number, name: string) {
+    const cleanBase = sanitizeRoleAssignments(assignments);
     const nextAssignments: SpeedAccuracyGroup['roleAssignments'] = {
-      Cashier: [...(assignments.Cashier ?? [])],
-      Barista: [...(assignments.Barista ?? [])],
-      Support: [...(assignments.Support ?? [])]
+      Cashier: [...(cleanBase.Cashier ?? [])],
+      Barista: [...(cleanBase.Barista ?? [])],
+      Support: [...(cleanBase.Support ?? [])]
     };
     const arr = [...(nextAssignments[role] ?? [])];
+    // Fill any earlier slot with '' so Firestore NEVER receives an undefined hole in array
+    while (arr.length <= roleIndex) arr.push('');
     arr[roleIndex] = name;
     nextAssignments[role] = arr;
-    const teamMembers = Object.values(nextAssignments).flat().filter(Boolean).join('\n');
-    onChange({ roleAssignments: nextAssignments, teamMembers, roleComposition: buildRoleComposition(group.modeLabel, nextAssignments) });
+    const sanitized = sanitizeRoleAssignments(nextAssignments);
+    const teamMembers = Object.values(sanitized).flat().filter(Boolean).join('\n');
+    const ts = getServerNowIso();
+    onChange({
+      roleAssignments: sanitized,
+      teamMembers,
+      roleComposition: buildRoleComposition(group.modeLabel, sanitized),
+      roleUpdatedAt: ts,
+    });
   }
 
   if (!selectableCrews.length) {
@@ -1000,13 +1010,17 @@ function InlineRoleChips({
 
   const roleCounter: Partial<Record<GroupRole, number>> = {};
   const roleTotals = slots.reduce<Partial<Record<GroupRole, number>>>((acc, role) => ({ ...acc, [role]: (acc[role] ?? 0) + 1 }), {});
+  const crewByNormName = new Map(selectableCrews.map((c) => [c.name.trim().toUpperCase(), c.name]));
 
   return (
     <div className="nso-v3-role-grid" aria-label="Pilih crew per role">
       {slots.map((role, slotIndex) => {
         const index = roleCounter[role] ?? 0;
         roleCounter[role] = index + 1;
-        const assigned = (assignments[role] ?? [])[index] ?? '';
+        const rawAssigned = (assignments[role] ?? [])[index] ?? '';
+        const matchedCanonical = rawAssigned ? crewByNormName.get(rawAssigned.trim().toUpperCase()) : undefined;
+        const assigned = matchedCanonical ?? rawAssigned;
+        const needsFallbackOption = Boolean(assigned.trim() && !matchedCanonical);
         const roleTitle = (roleTotals[role] ?? 1) > 1 ? `${role} ${index + 1}` : role;
         const RoleIcon = role === 'Cashier' ? CreditCard : role === 'Barista' ? Coffee : UserCheck;
         return (
@@ -1021,6 +1035,9 @@ function InlineRoleChips({
               onChange={(event) => updateSlot(role, index, event.target.value)}
             >
               <option value="">Pilih...</option>
+              {needsFallbackOption ? (
+                <option value={assigned}>{formatMinimalCrewName(assigned, allCrewNames)}</option>
+              ) : null}
               {selectableCrews.map((crew) => (
                 <option key={crew.id} value={crew.name}>
                   {formatMinimalCrewName(crew.name, allCrewNames)}
@@ -2008,7 +2025,7 @@ export default function FacilitatorEditor() {
         ...current,
         speedRows: updateArrayItem(current.speedRows, crewId, rowPatch),
       });
-      if (convex) {
+      if (convex && !hasPendingAutosaveRef.current) {
         skipAutosaveRef.current = true;
         lastSnapshotRef.current = reportContentSignature(next);
       }
@@ -2171,7 +2188,7 @@ export default function FacilitatorEditor() {
           };
         }),
       });
-      if (convex) {
+      if (convex && !hasPendingAutosaveRef.current) {
         skipAutosaveRef.current = true;
         lastSnapshotRef.current = reportContentSignature(next);
       }
@@ -2239,10 +2256,21 @@ export default function FacilitatorEditor() {
   }
 
   function setGroupTimer(groupId: string, enabled: boolean) {
-    const group = report?.speedGroups.find((item) => item.id === groupId);
+    const latest = latestReportRef.current ?? report;
+    const group = latest?.speedGroups.find((item) => item.id === groupId);
     if (enabled && group && !groupHasCompleteRoles(group)) return;
     const ts = getServerNowIso();
     dirtyUntilRef.current = Date.now() + 1800;
+
+    const roleSnapshot = group
+      ? {
+          modeLabel: group.modeLabel,
+          roleAssignments: sanitizeRoleAssignments(group.roleAssignments),
+          roleComposition: group.roleComposition,
+          teamMembers: group.teamMembers,
+          roleUpdatedAt: group.roleUpdatedAt || ts,
+        }
+      : undefined;
 
     setReport((current) => {
       if (!current) return current;
@@ -2257,7 +2285,7 @@ export default function FacilitatorEditor() {
           timerStateUpdatedAt: ts,
         }))
       });
-      if (convex) {
+      if (convex && !hasPendingAutosaveRef.current) {
         skipAutosaveRef.current = true;
         lastSnapshotRef.current = reportContentSignature(next);
       }
@@ -2265,9 +2293,9 @@ export default function FacilitatorEditor() {
       return next;
     });
 
-    if (convex && report?.id) {
+    if (convex && latest?.id) {
       setSyncStatus('saving');
-      void setFacilitatorGroupTimer(report.id, groupId, enabled)
+      void setFacilitatorGroupTimer(latest.id, groupId, enabled, roleSnapshot)
         .then(() => {
           setStatus(enabled ? 'Timer Live aktif' : 'Timer dihentikan');
           setSyncStatus('saved');
@@ -2293,7 +2321,7 @@ export default function FacilitatorEditor() {
           ? { readinessEnabledUpdatedAt: ts }
           : { leftoverEnabledUpdatedAt: ts }),
       });
-      if (convex) {
+      if (convex && !hasPendingAutosaveRef.current) {
         skipAutosaveRef.current = true;
         lastSnapshotRef.current = reportContentSignature(next);
       }
@@ -3250,7 +3278,11 @@ export default function FacilitatorEditor() {
                       value={group.modeLabel}
                       onChange={(e) => {
                         const mode = e.target.value;
-                        updateGroup(group.id, { modeLabel: mode, roleComposition: buildRoleComposition(mode, group.roleAssignments) });
+                        updateGroup(group.id, {
+                          modeLabel: mode,
+                          roleComposition: buildRoleComposition(mode, group.roleAssignments),
+                          roleUpdatedAt: getServerNowIso(),
+                        });
                       }}
                       style={{ height: 34, padding: '0 10px', borderRadius: 10, border: '1px solid #cbd5e1', background: '#ffffff', fontSize: 12, fontWeight: 700, color: '#0f172a', width: '100%' }}
                     >
@@ -4382,16 +4414,25 @@ export default function FacilitatorEditor() {
                             id="nso-crew-edit-name"
                             value={editingCrew.name}
                             placeholder="NAMA LENGKAP"
-                            onChange={(e) =>
-                              patch((r) => ({
-                                ...r,
-                                crews: r.crews.map((c) =>
-                                  c.id === editingCrew.id
-                                    ? { ...c, name: e.target.value.toUpperCase(), updatedAt: getServerNowIso() }
-                                    : c
-                                ),
-                              }))
-                            }
+                            onChange={(e) => {
+                              const nextName = e.target.value.toUpperCase();
+                              const ts = getServerNowIso();
+                              patch((r) => {
+                                const prevCrew = r.crews.find((c) => c.id === editingCrew.id);
+                                const prevName = prevCrew?.name ?? '';
+                                return {
+                                  ...r,
+                                  crews: r.crews.map((c) =>
+                                    c.id === editingCrew.id
+                                      ? { ...c, name: nextName, updatedAt: ts }
+                                      : c
+                                  ),
+                                  speedGroups: prevName
+                                    ? renameCrewInSpeedGroups(r.speedGroups, prevName, nextName, ts)
+                                    : r.speedGroups,
+                                };
+                              });
+                            }}
                           />
                         </div>
                         <div className="nso-v3-crew-form-row2">

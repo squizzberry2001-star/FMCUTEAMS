@@ -196,6 +196,7 @@ export interface SpeedAccuracyGroup {
   modeLabel: GroupMode | string;
   roleComposition: string;
   roleAssignments?: Partial<Record<GroupRole, string[]>>;
+  roleUpdatedAt?: string;
   teamMembers: string;
   transactions: TransactionSet[];
   timerEnabled?: boolean;
