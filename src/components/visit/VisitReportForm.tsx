@@ -69,7 +69,11 @@ import { DeveloperFooter } from '../DeveloperFooter';
 import { HoldingTimeR23Modal } from './HoldingTimeR23Modal';
 import { PhotoEditModal } from './PhotoEditModal';
 import { ErrorBoundary } from '../common/ErrorBoundary';
-import { stitchTwoImagesVertically, preloadStaticPdfAssets } from '../../services/pdfGeneratorService';
+import {
+  stitchTwoImagesVertically,
+  preloadStaticPdfAssets,
+  formatIndonesianDate,
+} from '../../services/pdfGeneratorService';
 import { generateTaroObservationAnalysis, generateTaroBatchAnalysis } from '../../services/taroAiService';
 import {
   MasterStore,
@@ -155,9 +159,89 @@ interface AutoResizeTextareaProps {
   registerFlush?: (fn: () => void) => () => void;
 }
 
+const ALLOWED_RICH_HTML_TAGS = new Set([
+  'b',
+  'i',
+  'u',
+  'strong',
+  'em',
+  'ul',
+  'ol',
+  'li',
+  'p',
+  'div',
+  'br',
+  'span',
+]);
+
+const DROP_SUBTREE_HTML_TAGS = new Set([
+  'script',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+  'svg',
+  'math',
+  'template',
+  'noscript',
+  'img',
+  'video',
+  'audio',
+  'link',
+  'meta',
+]);
+
+function escapeRichTextHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function applyInlineMarkdownToEscaped(escapedText: string): string {
+  return escapedText
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/(?<!\*)\*([^*<>\n]+?)\*(?!\*)/g, '<i>$1</i>');
+}
+
+function sanitizeVisitRichHtml(rawHtml: string, convertInlineMarkdown = false): string {
+  if (!rawHtml) return '';
+  if (typeof DOMParser === 'undefined') {
+    const escaped = escapeRichTextHtml(rawHtml);
+    return convertInlineMarkdown ? applyInlineMarkdownToEscaped(escaped) : escaped;
+  }
+  try {
+    const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
+    const serializeNode = (node: Node): string => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const escaped = escapeRichTextHtml(node.textContent || '');
+        return convertInlineMarkdown ? applyInlineMarkdownToEscaped(escaped) : escaped;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as Element;
+      const tag = el.tagName.toLowerCase();
+      if (DROP_SUBTREE_HTML_TAGS.has(tag)) return '';
+      if (tag === 'br') return '<br>';
+      let inner = '';
+      for (let i = 0; i < el.childNodes.length; i++) {
+        inner += serializeNode(el.childNodes[i]);
+      }
+      if (ALLOWED_RICH_HTML_TAGS.has(tag)) {
+        return `<${tag}>${inner}</${tag}>`;
+      }
+      return inner;
+    };
+    let out = '';
+    for (let i = 0; i < doc.body.childNodes.length; i++) {
+      out += serializeNode(doc.body.childNodes[i]);
+    }
+    return out;
+  } catch {
+    const escaped = escapeRichTextHtml(rawHtml);
+    return convertInlineMarkdown ? applyInlineMarkdownToEscaped(escaped) : escaped;
+  }
+}
+
 function isRichHtmlEmpty(raw?: string): boolean {
   if (!raw) return true;
-  if (/<img\b/i.test(raw) || /<li\b/i.test(raw)) return false;
+  if (/<li\b/i.test(raw)) return false;
   return raw
     .replace(/<\/?(b|i|u|strong|em|ul|ol|li|p|div|br|span)(\s[^>]*)?>/gi, '')
     .replace(/&nbsp;/gi, ' ')
@@ -204,27 +288,17 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
 
   const isAmberTheme = className.includes('amber');
 
-  // Convert incoming value (markdown or plain text) to standard HTML
+  // Convert incoming value (markdown or plain text) to sanitized HTML
   const toHtml = useCallback((raw: string): string => {
     if (!raw) return '';
 
-    // Convert markdown & newlines to HTML, converting asterisks to bold and italic
-    let html = raw
-      .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-      .replace(/(?<!\*)\*([^*<>\n]+?)\*(?!\*)/g, '<i>$1</i>');
-
-    // If string already contains real HTML formatting tags (never treat math comparisons like "< 4°C >" as HTML!)
-    if (/<\/?(b|i|u|strong|em|ul|ol|li|p|div|br|span)(\s[^>]*)?>/i.test(html)) {
-      return html;
+    // Check BEFORE markdown conversion so math expressions like "**Suhu** < 4°C" are NOT misclassified as HTML
+    if (/<\/?(b|i|u|strong|em|ul|ol|li|p|div|br|span)(\s[^>]*)?>/i.test(raw)) {
+      return sanitizeVisitRichHtml(raw, true);
     }
 
-    // Escape special HTML characters
-    html = html
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-      .replace(/(?<!\*)\*([^*<>\n]+?)\*(?!\*)/g, '<i>$1</i>');
+    // Escape special HTML characters FIRST, then apply safe inline markdown
+    const html = applyInlineMarkdownToEscaped(escapeRichTextHtml(raw));
 
     const lines = html.split('\n');
     const result: string[] = [];
@@ -308,10 +382,10 @@ const AutoResizeTextarea: React.FC<AutoResizeTextareaProps> = React.memo(
   }, []);
 
   const extractCurrentHtml = useCallback((el: HTMLDivElement): string => {
-    let html = el.innerHTML;
+    let html = sanitizeVisitRichHtml(el.innerHTML, false);
     const textContent = el.textContent || '';
     const hasList = el.querySelector('li') !== null;
-    if (!textContent.trim() && !hasList && !el.querySelector('img')) {
+    if (!textContent.trim() && !hasList) {
       html = '';
     }
     return html;
@@ -3673,7 +3747,18 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     (id: string, field: keyof ObservationFinding, val: string) => {
       commitLocalFormMutation((prev) => ({
         ...prev,
-        observations: prev.observations.map((o) => (o.id === id ? { ...o, [field]: val } : o)),
+        observations: prev.observations.map((o) => {
+          if (o.id !== id) return o;
+          if (field === 'deadline') {
+            const trimmed = String(val || '').trim();
+            return {
+              ...o,
+              deadline: val,
+              deadlineFormatted: trimmed ? formatIndonesianDate(trimmed, false) : '',
+            };
+          }
+          return { ...o, [field]: val };
+        }),
       }));
     },
     [commitLocalFormMutation]

@@ -402,17 +402,25 @@ export function createBlankReport(storeName = 'New Store'): ReportData {
   };
 }
 
-function normalizeReadinessItems(items: ReportData['readinessChecklist']): ReportData['readinessChecklist'] {
+function normalizeReadinessItems(
+  items: ReportData['readinessChecklist'],
+  deletedIds?: string[]
+): ReportData['readinessChecklist'] {
+  const deletedSet = new Set(deletedIds ?? []);
   const existing = new Map((items ?? []).map((item) => [item.id, item]));
-  const defaults = DEFAULT_READINESS_ITEMS.map((item) => ({ ...item, ...(existing.get(item.id) ?? {}) }));
+  const defaults = DEFAULT_READINESS_ITEMS
+    .filter((item) => !deletedSet.has(item.id))
+    .map((item) => ({ ...item, ...(existing.get(item.id) ?? {}) }));
   const defaultIds = new Set(DEFAULT_READINESS_ITEMS.map((item) => item.id));
-  const custom = (items ?? []).filter((item) => !defaultIds.has(item.id)).map((item) => ({
-    ...item,
-    checked: Boolean(item.checked),
-    status: item.status || 'Pending',
-    action: item.action || '',
-    note: item.note || ''
-  }));
+  const custom = (items ?? [])
+    .filter((item) => !defaultIds.has(item.id) && !deletedSet.has(item.id))
+    .map((item) => ({
+      ...item,
+      checked: Boolean(item.checked),
+      status: item.status || 'Pending',
+      action: item.action || '',
+      note: item.note || ''
+    }));
   return [...defaults, ...custom];
 }
 
@@ -463,7 +471,10 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
     speedRows: rawSpeedRows,
     speedGroups: rawSpeedGroups.map((group, index) => normalizeSpeedGroup(group, index + 1, master)),
     productMaster: master,
-    readinessChecklist: normalizeReadinessItems(source.readinessChecklist ?? fallback.readinessChecklist),
+    readinessChecklist: normalizeReadinessItems(
+      source.readinessChecklist ?? fallback.readinessChecklist,
+      Array.isArray(source.deletedReadinessIds) ? source.deletedReadinessIds : []
+    ),
     readinessChecklistEnabled: Boolean(source.readinessChecklistEnabled),
     leftoverProducts: normalizeLeftoverProducts(source.leftoverProducts ?? []),
     leftoverInputEnabled: Boolean(source.leftoverInputEnabled),
@@ -473,6 +484,7 @@ export function syncCrewDependentRows(report: ReportData): ReportData {
     planogramPhotos: Array.isArray(source.planogramPhotos) ? source.planogramPhotos : [],
     timers: Array.isArray(source.timers) ? source.timers : [],
     deletedCrewIds: Array.isArray(source.deletedCrewIds) ? source.deletedCrewIds : [],
+    deletedReadinessIds: Array.isArray(source.deletedReadinessIds) ? source.deletedReadinessIds : [],
     deletedLeftoverIds: Array.isArray(source.deletedLeftoverIds) ? source.deletedLeftoverIds : [],
     deletedSpeedGroupIds: Array.isArray(source.deletedSpeedGroupIds) ? source.deletedSpeedGroupIds : [],
     deletedTransactionIds: Array.isArray(source.deletedTransactionIds) ? source.deletedTransactionIds : [],

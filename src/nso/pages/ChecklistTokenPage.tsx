@@ -154,16 +154,32 @@ export default function StoreReadinessChecklistPage() {
 
     const dirtyIds = Array.from(dirtyItemIdsRef.current);
     const changedItems = (synced.readinessChecklist ?? []).filter((item) => dirtyIds.includes(item.id));
+    const sentUpdatedAt = new Map(changedItems.map((item) => [item.id, item.updatedAt ?? '']));
 
     ignoreRealtimeUntilRef.current = Date.now() + 2500;
     try {
       if (remoteDb) {
         if (changedItems.length > 0) {
           const saved = await submitAudienceReadinessChecklist(token, changedItems);
-          dirtyIds.forEach((id) => dirtyItemIdsRef.current.delete(id));
-          latestReportRef.current = saved;
-          lastSnapshotRef.current = JSON.stringify(saved);
-          setReport(saved);
+          const latestAfter = latestReportRef.current;
+          const merged = latestAfter
+            ? mergeRemoteAudienceData(latestAfter, saved)
+            : saved;
+          // Only clear dirty flags for items not modified again while request was in flight
+          const latestById = new Map((merged.readinessChecklist ?? []).map((item) => [item.id, item]));
+          sentUpdatedAt.forEach((sentTs, itemId) => {
+            const cur = latestById.get(itemId);
+            if (!cur || (cur.updatedAt ?? '') === sentTs) {
+              dirtyItemIdsRef.current.delete(itemId);
+            }
+          });
+          latestReportRef.current = merged;
+          lastSnapshotRef.current = JSON.stringify(merged);
+          setReport(merged);
+          if (dirtyItemIdsRef.current.size > 0) {
+            if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = window.setTimeout(() => { void persistLatest(); }, 350);
+          }
         } else {
           saveReport(synced);
           latestReportRef.current = synced;

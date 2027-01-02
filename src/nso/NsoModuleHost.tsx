@@ -179,10 +179,10 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
         max-height: none !important;
         overflow: visible !important;
       }
-      .nso-module-host h1 { font-size: 2em; font-weight: 700; }
-      .nso-module-host h2 { font-size: 1.5em; font-weight: 700; }
-      .nso-module-host h3 { font-size: 1.17em; font-weight: 700; }
-      .nso-module-host img, .nso-module-host svg { display: inline-block; }
+      :where(.nso-module-host) h1 { font-size: 2em; font-weight: 700; }
+      :where(.nso-module-host) h2 { font-size: 1.5em; font-weight: 700; }
+      :where(.nso-module-host) h3 { font-size: 1.17em; font-weight: 700; }
+      :where(.nso-module-host) img, :where(.nso-module-host) svg { display: inline-block; }
       @media print {
         html.fmcu-nso-active,
         html.fmcu-nso-active body,
@@ -195,7 +195,7 @@ export const NsoModuleHost: React.FC<NsoModuleHostProps> = ({
       }
     `;
 
-    styleEl.textContent = `${globalsCss}\n${reportCss}\n${reportOverridesCss}\n${hostBridgeCss}`;
+    styleEl.textContent = `${hostBridgeCss}\n${globalsCss}\n${reportCss}\n${reportOverridesCss}`;
     document.documentElement.classList.add('fmcu-nso-active');
 
     // Match iOS/mobile browser status bar theme-color to pure-white NSO topbar

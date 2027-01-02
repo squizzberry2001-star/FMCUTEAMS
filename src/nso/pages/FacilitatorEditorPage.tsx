@@ -3661,7 +3661,19 @@ export default function FacilitatorEditor() {
                     photos={report.documentationPhotos}
                     aspect="square"
                     onAdd={(urls) => patch((r) => ({ ...r, documentationPhotos: [...r.documentationPhotos, ...urls] }))}
-                    onReplace={(index, url) => patch((r) => ({ ...r, documentationPhotos: r.documentationPhotos.map((item, i) => (i === index ? url : item)) }))}
+                    onReplace={(index, url) =>
+                      patch((r) => {
+                        const oldUrl = r.documentationPhotos[index];
+                        return {
+                          ...r,
+                          documentationPhotos: r.documentationPhotos.map((item, i) => (i === index ? url : item)),
+                          deletedPhotoUrls:
+                            oldUrl && oldUrl !== url
+                              ? Array.from(new Set([...(r.deletedPhotoUrls ?? []), oldUrl]))
+                              : r.deletedPhotoUrls,
+                        };
+                      })
+                    }
                     onMove={(from, to) =>
                       patch((r) => {
                         const next = [...r.documentationPhotos];
@@ -3692,7 +3704,19 @@ export default function FacilitatorEditor() {
                     photos={report.layoutCounterPhotos}
                     aspect="portrait"
                     onAdd={(urls) => patch((r) => ({ ...r, layoutCounterPhotos: [...r.layoutCounterPhotos, ...urls] }))}
-                    onReplace={(index, url) => patch((r) => ({ ...r, layoutCounterPhotos: r.layoutCounterPhotos.map((item, i) => (i === index ? url : item)) }))}
+                    onReplace={(index, url) =>
+                      patch((r) => {
+                        const oldUrl = r.layoutCounterPhotos[index];
+                        return {
+                          ...r,
+                          layoutCounterPhotos: r.layoutCounterPhotos.map((item, i) => (i === index ? url : item)),
+                          deletedPhotoUrls:
+                            oldUrl && oldUrl !== url
+                              ? Array.from(new Set([...(r.deletedPhotoUrls ?? []), oldUrl]))
+                              : r.deletedPhotoUrls,
+                        };
+                      })
+                    }
                     onMove={(from, to) =>
                       patch((r) => {
                         const next = [...r.layoutCounterPhotos];
@@ -3723,7 +3747,19 @@ export default function FacilitatorEditor() {
                     photos={report.planogramPhotos}
                     aspect="portrait"
                     onAdd={(urls) => patch((r) => ({ ...r, planogramPhotos: [...r.planogramPhotos, ...urls] }))}
-                    onReplace={(index, url) => patch((r) => ({ ...r, planogramPhotos: r.planogramPhotos.map((item, i) => (i === index ? url : item)) }))}
+                    onReplace={(index, url) =>
+                      patch((r) => {
+                        const oldUrl = r.planogramPhotos[index];
+                        return {
+                          ...r,
+                          planogramPhotos: r.planogramPhotos.map((item, i) => (i === index ? url : item)),
+                          deletedPhotoUrls:
+                            oldUrl && oldUrl !== url
+                              ? Array.from(new Set([...(r.deletedPhotoUrls ?? []), oldUrl]))
+                              : r.deletedPhotoUrls,
+                        };
+                      })
+                    }
                     onMove={(from, to) =>
                       patch((r) => {
                         const next = [...r.planogramPhotos];
@@ -3845,7 +3881,15 @@ export default function FacilitatorEditor() {
                                     ...r,
                                     summaryItems: r.summaryItems.map((x) =>
                                       x.id === item.id
-                                        ? { ...x, keterangan: value, koreksi: hasMeaningfulText(value) ? SUMMARY_AUTO_CORRECTION : x.koreksi, updatedAt: getServerNowIso() }
+                                        ? {
+                                            ...x,
+                                            keterangan: value,
+                                            koreksi:
+                                              hasMeaningfulText(value) && !hasMeaningfulText(x.koreksi)
+                                                ? SUMMARY_AUTO_CORRECTION
+                                                : x.koreksi,
+                                            updatedAt: getServerNowIso(),
+                                          }
                                         : x
                                     )
                                   }))

@@ -61,9 +61,21 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   // SAAT USER MASUK KE FITUR EDIT: Gunakan foto bersih raw tanpa watermark
   const initialPhotoUrl = photo.rawPhotoUrl || photo.photoUrl;
   const [currentDataUrl, setCurrentDataUrl] = useState<string>(initialPhotoUrl);
+  const [imageLoaded, setImageLoaded] = useState<boolean>(false);
   const [isFreshReplacement, setIsFreshReplacement] = useState<boolean>(false);
   const [editError, setEditError] = useState<string>('');
   const [activeTab, setActiveTab] = useState<EditTabMode>('view');
+  const replacedRef = useRef<boolean>(false);
+
+  // Track image readiness whenever currentDataUrl changes so Simpan/Crop/Rotate never rasterize a 0x0 black canvas
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setImageLoaded(true);
+    } else {
+      setImageLoaded(false);
+    }
+  }, [currentDataUrl]);
 
   // Pre-convert remote Drive/HTTP photos to CORS-safe data URI so Crop/Rotate/Save never throw SecurityError
   useEffect(() => {
@@ -71,7 +83,7 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
     let active = true;
     loadImageAsBase64(initialPhotoUrl)
       .then((b64) => {
-        if (active && b64 && b64.startsWith('data:image')) {
+        if (active && !replacedRef.current && b64 && b64.startsWith('data:image')) {
           setCurrentDataUrl(b64);
           setEditError('');
         }
@@ -122,12 +134,11 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
       const img = imgRef.current;
       const canvas = drawCanvasRef.current;
       if (!img || !canvas) return;
+      if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
 
-      const naturalW = img.naturalWidth || 1200;
-      const naturalH = img.naturalHeight || 900;
-
-      canvas.width = naturalW;
-      canvas.height = naturalH;
+      setImageLoaded(true);
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
       redrawDrawCanvas();
     } catch (err) {
       console.warn('handleImageLoaded error:', err);
@@ -406,24 +417,46 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   };
 
   // ==========================================================================
-  // 3. BAKE DRAWING ONTO IMAGE
+  // 3. BAKE DRAWING ONTO IMAGE (SYNCHRONOUS CANVAS BUILDER + CLEANUP)
   // ==========================================================================
+  const buildMergedSourceCanvas = (): HTMLCanvasElement | null => {
+    const img = imgRef.current;
+    const drawCanvas = drawCanvasRef.current;
+    if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+      return null;
+    }
+
+    const mergeCanvas = document.createElement('canvas');
+    mergeCanvas.width = img.naturalWidth;
+    mergeCanvas.height = img.naturalHeight;
+    const mCtx = mergeCanvas.getContext('2d');
+    if (!mCtx) {
+      mergeCanvas.width = 0;
+      mergeCanvas.height = 0;
+      return null;
+    }
+
+    mCtx.drawImage(img, 0, 0, mergeCanvas.width, mergeCanvas.height);
+    if (drawCanvas && history.length > 0) {
+      mCtx.drawImage(drawCanvas, 0, 0, mergeCanvas.width, mergeCanvas.height);
+    }
+    return mergeCanvas;
+  };
+
   const commitDrawingToBase = (): string => {
     try {
-      const img = imgRef.current;
-      const drawCanvas = drawCanvasRef.current;
-      if (!img || !drawCanvas || history.length === 0) return currentDataUrl;
+      if (history.length === 0) return currentDataUrl;
+      const mergeCanvas = buildMergedSourceCanvas();
+      if (!mergeCanvas) return currentDataUrl;
 
-      const mergeCanvas = document.createElement('canvas');
-      mergeCanvas.width = img.naturalWidth || 1200;
-      mergeCanvas.height = img.naturalHeight || 900;
-      const mCtx = mergeCanvas.getContext('2d');
-      if (!mCtx) return currentDataUrl;
+      let mergedUrl = currentDataUrl;
+      try {
+        mergedUrl = mergeCanvas.toDataURL('image/jpeg', 0.95);
+      } finally {
+        mergeCanvas.width = 0;
+        mergeCanvas.height = 0;
+      }
 
-      mCtx.drawImage(img, 0, 0, mergeCanvas.width, mergeCanvas.height);
-      mCtx.drawImage(drawCanvas, 0, 0, mergeCanvas.width, mergeCanvas.height);
-
-      const mergedUrl = mergeCanvas.toDataURL('image/jpeg', 0.95);
       setCurrentDataUrl(mergedUrl);
       setHistory([]);
       return mergedUrl;
@@ -564,15 +597,15 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   };
 
   const handleApplyCrop = () => {
+    const sourceCanvas = buildMergedSourceCanvas();
+    if (!sourceCanvas) {
+      setEditError('Foto masih dimuat. Tunggu sebentar sebelum memotong.');
+      return;
+    }
     try {
       setEditError('');
-      const img = imgRef.current;
-      if (!img) return;
-
-      commitDrawingToBase();
-
-      const w = img.naturalWidth;
-      const h = img.naturalHeight;
+      const w = sourceCanvas.width;
+      const h = sourceCanvas.height;
 
       const sx = Math.max(0, Math.round((cropBox.x / 100) * w));
       const sy = Math.max(0, Math.round((cropBox.y / 100) * h));
@@ -584,21 +617,27 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
       const cropCanvas = document.createElement('canvas');
       cropCanvas.width = sw;
       cropCanvas.height = sh;
-      const ctx = cropCanvas.getContext('2d');
-      if (!ctx) return;
+      try {
+        const ctx = cropCanvas.getContext('2d');
+        if (!ctx) return;
 
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-      const croppedUrl = cropCanvas.toDataURL('image/jpeg', 0.95);
-      cropCanvas.width = 0;
-      cropCanvas.height = 0;
+        ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        const croppedUrl = cropCanvas.toDataURL('image/jpeg', 0.95);
 
-      setCurrentDataUrl(croppedUrl);
-      setHistory([]);
-      setCropBox({ x: 5, y: 5, width: 90, height: 90 });
-      setActiveTab('view');
+        setCurrentDataUrl(croppedUrl);
+        setHistory([]);
+        setCropBox({ x: 5, y: 5, width: 90, height: 90 });
+        setActiveTab('view');
+      } finally {
+        cropCanvas.width = 0;
+        cropCanvas.height = 0;
+      }
     } catch (err) {
       console.warn('handleApplyCrop CORS/canvas error:', err);
       setEditError('Foto remote masih diproses untuk crop. Tunggu sebentar atau klik "Ganti Foto".');
+    } finally {
+      sourceCanvas.width = 0;
+      sourceCanvas.height = 0;
     }
   };
 
@@ -606,30 +645,37 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
   // 5. ROTATE 90-DEGREES
   // ==========================================================================
   const handleRotate90 = () => {
+    const sourceCanvas = buildMergedSourceCanvas();
+    if (!sourceCanvas) {
+      setEditError('Foto masih dimuat. Tunggu sebentar sebelum memutar.');
+      return;
+    }
     try {
       setEditError('');
-      commitDrawingToBase();
-      const img = imgRef.current;
-      if (!img) return;
-
       const rotCanvas = document.createElement('canvas');
-      rotCanvas.width = img.naturalHeight;
-      rotCanvas.height = img.naturalWidth;
-      const ctx = rotCanvas.getContext('2d');
-      if (!ctx) return;
+      rotCanvas.width = sourceCanvas.height;
+      rotCanvas.height = sourceCanvas.width;
+      try {
+        const ctx = rotCanvas.getContext('2d');
+        if (!ctx) return;
 
-      ctx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
-      ctx.rotate((90 * Math.PI) / 180);
-      ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+        ctx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
+        ctx.rotate((90 * Math.PI) / 180);
+        ctx.drawImage(sourceCanvas, -sourceCanvas.width / 2, -sourceCanvas.height / 2);
 
-      const rotatedUrl = rotCanvas.toDataURL('image/jpeg', 0.95);
-      rotCanvas.width = 0;
-      rotCanvas.height = 0;
-      setCurrentDataUrl(rotatedUrl);
-      setHistory([]);
+        const rotatedUrl = rotCanvas.toDataURL('image/jpeg', 0.95);
+        setCurrentDataUrl(rotatedUrl);
+        setHistory([]);
+      } finally {
+        rotCanvas.width = 0;
+        rotCanvas.height = 0;
+      }
     } catch (err) {
       console.warn('handleRotate90 CORS/canvas error:', err);
       setEditError('Foto remote belum siap diputar (proteksi CORS). Tunggu sebentar atau ganti foto.');
+    } finally {
+      sourceCanvas.width = 0;
+      sourceCanvas.height = 0;
     }
   };
 
@@ -640,9 +686,11 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    replacedRef.current = true;
     const reader = new FileReader();
     reader.onload = (event) => {
       if (typeof event.target?.result === 'string') {
+        replacedRef.current = true;
         setCurrentDataUrl(event.target.result);
         setIsFreshReplacement(true);
         setEditError('');
@@ -662,12 +710,23 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
       const img = imgRef.current;
       const drawCanvas = drawCanvasRef.current;
 
+      // Never draw onto a fallback 1200x900 canvas before the image finishes loading (produces a solid black JPEG)
+      if (!imageLoaded || !img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        if (history.length > 0) {
+          setEditError('Foto masih dimuat, tunggu sebentar sebelum menyimpan coretan.');
+          return;
+        }
+        onSave({ photoUrl: currentDataUrl, caption: photo.caption || '', isFreshReplacement });
+        onClose();
+        return;
+      }
+
       let finalDataUrl = currentDataUrl;
 
-      if (img) {
-        const saveCanvas = document.createElement('canvas');
-        saveCanvas.width = img.naturalWidth || 1200;
-        saveCanvas.height = img.naturalHeight || 900;
+      const saveCanvas = document.createElement('canvas');
+      saveCanvas.width = img.naturalWidth;
+      saveCanvas.height = img.naturalHeight;
+      try {
         const ctx = saveCanvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, saveCanvas.width, saveCanvas.height);
@@ -675,9 +734,10 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
             ctx.drawImage(drawCanvas, 0, 0, saveCanvas.width, saveCanvas.height);
           }
           finalDataUrl = saveCanvas.toDataURL('image/jpeg', 0.95);
-          saveCanvas.width = 0;
-          saveCanvas.height = 0;
         }
+      } finally {
+        saveCanvas.width = 0;
+        saveCanvas.height = 0;
       }
 
       onSave({ photoUrl: finalDataUrl, caption: photo.caption || '', isFreshReplacement });
@@ -978,6 +1038,10 @@ export const PhotoEditModal: React.FC<PhotoEditModalProps> = ({
             src={currentDataUrl}
             crossOrigin="anonymous"
             onLoad={handleImageLoaded}
+            onError={() => {
+              setImageLoaded(false);
+              setEditError('Gagal memuat foto. Klik "Ganti Foto" jika gambar tidak muncul.');
+            }}
             alt="Edit Canvas Base"
             className="max-w-full max-h-[82vh] sm:max-h-[85vh] object-contain block select-none pointer-events-none rounded-2xl"
           />

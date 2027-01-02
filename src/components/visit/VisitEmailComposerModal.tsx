@@ -222,17 +222,24 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
     // 4. Auto-Prepare lampiran PDF Laporan (tanpa .xlsx; Spreadsheet CA disertakan langsung via link Google Spreadsheet Drive)
     const prepareMandatoryAttachments = async () => {
+      setPdfAttachment(null);
       setAttachmentError('');
       setLoadingPdfAtt(true);
 
       try {
         const pdfAtt = await preparePdfReportAttachment(currentData, currentCachedBlob);
-        if (cancelled) return;
+        if (cancelled) {
+          try {
+            URL.revokeObjectURL(pdfAtt.blobUrl);
+          } catch {}
+          return;
+        }
         createdBlobUrlsRef.current.push(pdfAtt.blobUrl);
         setPdfAttachment(pdfAtt);
       } catch (err) {
         if (cancelled) return;
         console.error('Failed to prepare PDF attachment:', err);
+        setPdfAttachment(null);
         setAttachmentError('Lampiran PDF gagal disiapkan. Klik Muat Ulang Lampiran.');
       } finally {
         if (!cancelled) setLoadingPdfAtt(false);
@@ -414,6 +421,13 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
     if (loadingPdfAtt) {
       setSendError('Mohon tunggu sebentar hingga lampiran PDF selesai disiapkan.');
+      return;
+    }
+
+    if (attachmentError || !pdfAttachment) {
+      setSendError(
+        attachmentError || 'Lampiran PDF laporan belum siap. Klik Muat Ulang Lampiran sebelum mengirim.'
+      );
       return;
     }
 
@@ -1073,7 +1087,13 @@ export const VisitEmailComposerModal: React.FC<VisitEmailComposerModalProps> = (
 
               <button
                 type="button"
-                disabled={isSending || isPreparingAnyAttachment || isOverAttachmentLimit}
+                disabled={
+                  isSending ||
+                  isPreparingAnyAttachment ||
+                  isOverAttachmentLimit ||
+                  Boolean(attachmentError) ||
+                  !pdfAttachment
+                }
                 onClick={handleSendEmail}
                 className="h-10 px-5 rounded-xl font-black text-xs text-white flex items-center justify-center gap-2 shadow-md transition active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed bg-gradient-to-r from-emerald-600 via-teal-600 to-[#009944] hover:brightness-105"
               >

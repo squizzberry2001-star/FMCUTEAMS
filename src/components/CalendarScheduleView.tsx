@@ -410,8 +410,8 @@ export const CalendarScheduleView: React.FC<CalendarScheduleViewProps> = ({
               </button>
             )}
 
-            {/* Upload Excel (Admin Only) */}
-            {user?.isAdmin && onOpenExcelUpload && (
+            {/* Upload Excel (Admin Only, bukan Executive Read-Only) */}
+            {user?.isAdmin && !isReadOnly && !user?.isExecutiveViewer && onOpenExcelUpload && (
               <button
                 type="button"
                 onClick={onOpenExcelUpload}
@@ -423,8 +423,8 @@ export const CalendarScheduleView: React.FC<CalendarScheduleViewProps> = ({
               </button>
             )}
 
-            {/* Buat Agenda (Admin Only) */}
-            {user?.isAdmin && onOpenNewAgenda && (
+            {/* Buat Agenda (Admin Only, bukan Executive Read-Only) */}
+            {user?.isAdmin && !isReadOnly && !user?.isExecutiveViewer && onOpenNewAgenda && (
               <button
                 type="button"
                 onClick={onOpenNewAgenda}
@@ -643,7 +643,7 @@ export const CalendarScheduleView: React.FC<CalendarScheduleViewProps> = ({
                     ? `Tidak ada jadwal yang cocok pada minggu ${formatShortDayDate(weekStartStr)} – ${formatShortDayDate(weekEndStr)}.`
                     : `Tidak ada jadwal yang cocok pada tanggal ${selectedDateStr}.`}
                 </p>
-                {user?.isAdmin && onOpenNewAgenda && (
+                {user?.isAdmin && !isReadOnly && !user?.isExecutiveViewer && onOpenNewAgenda && (
                   <button
                     type="button"
                     onClick={onOpenNewAgenda}

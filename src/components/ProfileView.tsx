@@ -335,7 +335,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
 
             <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-teal-50 text-teal-700 text-[10.5px] font-bold mb-1 border border-teal-200/50">
-              {user.isAdmin ? (
+              {user.isExecutiveViewer ? (
+                <>
+                  <Shield className="w-3 h-3 text-teal-600" />
+                  <span>Executive Viewer</span>
+                </>
+              ) : user.isAdmin ? (
                 <>
                   <Shield className="w-3 h-3 text-teal-600" />
                   <span>Super Admin FMCU</span>
@@ -380,7 +385,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <div className="w-[1px] h-7 bg-slate-200" />
               <div className="flex-1 text-center">
                 <span className="block text-base font-black text-indigo-600">
-                  {user.isAdmin ? 'Super' : 'Karyawan'}
+                  {user.isExecutiveViewer ? 'Executive' : user.isAdmin ? 'Super' : 'Karyawan'}
                 </span>
                 <span className="text-[10px] text-slate-400 font-medium">Tingkat Akses</span>
               </div>
@@ -415,7 +420,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <span>Peran Akses</span>
               </span>
               <span className="font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200/50 text-[10.5px]">
-                {user.isAdmin ? 'Master Administrator' : 'Field Operasional'}
+                {user.isExecutiveViewer
+                  ? 'Executive Viewer (Read-Only)'
+                  : user.isAdmin
+                    ? 'Master Administrator'
+                    : 'Field Operasional'}
               </span>
             </div>
           </div>

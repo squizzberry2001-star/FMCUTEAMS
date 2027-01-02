@@ -1413,8 +1413,8 @@ export const App: React.FC = () => {
                   selectedDate={selectedDate}
                   onSelectDate={setSelectedDate}
                   onSelectAgenda={handleSelectAgenda}
-                  onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
-                  onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
+                  onOpenNewAgenda={user?.isAdmin && !user?.isExecutiveViewer ? () => setShowNewAgendaModal(true) : undefined}
+                  onOpenExcelUpload={user?.isAdmin && !user?.isExecutiveViewer ? () => setShowExcelUploadModal(true) : undefined}
                   onOpenLiveMaps={() => setShowLiveMapsModal(true)}
                   onOpenCalendar={() => setMobileTab('calendar')}
                   onOpenHistory={() => setMobileTab('history')}
@@ -1433,10 +1433,10 @@ export const App: React.FC = () => {
                       agendas={agendas}
                       onBack={() => setMobileTab('home')}
                       onSelectAgenda={handleSelectAgenda}
-                      onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
-                      onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
-                      onToggleComplete={handleToggleComplete}
-                      onDeleteAgenda={user?.isAdmin ? handleDeleteAgenda : undefined}
+                      onOpenNewAgenda={user?.isAdmin && !user?.isExecutiveViewer ? () => setShowNewAgendaModal(true) : undefined}
+                      onOpenExcelUpload={user?.isAdmin && !user?.isExecutiveViewer ? () => setShowExcelUploadModal(true) : undefined}
+                      onToggleComplete={user?.isExecutiveViewer ? undefined : handleToggleComplete}
+                      onDeleteAgenda={user?.isAdmin && !user?.isExecutiveViewer ? handleDeleteAgenda : undefined}
                       onExportExcel={(person) => {
                         void import('./services/scheduleExcelService').then((m) =>
                           m.exportScheduleToTemplateExcel(agendas, users, person || 'ALL')
@@ -1493,8 +1493,8 @@ export const App: React.FC = () => {
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}
             onSelectAgenda={handleSelectAgenda}
-            onOpenNewAgenda={user?.isAdmin ? () => setShowNewAgendaModal(true) : undefined}
-            onOpenExcelUpload={user?.isAdmin ? () => setShowExcelUploadModal(true) : undefined}
+            onOpenNewAgenda={user?.isAdmin && !user?.isExecutiveViewer ? () => setShowNewAgendaModal(true) : undefined}
+            onOpenExcelUpload={user?.isAdmin && !user?.isExecutiveViewer ? () => setShowExcelUploadModal(true) : undefined}
             onOpenLiveMaps={() => setShowLiveMapsModal(true)}
             onOpenVisitForm={(agenda) => {
               setSelectedAgenda(agenda);
@@ -1504,14 +1504,18 @@ export const App: React.FC = () => {
               setSelectedAgenda(agenda);
               setMobileScreen('nso-form');
             }}
-            onUpdateAgenda={handleUpdateAgenda}
-            onDeleteAgenda={handleDeleteAgenda}
-            onToggleComplete={(id) => {
-              const target = agendas.find((a) => a.id === id);
-              if (target) {
-                handleUpdateAgenda({ ...target, completed: !target.completed });
-              }
-            }}
+            onUpdateAgenda={user?.isExecutiveViewer ? undefined : handleUpdateAgenda}
+            onDeleteAgenda={user?.isAdmin && !user?.isExecutiveViewer ? handleDeleteAgenda : undefined}
+            onToggleComplete={
+              user?.isExecutiveViewer
+                ? undefined
+                : (id) => {
+                    const target = agendas.find((a) => a.id === id);
+                    if (target) {
+                      handleUpdateAgenda({ ...target, completed: !target.completed });
+                    }
+                  }
+            }
             onLogout={handleLogout}
             onOpenAdminPortal={user.isAdmin ? () => setAdminPreviewMode(false) : undefined}
             onUpdateUser={handleUpdateUser}
@@ -1521,7 +1525,7 @@ export const App: React.FC = () => {
       )}
 
       {/* New Agenda Creation Modal (Admin Only) */}
-      {showNewAgendaModal && user?.isAdmin && (
+      {showNewAgendaModal && user?.isAdmin && !user?.isExecutiveViewer && (
         <Suspense fallback={null}>
           <NewAgendaModal
             initialDate={selectedDate}
@@ -1532,7 +1536,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Upload Schedule by Excel Modal (Desktop & Mobile - Admin Only) */}
-      {showExcelUploadModal && user?.isAdmin && (
+      {showExcelUploadModal && user?.isAdmin && !user?.isExecutiveViewer && (
         <Suspense fallback={null}>
           <ExcelScheduleUploadModal
             existingUsers={users}

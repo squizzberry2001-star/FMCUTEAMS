@@ -92,9 +92,37 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
     [agenda, allAgendas]
   );
 
-  // Automatic System Check-In & Exit Detection ONLY on today's Visit agenda (battery-safe GPS lifecycle)
+  // Cek apakah user yang login adalah PIC yang dijadwalkan pada agenda ini
+  const isAssignedPerson = useMemo(() => {
+    const picName = (agenda.pic || '').trim();
+    if (!picName) return true; // jika tidak ditentukan pic khusus, fallback
+    const currentName = (currentUser?.name || '').trim();
+    if (!currentName) return false;
+    return (
+      isSamePersonName(picName, currentName) ||
+      picName.toLowerCase().includes(currentName.toLowerCase()) ||
+      currentName.toLowerCase().includes(picName.toLowerCase())
+    );
+  }, [agenda.pic, currentUser?.name]);
+
+  const latestAgendaRef = useRef(agenda);
+  latestAgendaRef.current = agenda;
+  const latestAllAgendasRef = useRef(allAgendas);
+  latestAllAgendasRef.current = allAgendas;
+  const latestOnUpdateRef = useRef(onUpdateAgenda);
+  latestOnUpdateRef.current = onUpdateAgenda;
+
+  // Automatic System Check-In & Exit Detection ONLY for the assigned field PIC on today's Visit agenda
+  const canRunAutoGeofence = Boolean(
+    isVisitAgenda &&
+    isAssignedPerson &&
+    Boolean((agenda.pic || '').trim()) &&
+    !currentUser?.isExecutiveViewer &&
+    !currentUser?.isAdmin
+  );
+
   useEffect(() => {
-    if (!isVisitAgenda) return;
+    if (!canRunAutoGeofence) return;
     const todayWib = getTodayWibYmd();
     if (agenda.date && agenda.date !== todayWib) return;
     // If both IN and OUT are already finalized, no need to power up high-accuracy GPS hardware
@@ -105,24 +133,41 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
       mode: agenda.actualIn ? 'monitor' : 'checkin',
     });
 
+    const mergeAttendancePatch = (updated: ScheduleAgenda): ScheduleAgenda => {
+      const latest = latestAgendaRef.current;
+      if (latest.id !== updated.id) return updated;
+      return {
+        ...latest,
+        actualIn: updated.actualIn ?? latest.actualIn,
+        actualInIso: updated.actualInIso ?? latest.actualInIso,
+        actualOut: updated.actualOut ?? latest.actualOut,
+        actualOutIso: updated.actualOutIso ?? latest.actualOutIso,
+        completed: updated.completed ?? latest.completed,
+        silentAudit: updated.silentAudit ?? latest.silentAudit,
+      };
+    };
+
     const triggerAutoCheckInIfInRadius = async () => {
+      const currentAgenda = latestAgendaRef.current;
+      const currentList = latestAllAgendasRef.current;
       const res = await performSilentActualCheckIn(
-        agenda,
-        allAgendas.length > 0 ? allAgendas : [agenda]
+        currentAgenda,
+        currentList.length > 0 ? currentList : [currentAgenda]
       );
       if (!active) return;
       if (res.distanceMeters !== undefined) {
         setLiveDistanceMeters(res.distanceMeters);
       }
+      const onUpdate = latestOnUpdateRef.current;
       if (res.recorded) {
-        if (res.autoClosedPrevStore && onUpdateAgenda) {
-          onUpdateAgenda(res.autoClosedPrevStore);
+        if (res.autoClosedPrevStore && onUpdate) {
+          onUpdate(res.autoClosedPrevStore);
         }
-        if (onUpdateAgenda) {
-          onUpdateAgenda(res.updatedTarget);
+        if (onUpdate) {
+          onUpdate(mergeAttendancePatch(res.updatedTarget));
         }
-      } else if (res.autoCheckedOutTarget && onUpdateAgenda) {
-        onUpdateAgenda(res.autoCheckedOutTarget);
+      } else if (res.autoCheckedOutTarget && onUpdate) {
+        onUpdate(mergeAttendancePatch(res.autoCheckedOutTarget));
       }
     };
 
@@ -137,34 +182,15 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
       unsubscribe();
       releaseGpsWatch();
     };
-  }, [isVisitAgenda, agenda.id, agenda.date, agenda.actualIn, agenda.actualOut]);
+  }, [canRunAutoGeofence, agenda.id, agenda.date, agenda.actualIn, agenda.actualOut]);
 
   // Tanggal Hari Ini (Actual)
-  const todayYmd = useMemo(() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }, []);
+  const todayYmd = useMemo(() => getTodayWibYmd(), []);
 
   // Cek apakah jadwal kunjungan berada di masa depan (ke depan): agenda.date > todayYmd
   const isFutureVisit = useMemo(() => {
     return Boolean(agenda.date && agenda.date > todayYmd);
   }, [agenda.date, todayYmd]);
-
-  // Cek apakah user yang login adalah PIC yang dijadwalkan pada agenda ini
-  const isAssignedPerson = useMemo(() => {
-    const picName = (agenda.pic || '').trim();
-    if (!picName) return true; // jika tidak ditentukan pic khusus, fallback
-    const currentName = (currentUser?.name || '').trim();
-    if (!currentName) return false;
-    return (
-      isSamePersonName(picName, currentName) ||
-      picName.toLowerCase().includes(currentName.toLowerCase()) ||
-      currentName.toLowerCase().includes(picName.toLowerCase())
-    );
-  }, [agenda.pic, currentUser?.name]);
 
   // Form visit HANYA boleh dibuka jika:
   // 1. User yang login adalah personel yang dijadwalkan (PIC)

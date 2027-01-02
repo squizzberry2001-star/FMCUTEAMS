@@ -321,8 +321,16 @@ function mergeCrews(
         ...localCrew,
         ...remoteCrew,
         id: localCrew.id,
-        photoUrl: remoteCrew.photoUrl ?? localCrew.photoUrl,
-        groomingPhotoUrl: remoteCrew.groomingPhotoUrl ?? localCrew.groomingPhotoUrl,
+        photoUrl: remoteCrew.photoUrl ?? '',
+        groomingPhotoUrl: remoteCrew.groomingPhotoUrl ?? '',
+      };
+    }
+    if (localCrew.updatedAt) {
+      return {
+        ...localCrew,
+        photoUrl: localCrew.photoUrl ?? '',
+        groomingPhotoUrl: localCrew.groomingPhotoUrl ?? '',
+        updatedAt: latestIso(localCrew.updatedAt, remoteCrew.updatedAt),
       };
     }
     return {
@@ -570,8 +578,16 @@ export function mergeRemoteAudienceData(localReport: ReportData, remoteReport: R
             ...trx,
             label: remoteMetaNewer ? remoteTrx.label : trx.label,
             products: remoteMetaNewer && remoteTrx.products?.length ? remoteTrx.products : trx.products,
-            gapFinding: remoteMetaNewer ? (remoteTrx.gapFinding ?? '') : (localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? '')),
-            correction: remoteMetaNewer ? (remoteTrx.correction ?? '') : (localCorr ? trx.correction : (remoteTrx.correction ?? '')),
+            gapFinding: remoteMetaNewer
+              ? (remoteTrx.gapFinding ?? '')
+              : trx.updatedAt
+                ? (trx.gapFinding ?? '')
+                : (localGap ? trx.gapFinding : (remoteTrx.gapFinding ?? '')),
+            correction: remoteMetaNewer
+              ? (remoteTrx.correction ?? '')
+              : trx.updatedAt
+                ? (trx.correction ?? '')
+                : (localCorr ? trx.correction : (remoteTrx.correction ?? '')),
             keterangan: resolvedKet,
             noteUpdatedAt: latestNoteAt,
             actualTime: resolvedActual,

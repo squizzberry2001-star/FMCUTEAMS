@@ -1564,8 +1564,8 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {/* In personal story or admin view, show Eye icon & view count, plus delete button */}
-                  {(activeViewerGroupIdx === -1 || currentUser?.isAdmin) && (
+                  {/* In personal story or real admin view (never read-only Executive Viewer), show Eye icon & delete button */}
+                  {(activeViewerGroupIdx === -1 || (currentUser?.isAdmin && !currentUser?.isExecutiveViewer)) && (
                     <>
                       <button
                         type="button"
@@ -1588,7 +1588,7 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
                           handleDeleteOwnStory(currentSlide.id);
                         }}
                         className="w-8 h-8 rounded-full bg-rose-500/25 hover:bg-rose-500/40 text-rose-200 flex items-center justify-center cursor-pointer"
-                        title={currentUser?.isAdmin && activeViewerGroupIdx !== -1 ? 'Hapus Story Ini (Admin Moderation)' : 'Hapus Story Ini'}
+                        title={currentUser?.isAdmin && !currentUser?.isExecutiveViewer && activeViewerGroupIdx !== -1 ? 'Hapus Story Ini (Admin Moderation)' : 'Hapus Story Ini'}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

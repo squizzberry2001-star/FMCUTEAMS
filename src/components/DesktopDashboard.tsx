@@ -444,7 +444,9 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Shield className="w-3.5 h-3.5 shrink-0" />
-                  <span className="text-[10.5px] truncate">Portal Admin FMCU</span>
+                  <span className="text-[10.5px] truncate">
+                    {user.isExecutiveViewer ? 'Portal Executive' : 'Portal Admin FMCU'}
+                  </span>
                 </div>
                 <ArrowRight className="w-3 h-3 shrink-0" />
               </button>
@@ -508,11 +510,11 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                   agendas={agendas}
                   onBack={() => setActiveMenu('dashboard')}
                   onSelectAgenda={onSelectAgenda}
-                  onOpenNewAgenda={user.isAdmin ? onOpenNewAgenda : undefined}
-                  onOpenExcelUpload={user.isAdmin ? onOpenExcelUpload : undefined}
-                  onToggleComplete={onToggleComplete}
-                  onEditAgenda={user.isAdmin && onUpdateAgenda ? (item) => onSelectAgenda(item) : undefined}
-                  onDeleteAgenda={user.isAdmin ? onDeleteAgenda : undefined}
+                  onOpenNewAgenda={user.isAdmin && !user.isExecutiveViewer ? onOpenNewAgenda : undefined}
+                  onOpenExcelUpload={user.isAdmin && !user.isExecutiveViewer ? onOpenExcelUpload : undefined}
+                  onToggleComplete={!user.isExecutiveViewer ? onToggleComplete : undefined}
+                  onEditAgenda={user.isAdmin && !user.isExecutiveViewer && onUpdateAgenda ? (item) => onSelectAgenda(item) : undefined}
+                  onDeleteAgenda={user.isAdmin && !user.isExecutiveViewer ? onDeleteAgenda : undefined}
                   onExportExcel={(filterPerson) => {
                     void import('../services/scheduleExcelService').then((m) =>
                       m.exportScheduleToTemplateExcel(agendas, users, filterPerson || 'ALL')
@@ -630,8 +632,8 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                     </button>
                   )}
 
-                  {/* Action Khusus Admin Saja (Disembunyikan dari User) */}
-                  {user.isAdmin && (
+                  {/* Action Khusus Admin Saja (Disembunyikan dari User & Executive Read-Only) */}
+                  {user.isAdmin && !user.isExecutiveViewer && (
                     <div className="flex items-center gap-2">
                       {onOpenExcelUpload && (
                         <button
@@ -1266,8 +1268,8 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                 </div>
               )}
 
-              {/* Action 4: Hapus Agenda (Khusus Admin) */}
-              {user.isAdmin && onDeleteAgenda && (
+              {/* Action 4: Hapus Agenda (Khusus Admin, bukan Executive Read-Only) */}
+              {user.isAdmin && !user.isExecutiveViewer && onDeleteAgenda && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -1304,8 +1306,8 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
 
           {/* Footer info & Developer Credits: FIT & NEVER CLIPPED */}
           <div className="mt-auto pt-4 border-t border-slate-100 shrink-0">
-            {/* Tombol Buat Agenda Baru (HANYA MUNCUL UNTUK ADMIN) */}
-            {user.isAdmin && (
+            {/* Tombol Buat Agenda Baru (HANYA MUNCUL UNTUK ADMIN, BUKAN EXECUTIVE READ-ONLY) */}
+            {user.isAdmin && !user.isExecutiveViewer && (
               <button
                 type="button"
                 onClick={onOpenNewAgenda}

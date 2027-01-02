@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -72,13 +72,20 @@ export const KendalaAgendaModal: React.FC<KendalaAgendaModalProps> = ({
   onClose,
   onSaveKendala,
 }) => {
-  if (!isOpen) return null;
-
   const [selectedCategory, setSelectedCategory] = useState<string>(
     agenda.kendalaCategory || 'TOKO_TUTUP'
   );
   const [kendalaText, setKendalaText] = useState<string>(agenda.kendala || '');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSelectedCategory(agenda.kendalaCategory || 'TOKO_TUTUP');
+    setKendalaText(agenda.kendala || '');
+    setShowDeleteConfirm(false);
+  }, [isOpen, agenda.id, agenda.kendala, agenda.kendalaCategory]);
+
+  if (!isOpen) return null;
 
   const handleSelectCategory = (catId: string, defaultText: string) => {
     setSelectedCategory(catId);

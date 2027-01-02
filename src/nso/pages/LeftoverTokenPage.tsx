@@ -136,6 +136,9 @@ export default function LeftoverProductPage() {
     };
   }, [token]);
 
+  const latestLeftoverReportRef = useRef<ReportData | null>(null);
+  latestLeftoverReportRef.current = report;
+
   // Lightweight realtime autosave (only compares leftover list signature, never serializes full report photos!)
   useEffect(() => {
     if (!report) return;
@@ -146,7 +149,9 @@ export default function LeftoverProductPage() {
     setSyncState('saving');
 
     const timeout = window.setTimeout(async () => {
-      const synced = syncCrewDependentRows({ ...report, updatedAt: getServerNowIso() });
+      const latestNow = latestLeftoverReportRef.current ?? report;
+      const sentSig = leftoverSignature(latestNow.leftoverProducts);
+      const synced = syncCrewDependentRows({ ...latestNow, updatedAt: getServerNowIso() });
       const deletedIds = Array.from(deletedIdsRef.current);
       ignoreRealtimeUntilRef.current = Date.now() + 2500;
       try {
@@ -155,9 +160,16 @@ export default function LeftoverProductPage() {
             items: synced.leftoverProducts ?? [],
             deletedIds,
           });
-          lastSavedSigRef.current = leftoverSignature(saved.leftoverProducts);
-          setReport(syncCrewDependentRows(saved));
-          setSyncState('saved');
+          setReport((current) => {
+            if (!current) return syncCrewDependentRows(saved);
+            const merged = mergeRemoteAudienceData(current, saved);
+            // If user made newer taps while save was in flight, keep lastSavedSigRef older so another save runs
+            if (leftoverSignature(current.leftoverProducts) === sentSig) {
+              lastSavedSigRef.current = leftoverSignature(merged.leftoverProducts);
+              setSyncState('saved');
+            }
+            return merged;
+          });
         } else {
           saveReport(synced);
           lastSavedSigRef.current = leftoverSignature(synced.leftoverProducts);
@@ -173,7 +185,31 @@ export default function LeftoverProductPage() {
     return () => window.clearTimeout(timeout);
   }, [report?.leftoverProducts, token]);
 
+  // Flush unsaved leftover changes when closing/leaving tab
+  useEffect(() => {
+    const flushLeftover = () => {
+      const latest = latestLeftoverReportRef.current;
+      if (!latest) return;
+      const sig = leftoverSignature(latest.leftoverProducts);
+      if (!lastSavedSigRef.current || sig === lastSavedSigRef.current) return;
+      const synced = syncCrewDependentRows({ ...latest, updatedAt: getServerNowIso() });
+      try { saveReport(synced); } catch { /* ignore */ }
+      if (remoteDb) {
+        void submitAudienceLeftoverProducts(token, {
+          items: synced.leftoverProducts ?? [],
+          deletedIds: Array.from(deletedIdsRef.current),
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener('pagehide', flushLeftover);
+    return () => {
+      window.removeEventListener('pagehide', flushLeftover);
+      flushLeftover();
+    };
+  }, [token]);
+
   function patch(next: (current: ReportData) => ReportData) {
+    ignoreRealtimeUntilRef.current = Date.now() + 2500;
     setReport((current) => (current ? syncCrewDependentRows(next(current)) : current));
   }
 

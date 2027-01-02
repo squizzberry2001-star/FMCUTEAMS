@@ -393,29 +393,50 @@ export const VisitPdfPreview: React.FC<VisitPdfPreviewProps> = ({
 
   // Stable Content Signature so background GPS/attendance ticks in parent form DO NOT reload the PDF preview
   const dataSignature = useMemo(() => {
+    const urlSig = (u?: string) => (u && u !== '__IDB__' ? `${u.length}:${u.slice(-24)}` : '0');
+    const photoSig = (arr?: { id?: string; photoUrl?: string; caption?: string }[]) =>
+      (arr || [])
+        .map((p) => `${p.id || ''}:${urlSig(p.photoUrl)}:${p.caption || ''}`)
+        .join(',');
+
     return [
       effectiveData.id || '',
       effectiveData.storeCode || '',
       effectiveData.storeName || '',
+      effectiveData.storeType || '',
       effectiveData.visitDate || '',
       effectiveData.visitorName || '',
       effectiveData.storeHead || '',
       effectiveData.areaManager || '',
       effectiveData.regionalManager || '',
-      effectiveData.crews?.length || 0,
-      effectiveData.observations?.length || 0,
-      (effectiveData.observations || []).map((o) => `${o.type || 'QSC'}:${(o.auditFinding || '').length}`).join(','),
-      effectiveData.evidencePhotos?.length || 0,
-      (effectiveData.evidencePhotos || [])
-        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
+      urlSig(effectiveData.storeFrontPhoto),
+      (effectiveData.crews || [])
+        .map((c) => `${c.id || ''}:${c.name || ''}:${c.role || ''}:${c.jobLevel || ''}`)
         .join(','),
-      effectiveData.caPhotos?.length || 0,
-      (effectiveData.caPhotos || [])
-        .map((p) => `${p.id}:${p.photoUrl && p.photoUrl !== '__IDB__' ? p.photoUrl.length : 0}:${(p.caption || '').length}`)
+      (effectiveData.observations || [])
+        .map((o) =>
+          [
+            o.id || '',
+            o.type || 'QSC',
+            o.title || '',
+            o.category || '',
+            o.auditFinding || '',
+            o.operationalImpact || '',
+            o.idealCondition || '',
+            o.actionPlan || '',
+            o.rootCause || '',
+            o.expectedResult || '',
+            o.deadline || '',
+            o.deadlineFormatted || '',
+            o.status || '',
+          ].join('|')
+        )
         .join(','),
-      effectiveData.qscSheetPhoto ? 1 : 0,
-      effectiveData.qscSheetTop ? 1 : 0,
-      effectiveData.qscSheetBottom ? 1 : 0,
+      photoSig(effectiveData.evidencePhotos),
+      photoSig(effectiveData.caPhotos),
+      urlSig(effectiveData.qscSheetPhoto),
+      urlSig(effectiveData.qscSheetTop),
+      urlSig(effectiveData.qscSheetBottom),
       effectiveData.spreadsheetUrl || '',
       effectiveData.assignmentNotes || '',
     ].join('::');
