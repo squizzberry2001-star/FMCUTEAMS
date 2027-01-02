@@ -250,8 +250,8 @@ export const uploadStoryToGasGDrive = async (
               body: vaultBody,
               keepalive: vaultBody.length < 48_000,
             });
-          } catch {
-            // ignore
+          } catch (err) {
+            console.warn('[GDriveSync] Gagal sync story ke Vault:', err instanceof Error ? err.message : String(err));
           }
         })();
 
@@ -446,8 +446,8 @@ export const syncStoryReactionToGasGDrive = async (params: {
         body: bodyStr,
         keepalive: bodyStr.length < 48_000,
       });
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[GDriveSync] Gagal update reaksi story ke Vault:', err instanceof Error ? err.message : String(err));
     }
   })();
 
@@ -464,8 +464,8 @@ export const syncStoryReactionToGasGDrive = async (params: {
       }),
       keepalive: true,
     });
-  } catch {
-    // Ignore background sync error
+  } catch (err) {
+    console.warn('[GDriveSync] Gagal kirim notifikasi GAS background:', err instanceof Error ? err.message : String(err));
   }
 };
 
@@ -491,8 +491,8 @@ export const syncStoryViewToGasGDrive = async (params: {
       }),
       keepalive: true,
     });
-  } catch {
-    // Ignore background sync error
+  } catch (err) {
+    console.warn('[GDriveSync] Gagal kirim notifikasi GAS background:', err instanceof Error ? err.message : String(err));
   }
 };
 
@@ -601,8 +601,8 @@ export const deleteStoryFromGasGDrive = async (storyId: string): Promise<void> =
         }),
         keepalive: true,
       });
-    } catch {
-      // Ignore background sync error
+    } catch (err) {
+      console.warn('[GDriveSync] Gagal hapus story di Drive:', err instanceof Error ? err.message : String(err));
     }
   })();
 

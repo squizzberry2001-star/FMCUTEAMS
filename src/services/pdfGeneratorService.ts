@@ -415,6 +415,8 @@ export function sanitizePdfText(val: unknown, fallback: string = '-'): string {
     // All exotic Unicode spaces (NBSP, narrow NBSP U+202F, en/em/thin spaces) -> ASCII space
     .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
     // Remove invisible zero-width, soft-hyphen, bidi & variation selector chars
+    // (ZWJ/variation selectors are intentionally stripped individually, not as a combined glyph)
+    // eslint-disable-next-line no-misleading-character-class
     .replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/g, '')
     // Typographic single/double quotes & guillemets -> clean ASCII quotes
     .replace(/[\u2018\u2019\u201A\u201B\u2032\u2035]/g, "'")
@@ -746,7 +748,9 @@ export function saveStoreCaSpreadsheetUrl(storeCode?: string, url?: string, agen
       if (code) map[code] = cleanUrl;
       if (agendaId) map[`AGENDA:${agendaId}`] = cleanUrl;
       localStorage.setItem(STORE_SPREADSHEET_CACHE_KEY, JSON.stringify(map));
-    } catch {}
+    } catch (err) {
+      console.warn('[PDF] Gagal menyimpan cache URL spreadsheet lokal:', err);
+    }
   }
 }
 
@@ -770,7 +774,9 @@ export function getCachedStoreCaSpreadsheetUrl(storeCode?: string, agendaId?: st
         if (agendaId && map[`AGENDA:${agendaId}`]) return map[`AGENDA:${agendaId}`];
         if (code && map[code]) return map[code];
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[PDF] Gagal membaca cache URL spreadsheet lokal:', err);
+    }
   }
   return null;
 }

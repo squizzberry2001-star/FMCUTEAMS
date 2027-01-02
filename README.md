@@ -1,70 +1,64 @@
-# FMCUTEAMS - Medicines Reminder Web & Mobile App
+# FMCU TEAMS & Regional Bestie NSO Portal
 
-A modern, pastel claymorphic / neumorphic medicine reminder web application duplicated from the mobile and desktop design specifications, complete with a matching authentication/login experience and ready for one-click deployment on **Vercel**.
-
-![Design Preview](public/favicon.svg)
+Internal web application (PWA) for **FamilyMart Indonesia — Regional Bestie / FMCU Teams** covering daily store visit agendas, visit reporting with PDF/email delivery, live monitoring, executive dashboards, and the **NSO (New Store Opening) Facilitator & QR Portal**.
 
 ---
 
-## ✨ Features
+## Main Modules
 
-- **Exact Design Duplicate**:
-  - **Screen 1 (Home / Dashboard)**: Horizontal calendar week strip with active coral pink capsule pill, Today/Week/Month period filter tabs, medicine cards with dosage, custom tags, and a floating bottom dock.
-  - **Screen 2 (Medicine Detail)**: 3D hero illustration (Meglitinides with yellow sun disk, lavender-blue capsule, and green pedestal), coral "Remove" action button, description, timing badges, 2x2 stat grid (Amount, This Month, Cause, Cap Size), and "Edit Schedule" button.
-  - **Screen 3 (New Reminder Form)**: 3D dual capsule hero, medicine name input, 4-type selector (Syrup, Capsule with blue shadow highlight, Injection, Tablet), timing tags, duration & frequency selectors, and "Add Reminder" button.
-- **Login / Register Page**:
-  - Matching dreamy pastel ambient glow aesthetic.
-  - 3D medical hero illustration.
-  - Sign In / Sign Up tabs, remember me, forgot password, social login pills, and a 1-click **Instant Demo Login**.
-- **Responsive Modes**:
-  - **3-Phones Showcase View**: Displays all 3 mobile mockups side-by-side on an ambient pastel backdrop just like the reference photo.
-  - **Full Desktop Dashboard View**: Fullscreen desktop web app with sidebar navigation, summary analytics cards, medicine list, and active medicine inspector.
-  - **Single Mobile View**: Standalone phone frame for testing mobile interactions.
-- **Interactive State**:
-  - Add new medicines dynamically from the form.
-  - Mark doses as taken with celebratory confetti animations.
-  - Edit or remove medicines.
-  - LocalStorage persistence for medicine records and user session.
+- **Schedule & Agenda** — Weekly/monthly schedule views, Excel schedule import/export (`TEMPLET EXCEL JADWAL.xlsx` formats), check-in/out & offline attendance queue.
+- **Visit Report** — Store visit form with QSC/OPI observations, evidence photo editing & cloud archival, PDF preview/export, Google Sheets Monitoring sync, and email composer.
+- **Admin & Executive Portals** — Master store management, live presence map, verified report archive, analytics, and schedule administration.
+- **NSO Module (`src/nso`)** — 5-phase facilitator editor (Info, Crew & Behavior, Speed & Accuracy, Team Simulation, Closing Photos/Summary/Leftover Products), plus public QR routes (`/audience/:token`, `/timer/:token`, `/checklist/:token`, `/leftover/:token`) backed by Firebase Firestore (`stores`).
 
 ---
 
-## 🚀 Quick Start
+## Scripts
 
-### 1. Install Dependencies
 ```bash
-npm install
-```
-
-### 2. Run Locally in Development Mode
-```bash
-npm run dev
-```
-
-### 3. Build for Production
-```bash
-npm run build
+npm install        # Install dependencies (Node >= 20)
+npm run dev        # Start local Vite dev server with local API middleware
+npm run build      # TypeScript check (tsc) + production build (vite build)
+npm run preview    # Preview production dist/ build locally
+npm run lint       # Run ESLint across src/ and api/
+npm test           # Run Vitest unit tests
 ```
 
 ---
 
-## 🌐 Deploy to Vercel
+## Project Layout
 
-This repository is pre-configured with `vercel.json` and optimized for automatic deployment on Vercel:
-
-1. Push this repository to GitHub:
-   ```bash
-   git add .
-   git commit -m "feat: complete mobile & desktop medicine reminder with login"
-   git push origin main
-   ```
-2. Log into [vercel.com](https://vercel.com) and click **"Add New..." > "Project"**.
-3. Import the `FMCUTEAMS` repository from your GitHub account (`squizzberry2001-star/FMCUTEAMS`).
-4. Vercel automatically detects the Vite framework and sets:
-   - **Framework Preset**: Vite
-   - **Build Command**: `npm run build`
-   - **Output Directory**: `dist`
-5. Click **Deploy**. Your site will be live on Vercel in seconds!
+```text
+api/                     Vercel Serverless API routes (auth, proxy, email, sheets, nso)
+google-apps-script/      Google Apps Script sources for Drive/Vault automation
+scripts/                 Additional GAS sync scripts
+src/components/          Visit, Admin, Executive, Schedule, and shared UI components
+src/data/                Master stores, verified GDrive reports, Holding Time R23 data
+src/nso/                 Isolated NSO module (pages, components, lib, scoped CSS)
+src/services/            Sync, Excel, PDF, email, auth, and AI services
+src/utils/               Shared date, map, haptics, theme, and Drive helpers
+firestore.rules          Firestore security rules for project nso-system
+vercel.json              Headers, caching policy, and SPA rewrites
+```
 
 ---
 
-Developed with ❤️ for FMCU TEAMS.
+## Key Environment Variables (Vercel / Server)
+
+Configure these on the server (never commit `.env` files):
+
+- `AUTH_SESSION_SECRET` — Secret key for signing HttpOnly session cookies
+- `ADMIN_PIN` / `EXECUTIVE_PIN` / `NSO_SECRET_PIN` — Server-side authorization PINs
+- `CLOUDFLARE_D1_API_URL` — Edge API URL for schedules, users, and visit records
+- `GOOGLE_SHEETS_WEBHOOK_URL` / `GOOGLE_SHEETS_WEBHOOK_SECRET` — Sheets sync endpoint
+- `VISIT_EMAIL_GAS_URL` / `EMAIL_WEBHOOK_SECRET` — Visit email sender GAS endpoint
+- `MONITORING_SHEET_WEBHOOK_URL` — Monitoring spreadsheet webhook
+- `REQUIRE_COOKIE_AUTH` — Set to `true` to strictly require signed HttpOnly cookies on trusted endpoints
+
+---
+
+## Testing & Deployment Notes
+
+- Local changes are tested with `npm run lint`, `npm test`, `npm run build`, and `npm run dev` before committing or pushing.
+- **Note:** `src/nso/lib/firebaseClient.ts` connects directly to the `nso-system` Firestore project; use a dummy store when testing write operations locally.
+- Deploy Firestore rules separately when updated: `firebase deploy --only firestore:rules`.

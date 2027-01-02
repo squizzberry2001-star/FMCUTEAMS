@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { Download } from 'lucide-react';
 import { User } from '../../types';
-import { MasterStore, isSamePersonName } from '../../data/masterStoresData';
+import type { MasterStore } from '../../data/masterStoresData';
+import { isSamePersonName } from '../../utils/personNameUtils';
 import {
   ActivityKind,
   ClassifiedAgenda,

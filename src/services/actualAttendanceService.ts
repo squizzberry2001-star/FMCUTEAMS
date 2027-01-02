@@ -1,5 +1,5 @@
 import { ActualAttendanceSilentAudit, ScheduleAgenda } from '../types';
-import { isSamePersonName } from '../data/masterStoresData';
+import { isSamePersonName } from '../utils/personNameUtils';
 import { resolvePrimaryAgendaGeoPoint } from '../utils/mapGeoUtils';
 import { pushSingleAgendaToCloud, loadAgendasFromIdb } from './cloudScheduleSyncService';
 import { notifyMonitoringSheetAttendance } from './monitoringSheetSyncService';
@@ -1449,7 +1449,7 @@ export function saveManualActualAttendanceOverride(
     actualInIso: nextActualInIso,
     actualOut: nextActualOut || undefined,
     actualOutIso: nextActualOutIso,
-    completed: Boolean(nextActualOut) ? true : targetAgenda.completed,
+    completed: nextActualOut ? true : targetAgenda.completed,
     silentAudit: nextAudit,
   };
 

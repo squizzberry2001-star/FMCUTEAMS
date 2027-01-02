@@ -14,7 +14,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { User, VisitReportData } from '../../types';
-import { isSamePersonName } from '../../data/masterStoresData';
+import { isSamePersonName } from '../../utils/personNameUtils';
 import {
   UserLivePresence,
   getUserPresenceDetailedStatus,

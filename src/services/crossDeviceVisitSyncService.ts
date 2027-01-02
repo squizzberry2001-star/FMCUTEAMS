@@ -1612,8 +1612,8 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
             const json = await saveRes.json().catch(() => null);
             return Boolean(json && json.status === 'SUCCESS' && json.action === 'db_save_collection');
           }
-        } catch {
-          // ignore GAS background errors
+        } catch (err) {
+          console.warn('[VisitSync] GAS background sync gagal:', err instanceof Error ? err.message : String(err));
         }
         return false;
       })()
@@ -1859,8 +1859,8 @@ export function subscribeToCrossDeviceVisit(
       if (remoteMs > currentMs) {
         onRemoteUpdate(filterReportWithTombstones(cloudReport));
       }
-    } catch {
-      // ignore network errors
+    } catch (err) {
+      console.warn('[VisitSync] Polling laporan cloud gagal:', err instanceof Error ? err.message : String(err));
     }
   };
 

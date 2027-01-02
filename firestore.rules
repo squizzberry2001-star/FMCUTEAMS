@@ -14,13 +14,28 @@ rules_version = '2';
 // 2. Koleksi `settings/globalUsers` dikunci read/write dari publik agar daftar
 //    password tidak dapat diunduh secara anonim.
 // 3. Koleksi `live_presence/users_v1` hanya menerima update tervalidasi struktur
-//    field `users` (tidak boleh dihapus/ditimpa koleksi lain).
+//    field `users` dengan batas jumlah entri wajar.
 // 4. Koleksi `stores` (NSO) mengizinkan akses dokumen by-ID/token untuk QR crew
-//    sambil melarang penghapusan massal tanpa field validasi.
+//    sambil mengunci konsistensi `storeId`, melarang pembajakan `audienceToken`
+//    setelah dibuat, dan memvalidasi format `accessCode` (4-8 digit termasuk
+//    legacy default PIN 6 digit).
 // ============================================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function isValidStorePayload(storeId) {
+      let data = request.resource.data;
+      return data.storeName is string
+        && data.storeName.size() > 0
+        && data.storeName.size() <= 160
+        && data.reportData is map
+        && (!('id' in data) || data.id == storeId)
+        && (!('storeId' in data) || data.storeId == storeId)
+        && (!('audienceToken' in data) || (data.audienceToken is string && data.audienceToken.size() >= 4 && data.audienceToken.size() <= 120))
+        && (!('accessCode' in data) || (data.accessCode is string && data.accessCode.matches('^[0-9]{4,8}$')))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
 
     // 1. Konfigurasi Global (Webhook Spreadsheet, dll.) — READ-ONLY untuk klien,
     //    WRITE hanya via Firebase Console / Admin SDK agar tidak bisa dibajak!
@@ -38,20 +53,28 @@ service cloud.firestore {
     match /live_presence/users_v1 {
       allow read: if true;
       allow create, update: if request.resource.data.keys().hasOnly(['users', 'updatedAt'])
-        && request.resource.data.users is map;
+        && request.resource.data.users is map
+        && request.resource.data.users.size() <= 200;
       allow delete: if false;
     }
 
     // 4. Dokumen NSO Store (`stores/{storeId}`)
-    //    Mempertahankan akses QR audience/checklist/timer/leftover sambil memvalidasi payload
+    //    Mempertahankan akses QR audience/checklist/timer/leftover sambil mengunci integritas ID & token
     match /stores/{storeId} {
       allow read: if true;
-      allow create, update: if request.resource.data.storeName is string
-        && request.resource.data.storeName.size() > 0
-        && request.resource.data.storeName.size() <= 160
-        && request.resource.data.reportData is map;
+      allow create: if isValidStorePayload(storeId);
+      allow update: if isValidStorePayload(storeId)
+        && (
+          !('audienceToken' in resource.data)
+          || !('audienceToken' in request.resource.data)
+          || request.resource.data.audienceToken == resource.data.audienceToken
+        );
       allow delete: if request.auth != null
-        || (resource.data.accessCode is string && resource.data.accessCode.size() == 4);
+        || (
+          resource.data.accessCode is string
+          && resource.data.accessCode.size() >= 4
+          && resource.data.accessCode.size() <= 8
+        );
     }
 
     // Default deny untuk semua koleksi lain

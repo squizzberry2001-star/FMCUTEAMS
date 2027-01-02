@@ -1109,8 +1109,9 @@ async function pushCollectionWithFallback(
         });
       }
     }
-  } catch {
+  } catch (err) {
     // Non-fatal: continue upserting new items
+    console.warn('[CloudSync] Gagal membersihkan item lama:', collection, err instanceof Error ? err.message : String(err));
   }
 
   const upsertResults = await runWithConcurrency(items, concurrency, async (item) => {
@@ -1189,8 +1190,8 @@ export function fetchSchedulesFromCloud(): Promise<ScheduleAgenda[] | null> {
                   cachedTombstonesMap = map;
                   lastTombstoneFetchMs = Date.now();
                 }
-              } catch {
-                // ignore
+              } catch (err) {
+                console.warn('[CloudSync] Gagal mengambil tombstone jadwal:', err instanceof Error ? err.message : String(err));
               }
               return cachedTombstonesMap.size > 0 ? cachedTombstonesMap : map;
             })();
@@ -1605,8 +1606,9 @@ export async function pushAllSchedulesToCloud(
       if (Array.isArray(existingCloud) && existingCloud.length > 0) {
         finalAgendas = mergeSchedulesByDateAndPic(existingCloud, agendas);
       }
-    } catch {
+    } catch (err) {
       // keep caller agendas if cloud fetch unavailable
+      console.warn('[CloudSync] Prefetch cloud sebelum push gagal, memakai data lokal:', err instanceof Error ? err.message : String(err));
     }
   }
 

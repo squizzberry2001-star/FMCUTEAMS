@@ -1,4 +1,4 @@
-import { isSamePersonName } from '../data/masterStoresData';
+import { isSamePersonName } from '../utils/personNameUtils';
 import { GAS_VAULT_API_URL } from './cloudScheduleSyncService';
 
 export interface CustomUserAvatar {

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 /** Stamp dist/sw.js with a unique build ID on every production build so open tabs/PWAs auto-reload onto fresh bundles */
@@ -164,12 +164,127 @@ function nsoLocalApiPlugin(): Plugin {
           })
         );
       });
+
+      server.middlewares.use('/api/ai/taro', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end(JSON.stringify({ ok: false, message: 'Method not allowed' }));
+          return;
+        }
+        try {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(Buffer.from(chunk));
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+          const mode = body.mode === 'batch' ? 'batch' : 'single';
+          const prompt = String(body.prompt || '').trim();
+          if (!prompt || prompt.length > 32_000) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ ok: false, message: 'Invalid prompt' }));
+            return;
+          }
+          const geminiKeys = String(process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY || '')
+            .split(',')
+            .map((k) => k.trim())
+            .filter(Boolean);
+          const groqKey = String(process.env.GROQ_API_KEY || '').trim();
+          if (!geminiKeys.length && !groqKey) {
+            res.statusCode = 200;
+            res.end(JSON.stringify({ ok: false, configured: false }));
+            return;
+          }
+          const timeoutMs = mode === 'batch' ? 9_000 : 7_000;
+          for (const apiKey of geminiKeys) {
+            for (const model of ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest']) {
+              try {
+                const up = await fetch(
+                  `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      contents: [{ parts: [{ text: prompt }] }],
+                      generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+                    }),
+                    signal: AbortSignal.timeout(timeoutMs),
+                  }
+                );
+                if (up.status === 429 || up.status === 403) break;
+                if (up.ok) {
+                  const data: any = await up.json();
+                  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                  if (typeof raw === 'string' && raw.trim()) {
+                    res.statusCode = 200;
+                    res.end(JSON.stringify({ ok: true, rawJson: raw, provider: `gemini:${model}`, configured: true }));
+                    return;
+                  }
+                }
+              } catch {
+                // try next model/key
+              }
+            }
+          }
+          if (groqKey) {
+            const sysInstruction =
+              mode === 'batch'
+                ? 'Anda adalah T.A.R.O AI FamilyMart. Balas HANYA dengan JSON valid berisi: summary dan array findings [{title, type, category, auditFinding, idealCondition, operationalImpact, rootCause, actionPlan, expectedResult}]. Bahasa baku operasional, tidak rumit, tidak santai.'
+                : 'Anda adalah T.A.R.O AI FamilyMart Indonesia. Balas HANYA dengan JSON valid berisi: category, idealCondition, operationalImpact, rootCause, actionPlan, expectedResult. Bahasa baku operasional, tidak rumit, tidak santai.';
+            for (const gModel of ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']) {
+              try {
+                const gRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
+                  body: JSON.stringify({
+                    model: gModel,
+                    messages: [
+                      { role: 'system', content: sysInstruction },
+                      { role: 'user', content: prompt },
+                    ],
+                    temperature: 0.2,
+                    response_format: { type: 'json_object' },
+                  }),
+                  signal: AbortSignal.timeout(timeoutMs),
+                });
+                if (gRes.ok) {
+                  const gData: any = await gRes.json();
+                  const raw = gData?.choices?.[0]?.message?.content;
+                  if (typeof raw === 'string' && raw.trim()) {
+                    res.statusCode = 200;
+                    res.end(JSON.stringify({ ok: true, rawJson: raw, provider: `groq:${gModel}`, configured: true }));
+                    return;
+                  }
+                }
+              } catch {
+                // try next Groq model
+              }
+            }
+          }
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: false, configured: true }));
+        } catch (err: any) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ ok: false, message: err?.message || 'TARO dev middleware error' }));
+        }
+      });
     },
   };
 }
 
-export default defineConfig({
-  plugins: [react(), nsoLocalApiPlugin(), swAutoVersionPlugin()],
+export default defineConfig(({ mode }) => {
+  const loaded = loadEnv(mode, process.cwd(), '');
+  for (const [k, v] of Object.entries(loaded)) {
+    if (process.env[k] === undefined) {
+      process.env[k] = v;
+    }
+  }
+  return {
+    plugins: [react(), nsoLocalApiPlugin(), swAutoVersionPlugin()],
   resolve: {
     alias: {
       '@nso': path.resolve(__dirname, 'src/nso'),
@@ -189,9 +304,9 @@ export default defineConfig({
           if (normalizedId.includes('node_modules')) {
             if (normalizedId.includes('firebase')) return 'vendor-firebase';
             if (normalizedId.includes('xlsx')) return 'vendor-xlsx';
-            if (normalizedId.includes('jspdf') || normalizedId.includes('html2canvas') || normalizedId.includes('jszip')) {
-              return 'vendor-pdf';
-            }
+            if (normalizedId.includes('jspdf')) return 'vendor-jspdf';
+            if (normalizedId.includes('html2canvas')) return 'vendor-html2canvas';
+            if (normalizedId.includes('jszip')) return 'vendor-jszip';
             if (normalizedId.includes('recharts') || normalizedId.includes('d3-')) return 'vendor-charts';
             if (normalizedId.includes('react-dom') || normalizedId.includes('/react/')) {
               return 'vendor-react';
@@ -203,4 +318,5 @@ export default defineConfig({
       },
     },
   },
+  };
 });
