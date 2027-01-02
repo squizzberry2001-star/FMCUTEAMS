@@ -1321,7 +1321,15 @@ export async function submitAudienceProfile(token: string, payload: Record<strin
     const nextSpeedGroups = prevCrewName
       ? renameCrewInSpeedGroups(normalized.speedGroups, prevCrewName, name, ts)
       : normalized.speedGroups;
-    return syncCrewDependentRows({ ...normalized, crews, speedGroups: nextSpeedGroups, updatedAt: ts });
+    // Allow a previously deleted crew (deterministic id crew_<nik>) to re-register via QR Peserta!
+    const nextDeletedCrewIds = (normalized.deletedCrewIds ?? []).filter((id) => id !== nextCrew.id);
+    return syncCrewDependentRows({
+      ...normalized,
+      crews,
+      speedGroups: nextSpeedGroups,
+      deletedCrewIds: nextDeletedCrewIds,
+      updatedAt: ts,
+    });
   };
 
   if (!firebaseDb) {

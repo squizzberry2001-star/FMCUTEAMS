@@ -47,6 +47,7 @@ export const NewAgendaModal: React.FC<NewAgendaModalProps> = ({
     { id: 'NSO', label: 'NSO Opening', bg: 'bg-[#EBF7FF]', text: 'text-[#3E7BFA]' },
     { id: 'AUDIT', label: 'Audit SOP', bg: 'bg-[#FFF8E6]', text: 'text-[#C98A00]' },
     { id: 'MEETING', label: 'Coord Meeting', bg: 'bg-[#EAF8F2]', text: 'text-[#20A894]' },
+    { id: 'IZIN_SAKIT', label: 'Izin / Sakit', bg: 'bg-rose-50', text: 'text-rose-700' },
     { id: 'TRAINING', label: 'Staff Training', bg: 'bg-[#F2EEFF]', text: 'text-[#845EC2]' },
   ];
 

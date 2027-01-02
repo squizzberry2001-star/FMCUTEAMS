@@ -57,6 +57,33 @@ export default function FacilitatorChecklistSettingsPage() {
   const lastSnapshotRef = useRef('');
   const dirtyUntilRef = useRef(0);
   const skipAutosaveRef = useRef(false);
+  const latestReportRef = useRef<ReportData | null>(null);
+  const hasPendingAutosaveRef = useRef(false);
+  latestReportRef.current = report;
+
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (!hasPendingAutosaveRef.current || !latestReportRef.current) return;
+      hasPendingAutosaveRef.current = false;
+      const synced = syncCrewDependentRows(
+        applyReadinessToSummary({ ...latestReportRef.current, updatedAt: getServerNowIso() })
+      );
+      try {
+        saveReport(synced);
+        lastSnapshotRef.current = JSON.stringify(synced);
+      } catch {
+        /* ignore */
+      }
+      if (convex) {
+        void upsertRemoteReport(synced).catch(() => undefined);
+      }
+    };
+    window.addEventListener('pagehide', flushPendingSave);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingSave);
+      flushPendingSave();
+    };
+  }, []);
 
   async function load(fromRealtime = false) {
     if (fromRealtime && Date.now() < dirtyUntilRef.current) return;
@@ -116,11 +143,14 @@ export default function FacilitatorChecklistSettingsPage() {
     if (skipAutosaveRef.current) {
       skipAutosaveRef.current = false;
       lastSnapshotRef.current = snapshot;
+      hasPendingAutosaveRef.current = false;
       return;
     }
     if (snapshot === lastSnapshotRef.current) return;
+    hasPendingAutosaveRef.current = true;
     setSyncing(true);
     const timeout = window.setTimeout(async () => {
+      hasPendingAutosaveRef.current = false;
       const synced = syncCrewDependentRows(
         applyReadinessToSummary({ ...report, updatedAt: getServerNowIso() })
       );

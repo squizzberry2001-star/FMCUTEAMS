@@ -30,8 +30,20 @@ export function loadLeaflet(): Promise<any> {
     // 2. Inject Leaflet JS
     const existingScript = document.getElementById('leaflet-cdn-js') as HTMLScriptElement | null;
     if (existingScript) {
-      existingScript.addEventListener('load', () => resolve((window as any).L));
-      existingScript.addEventListener('error', () => resolve(null));
+      if ((window as any).L) {
+        resolve((window as any).L);
+        return;
+      }
+      existingScript.addEventListener('load', () => resolve((window as any).L), { once: true });
+      existingScript.addEventListener(
+        'error',
+        () => {
+          leafletLoadPromise = null;
+          existingScript.remove();
+          resolve(null);
+        },
+        { once: true }
+      );
       return;
     }
 
@@ -40,7 +52,12 @@ export function loadLeaflet(): Promise<any> {
     script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
     script.async = true;
     script.onload = () => resolve((window as any).L);
-    script.onerror = () => resolve(null);
+    script.onerror = () => {
+      // Reset cached promise and remove broken tag so reopening Maps retries cleanly!
+      leafletLoadPromise = null;
+      script.remove();
+      resolve(null);
+    };
     document.head.appendChild(script);
   });
 

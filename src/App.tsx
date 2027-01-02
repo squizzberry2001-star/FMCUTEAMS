@@ -1444,6 +1444,7 @@ export const App: React.FC = () => {
                 <HomeScreen
                   user={user}
                   agendas={agendas}
+                  users={users}
                   isSyncingSchedules={isInitialCloudSyncing}
                   selectedDate={selectedDate}
                   onSelectDate={setSelectedDate}

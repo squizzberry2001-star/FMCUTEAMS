@@ -50,10 +50,10 @@ export const ExecutiveCalendarView: React.FC<ExecutiveCalendarViewProps> = ({
   const [selectedPicFilter, setSelectedPicFilter] = useState<string>('ALL');
   const [activeListTab, setActiveListTab] = useState<'SELECTED_DAY' | 'WEEK' | 'MONTH'>('SELECTED_DAY');
 
-  // Compute viewing month
+  // Compute viewing month (pin day=1 before setMonth so days 29-31 never skip February/30-day months!)
   const { currentYear, currentMonth, monthName, daysInMonth, startDayOfWeek } = useMemo(() => {
-    const base = new Date();
-    base.setMonth(base.getMonth() + selectedMonthOffset);
+    const now = new Date();
+    const base = new Date(now.getFullYear(), now.getMonth() + selectedMonthOffset, 1);
     const yr = base.getFullYear();
     const mo = base.getMonth(); // 0-indexed
 
@@ -282,7 +282,9 @@ export const ExecutiveCalendarView: React.FC<ExecutiveCalendarViewProps> = ({
               const hasVisits = cell.agendas.some(
                 (a) => a.category === 'VISIT' || a.category === 'NSO' || Boolean(a.storeCode)
               );
-              const hasOff = cell.agendas.some((a) => a.category === 'OFF' || a.category === 'CUTI');
+              const hasOff = cell.agendas.some(
+                (a) => a.category === 'OFF' || a.category === 'CUTI' || a.category === 'IZIN_SAKIT'
+              );
 
               return (
                 <button
@@ -633,6 +635,12 @@ function getCategoryBadgeMeta(category: ScheduleCategory): {
         label: 'Cuti',
         pillBg: 'bg-rose-50 border border-rose-200',
         pillText: 'text-rose-800',
+      };
+    case 'IZIN_SAKIT':
+      return {
+        label: 'Izin / Sakit',
+        pillBg: 'bg-amber-50 border border-amber-200',
+        pillText: 'text-amber-800',
       };
     case 'OFF':
       return {

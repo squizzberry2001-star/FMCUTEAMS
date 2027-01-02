@@ -380,6 +380,7 @@ function RichTextarea({ value, onChange, placeholder }: { value: string; onChang
 
 function formatManualTimerInput(input: string) {
   const rawDigits = input.replace(/\D/g, '').slice(0, 6);
+  if (!rawDigits || !/[1-9]/.test(rawDigits)) return '';
   const digits = rawDigits.replace(/^0+(?=\d{3,})/, '');
   if (!digits) return '';
   if (digits.length <= 2) return `00:${digits.padStart(2, '0')}`;
@@ -1528,6 +1529,7 @@ export default function FacilitatorEditor() {
   const dirtyUntilRef = useRef(0);
   const latestReportRef = useRef<ReportData | null>(null);
   const hasPendingAutosaveRef = useRef(false);
+  const saveSeqRef = useRef(0);
   const initCompactDoneRef = useRef(false);
   latestReportRef.current = report;
 
@@ -1552,7 +1554,13 @@ export default function FacilitatorEditor() {
     if (!editingCrewId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (document.querySelector('.nso-v3-lightbox, .crop-modal-backdrop, .photo-editor-modal')) return;
+      if (
+        document.querySelector(
+          '[role="alertdialog"], .nso-v3-lightbox, .crop-modal-backdrop, .photo-editor-modal, .fmcu-photo-edit-modal'
+        )
+      ) {
+        return;
+      }
       setEditingCrewId(null);
     };
     window.addEventListener('keydown', onKeyDown);
@@ -4230,11 +4238,15 @@ export default function FacilitatorEditor() {
                   </div>
                 </div>
                 <div className="nso-v3-qr-actions">
-                  {selectedSpeedGroup ? (
+                  {(activeGroup ?? selectedSpeedGroup) ? (
                     <button
                       type="button"
                       className="nso-v3-icon-btn primary compact nso-v3-qr-btn"
-                      onClick={() => { setShowQrHub(false); openGroupQr(selectedSpeedGroup); }}
+                      onClick={() => {
+                        const target = activeGroup ?? selectedSpeedGroup;
+                        setShowQrHub(false);
+                        if (target) openGroupQr(target);
+                      }}
                     >
                       <QrCode size={13} />
                       <span>QR</span>

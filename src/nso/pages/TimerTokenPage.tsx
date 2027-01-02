@@ -252,6 +252,9 @@ export default function CustomerTimerPage() {
   const [noteSavedFlash, setNoteSavedFlash] = useState(false);
 
   const startRef = useRef<number | null>(null);
+  const runningRef = useRef(false);
+  runningRef.current = running;
+  const hasInteractedFeedbackRef = useRef(false);
   const savingRef = useRef(false);
   const switchingRef = useRef(false);
   const autoClaimInFlightRef = useRef(false);
@@ -304,7 +307,9 @@ export default function CustomerTimerPage() {
     deviceIdRef.current = getDeviceId();
     void syncServerClock();
     const onFocusOrOnline = () => {
-      void syncServerClock();
+      if (!runningRef.current) {
+        void syncServerClock();
+      }
     };
     window.addEventListener('focus', onFocusOrOnline);
     window.addEventListener('online', onFocusOrOnline);
@@ -737,7 +742,15 @@ export default function CustomerTimerPage() {
 
   useEffect(() => {
     const note = serializeRatings(serviceRatings, extraOption);
-    if (!note.trim()) return;
+    if (!note.trim()) {
+      if (!hasInteractedFeedbackRef.current) return;
+      hasInteractedFeedbackRef.current = false;
+      setKeterangan('');
+      if (!canSendNote || busy || savingRef.current) return;
+      void sendNote('', true);
+      return;
+    }
+    hasInteractedFeedbackRef.current = true;
     setKeterangan(note);
     if (!canSendNote || busy || savingRef.current) return;
     if (noteDebounceRef.current !== null) {

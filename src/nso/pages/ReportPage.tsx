@@ -16,7 +16,12 @@ import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
 import { CoffeePopup } from '@nso/components/CoffeePopup';
 import { ReportPreview } from '@nso/components/ReportPreview';
 import { getReport } from '@nso/lib/localStore';
-import { loadRemoteReport, subscribeReport, uploadNsoPdfToDrive } from '@nso/lib/remoteStore';
+import {
+  loadRemoteReport,
+  mergeRemoteAudienceData,
+  subscribeReport,
+  uploadNsoPdfToDrive,
+} from '@nso/lib/remoteStore';
 import { ReportData } from '@nso/lib/types';
 import { exportReportToPdfBlob, triggerPdfBlobDownload } from '@nso/lib/pdfExport';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
@@ -69,7 +74,10 @@ export default function ReportPage() {
         /* ignore */
       }
       const local = getReport(id);
-      const loaded = remote ?? local;
+      const loaded =
+        remote && local
+          ? mergeRemoteAudienceData(local, remote)
+          : remote ?? local;
       if (!loaded) {
         setReport(null);
         setMessage('Report tidak ditemukan.');
@@ -165,14 +173,28 @@ export default function ReportPage() {
       if (typeof nav.share === 'function' && typeof nav.canShare === 'function' && nav.canShare({ files: [pdfFile] })) {
         setProgressPercent(100);
         setProgressText('Membuka menu Bagikan...');
-        await nav.share({
-          files: [pdfFile],
-          title: `Laporan NSO - FamilyMart ${report.storeName}`,
-          text: `Berikut laporan NSO FamilyMart ${report.storeName} (${report.general.date || '-'}).`,
-        });
-        notifyMonitoringSheetNsoExport(report);
-        triggerHaptic('success');
-        showToast('PDF NSO berhasil dibagikan', 'success', 2500);
+        try {
+          await nav.share({
+            files: [pdfFile],
+            title: `Laporan NSO - FamilyMart ${report.storeName}`,
+            text: `Berikut laporan NSO FamilyMart ${report.storeName} (${report.general.date || '-'}).`,
+          });
+          notifyMonitoringSheetNsoExport(report);
+          triggerHaptic('success');
+          showToast('PDF NSO berhasil dibagikan', 'success', 2500);
+        } catch (shareErr) {
+          if (shareErr instanceof Error && shareErr.name === 'AbortError') return;
+          if (shareErr instanceof Error && shareErr.name === 'NotAllowedError') {
+            // Mobile browsers expire user-gesture activation if PDF rendering took >5s;
+            // fall back cleanly to download instead of showing a red failure banner.
+            triggerPdfBlobDownload(blob, fileName);
+            notifyMonitoringSheetNsoExport(report);
+            triggerHaptic('success');
+            showToast('PDF sudah siap & diunduh (tap Bagikan sekali lagi untuk share instan).', 'info', 4200);
+            return;
+          }
+          throw shareErr;
+        }
       } else {
         // Clean desktop fallback: download file immediately so user can drop into WhatsApp Web
         triggerPdfBlobDownload(blob, fileName);
@@ -214,7 +236,7 @@ export default function ReportPage() {
       });
       setProgressPercent(100);
       setSavedDriveUrl(uploaded.driveUrl);
-      notifyMonitoringSheetNsoExport(report);
+      notifyMonitoringSheetNsoExport(report, uploaded.driveUrl);
       triggerHaptic('success');
       showToast('PDF NSO berhasil disimpan ke Google Drive!', 'success', 3200);
     } catch (err) {

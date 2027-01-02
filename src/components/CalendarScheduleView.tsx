@@ -22,6 +22,7 @@ import { DeveloperFooter } from './DeveloperFooter';
 import { isSamePersonName } from '../data/masterStoresData';
 import { getMondayOfWeek } from '../utils/scheduleDateUtils';
 import { showToast } from './common/ToastHost';
+import { confirmDialog } from './common/ConfirmDialogHost';
 
 interface CalendarScheduleViewProps {
   user?: User | null;
@@ -606,7 +607,7 @@ export const CalendarScheduleView: React.FC<CalendarScheduleViewProps> = ({
                   title="Filter berdasarkan Kategori Agenda"
                 >
                   <option value="ALL" className="text-xs font-semibold text-slate-800 py-1">Semua Kategori</option>
-                  {SCHEDULE_CATEGORY_OPTIONS.map((opt) => (
+                  {SCHEDULE_CATEGORY_OPTIONS.filter((opt) => opt.value !== 'ALL').map((opt) => (
                     <option key={opt.value} value={opt.value} className="text-xs font-medium text-slate-800 py-1">
                       {opt.label}
                     </option>
@@ -747,9 +748,18 @@ export const CalendarScheduleView: React.FC<CalendarScheduleViewProps> = ({
                             {user?.isAdmin && onDeleteAgenda && !isReadOnly && (
                               <button
                                 type="button"
-                                onClick={(e) => {
+                                onClick={async (e) => {
                                   e.stopPropagation();
-                                  onDeleteAgenda(item.id);
+                                  const ok = await confirmDialog({
+                                    title: 'Hapus Agenda',
+                                    message: `Hapus agenda "${item.title}" (${item.pic})? Perubahan akan disinkronkan ke cloud.`,
+                                    confirmLabel: 'Ya, Hapus',
+                                    tone: 'danger',
+                                  });
+                                  if (ok) {
+                                    onDeleteAgenda(item.id);
+                                    showToast('Agenda dihapus', 'info', 2200);
+                                  }
                                 }}
                                 className="p-1.5 rounded-lg text-rose-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                                 title="Hapus Agenda"
@@ -842,9 +852,18 @@ export const CalendarScheduleView: React.FC<CalendarScheduleViewProps> = ({
                       {user?.isAdmin && onDeleteAgenda && !isReadOnly && (
                         <button
                           type="button"
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.stopPropagation();
-                            onDeleteAgenda(item.id);
+                            const ok = await confirmDialog({
+                              title: 'Hapus Agenda',
+                              message: `Hapus agenda "${item.title}" (${item.pic})? Perubahan akan disinkronkan ke cloud.`,
+                              confirmLabel: 'Ya, Hapus',
+                              tone: 'danger',
+                            });
+                            if (ok) {
+                              onDeleteAgenda(item.id);
+                              showToast('Agenda dihapus', 'info', 2200);
+                            }
                           }}
                           className="p-1.5 rounded-lg text-rose-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                           title="Hapus Agenda"

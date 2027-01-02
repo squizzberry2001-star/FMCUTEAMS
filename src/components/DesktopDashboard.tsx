@@ -592,7 +592,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                       title="Filter Kategori Agenda"
                     >
                       <option value="ALL" className="text-xs font-semibold text-slate-800">Semua Kategori</option>
-                      {SCHEDULE_CATEGORY_OPTIONS.map((opt) => (
+                      {SCHEDULE_CATEGORY_OPTIONS.filter((opt) => opt.value !== 'ALL').map((opt) => (
                         <option key={opt.value} value={opt.value} className="text-xs font-medium text-slate-800">
                           {opt.label}
                         </option>
@@ -1048,8 +1048,12 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                 </div>
               )}
 
-              {/* Action 0: Toggle Selesai / Belum Selesai */}
-              {onToggleComplete && (
+              {/* Action 0: Toggle Selesai / Belum Selesai (hanya PIC sendiri atau Real Admin) */}
+              {onToggleComplete &&
+                !user.isExecutiveViewer &&
+                (user.isAdmin ||
+                  !selectedAgenda.pic ||
+                  isSamePersonName(selectedAgenda.pic, fullName)) && (
                 <button
                   type="button"
                   onClick={() => onToggleComplete(selectedAgenda.id)}
@@ -1088,20 +1092,25 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
                 <span>Broadcast ke WhatsApp</span>
               </button>
 
-              {/* Action 2.5: Tombol Lapor Kendala */}
-              <button
-                type="button"
-                onClick={() => setShowKendalaModal(true)}
-                className={`w-full py-2.5 px-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 border transition-all active:scale-95 cursor-pointer mt-2 shadow-2xs ${
-                  selectedAgenda.kendala
-                    ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
-                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
-                }`}
-                title="Lapor Kendala Lapangan"
-              >
-                <AlertTriangle className={`w-3.5 h-3.5 ${selectedAgenda.kendala ? 'text-white' : 'text-amber-600'} shrink-0`} />
-                <span>{selectedAgenda.kendala ? 'Lihat / Ubah Kendala Lapangan' : 'Lapor Kendala'}</span>
-              </button>
+              {/* Action 2.5: Tombol Lapor Kendala (hanya PIC sendiri atau Real Admin, bukan Executive Read-Only) */}
+              {!user.isExecutiveViewer &&
+                (user.isAdmin ||
+                  !selectedAgenda.pic ||
+                  isSamePersonName(selectedAgenda.pic, fullName)) && (
+                <button
+                  type="button"
+                  onClick={() => setShowKendalaModal(true)}
+                  className={`w-full py-2.5 px-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 border transition-all active:scale-95 cursor-pointer mt-2 shadow-2xs ${
+                    selectedAgenda.kendala
+                      ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                  }`}
+                  title="Lapor Kendala Lapangan"
+                >
+                  <AlertTriangle className={`w-3.5 h-3.5 ${selectedAgenda.kendala ? 'text-white' : 'text-amber-600'} shrink-0`} />
+                  <span>{selectedAgenda.kendala ? 'Lihat / Ubah Kendala Lapangan' : 'Lapor Kendala'}</span>
+                </button>
+              )}
 
               {/* Action 2.6: Tombol Req Reschedule Visit (Butuh Approval Admin) */}
               {selectedAgenda.category === 'VISIT' &&

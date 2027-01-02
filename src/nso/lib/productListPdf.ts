@@ -97,23 +97,25 @@ export async function exportProductListPdf(report: ReportData) {
 
     let rowY = tableY + 20;
     const products = transaction.products.length ? transaction.products : [{ id: 'empty', product: '-', qty: 0 }];
-    products.slice(0, 6).forEach((product, index) => {
-      const rowHeight = 16;
+    // Fit 5 rows cleanly inside 164pt voucher (54 + 20 + 5*15 = 149pt, leaving room for "+N produk lain")
+    const maxVisibleRows = 5;
+    products.slice(0, maxVisibleRows).forEach((product, index) => {
+      const rowHeight = 15;
       pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(7.7);
+      pdf.setFontSize(7.6);
       pdf.rect(tableX, rowY, voucherWidth - 20, rowHeight);
-      pdf.text(String(index + 1), tableX + 6, rowY + 11);
-      pdf.text(safe(product.article), tableX + colNo + 6, rowY + 11);
+      pdf.text(String(index + 1), tableX + 6, rowY + 10.5);
+      pdf.text(safe(product.article), tableX + colNo + 6, rowY + 10.5);
       const lines = pdf.splitTextToSize(safe(product.product), colProduct - 10) as string[];
-      pdf.text(lines.slice(0, 2), tableX + colNo + colArticle + 6, rowY + 10);
+      pdf.text(lines.slice(0, 1), tableX + colNo + colArticle + 6, rowY + 10.5);
       pdf.setFont('helvetica', 'bold');
-      pdf.text(safe(product.qty), tableX + colNo + colArticle + colProduct + 9, rowY + 11);
+      pdf.text(safe(product.qty), tableX + colNo + colArticle + colProduct + 9, rowY + 10.5);
       rowY += rowHeight;
     });
-    if (products.length > 6) {
+    if (products.length > maxVisibleRows) {
       pdf.setFont('helvetica', 'italic');
-      pdf.setFontSize(7.5);
-      pdf.text(`+${products.length - 6} produk lain`, tableX + 6, y + voucherHeight - 10);
+      pdf.setFontSize(7.4);
+      pdf.text(`+${products.length - maxVisibleRows} produk lain`, tableX + 6, y + voucherHeight - 6);
     }
     pdf.setTextColor(15, 23, 42);
     y += voucherHeight + gap;
@@ -122,7 +124,7 @@ export async function exportProductListPdf(report: ReportData) {
   drawHeader();
   y += 24;
   report.speedGroups.forEach((group) => {
-    group.transactions.slice(0, 4).forEach((transaction, transactionIndex) => drawVoucher(group.title, transaction, transactionIndex));
+    group.transactions.forEach((transaction, transactionIndex) => drawVoucher(group.title, transaction, transactionIndex));
   });
 
   pdf.setProperties({ title: `Reservasi List Penggunaan Produk - ${report.storeName}` });

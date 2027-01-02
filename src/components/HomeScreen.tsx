@@ -23,6 +23,7 @@ import { isSamePersonName } from '../data/masterStoresData';
 interface HomeScreenProps {
   user?: User | null;
   agendas: ScheduleAgenda[];
+  users?: User[];
   isSyncingSchedules?: boolean;
   selectedDate: string;
   onSelectDate: (date: string) => void;
@@ -102,6 +103,7 @@ const LiveHeaderClockSubtitle: React.FC = React.memo(() => {
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   user,
   agendas,
+  users = [],
   isSyncingSchedules = false,
   selectedDate,
   onSelectDate,
@@ -228,19 +230,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         fullName.toLowerCase().includes(item.pic.toLowerCase());
 
       if (selectedPeriod === 'Today') {
-        return isMyAgenda && item.date === selectedDate;
-      }
-      if (selectedPeriod === 'Week') {
-        return isMyAgenda && item.date >= weekStartStr && item.date <= weekEndStr;
-      }
-      // 'AllTeam' -> Menampilkan jadwal seluruh tim dalam 1 Minggu Penuh + Filter by Nama
-      if (item.date < teamWeekStartStr || item.date > teamWeekEndStr) return false;
+        if (!isMyAgenda || item.date !== selectedDate) return false;
+      } else if (selectedPeriod === 'Week') {
+        if (!isMyAgenda || item.date < weekStartStr || item.date > weekEndStr) return false;
+      } else {
+        // 'AllTeam' -> Menampilkan jadwal seluruh tim dalam 1 Minggu Penuh + Filter by Nama
+        if (item.date < teamWeekStartStr || item.date > teamWeekEndStr) return false;
 
-      if (selectedPersonDropdown !== 'ALL' && selectedPeriod === 'AllTeam') {
-        if (!isSamePersonName(item.pic, selectedPersonDropdown) && item.pic !== selectedPersonDropdown) {
-          return false;
+        if (selectedPersonDropdown !== 'ALL') {
+          if (!isSamePersonName(item.pic, selectedPersonDropdown) && item.pic !== selectedPersonDropdown) {
+            return false;
+          }
         }
       }
+
+      // Apply category and search filters across ALL tabs (Today, Week, and AllTeam)
       if (selectedCategoryDropdown !== 'ALL') {
         if (item.category !== selectedCategoryDropdown) {
           return false;
@@ -250,7 +254,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         const matchPic = (item.pic || '').toLowerCase().includes(q);
         const matchTitle = (item.title || '').toLowerCase().includes(q);
         const matchLoc = (item.location || '').toLowerCase().includes(q);
-        return matchPic || matchTitle || matchLoc;
+        const matchStore = (item.storeName || '').toLowerCase().includes(q);
+        const matchCode = (item.storeCode || '').toLowerCase().includes(q);
+        return matchPic || matchTitle || matchLoc || matchStore || matchCode;
       }
       return true;
     });
@@ -268,6 +274,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, [
     agendas,
     fullName,
+    user?.isAdmin,
     selectedPeriod,
     selectedDate,
     weekStartStr,
@@ -381,7 +388,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </div>
 
       {/* Section 1 Item 2: Instagram-Style Circle Story Bar Below "Hallo, User!" */}
-      <EmployeeStoriesBar currentUser={user} agendas={agendas} className="mb-3 -mx-4 sm:-mx-6 px-0" />
+      <EmployeeStoriesBar currentUser={user} agendas={agendas} users={users} className="mb-3 -mx-4 sm:-mx-6 px-0" />
 
       {/* Section 1 Item 6: Sticky on top Calendar Strip & Sub section Filter */}
       <div
@@ -481,7 +488,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 title="Filter berdasarkan Kategori Agenda"
               >
                 <option value="ALL" className="text-[10.5px] font-semibold text-slate-800 py-1">Semua Kategori</option>
-                {SCHEDULE_CATEGORY_OPTIONS.map((opt) => (
+                {SCHEDULE_CATEGORY_OPTIONS.filter((opt) => opt.value !== 'ALL').map((opt) => (
                   <option key={opt.value} value={opt.value} className="text-[10.5px] font-medium text-slate-800 py-1">
                     {opt.label}
                   </option>

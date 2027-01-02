@@ -503,8 +503,10 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
         keepBuffer: 3,
       }).addTo(map);
 
+      let osmFallbackTriggered = false;
       tl.on('tileerror', () => {
-        if (tileStyle === 'osm' && tileLayerRef.current) {
+        if (!osmFallbackTriggered && tileStyle === 'osm' && tileLayerRef.current) {
+          osmFallbackTriggered = true;
           tileLayerRef.current.setUrl(MAP_TILE_PROVIDERS.street.url);
         }
       });
@@ -524,10 +526,10 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
     }
   }, [isOpen, leafletReady]);
 
-  // Bind moveend / zoomend listener for viewport-culled labels
+  // Bind moveend / zoomend listener for viewport-culled labels (depends on isOpen & leafletReady so async CDN load binds!)
   useEffect(() => {
     const map = mapInstanceRef.current;
-    if (!map) return;
+    if (!isOpen || !leafletReady || !map) return;
 
     const handleIdle = () => {
       updateViewportLabels();
@@ -541,7 +543,7 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
       map.off('moveend', handleIdle);
       map.off('zoomend', handleIdle);
     };
-  }, [updateViewportLabels]);
+  }, [isOpen, leafletReady, updateViewportLabels]);
 
   // Switch Tile Style seamlessly
   useEffect(() => {
@@ -681,6 +683,13 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
         }).addTo(vectorGroup);
 
         uMarker.on('click', () => {
+          const esc = (s: unknown) =>
+            String(s ?? '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
           const hasStore = Boolean(up.hasStoreVisitToday && up.targetStoreCode);
           L.popup({ closeButton: true, autoPan: true })
             .setLatLng([up.lat, up.lng])
@@ -690,26 +699,28 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
                   <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10B981;box-shadow:0 0 6px #10B981;"></span>
                   LIVE GPS TERVERIFIKASI
                 </div>
-                <div style="font-size:13px;font-weight:900;color:#0F172A;margin-top:2px;">${up.userName}</div>
-                <div style="font-size:10px;color:#64748B;margin-bottom:6px;">${up.role}</div>
+                <div style="font-size:13px;font-weight:900;color:#0F172A;margin-top:2px;">${esc(up.userName)}</div>
+                <div style="font-size:10px;color:#64748B;margin-bottom:6px;">${esc(up.role)}</div>
                 <div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;padding:6px;font-size:10.5px;line-height:1.45;">
                   ${
                     hasStore
-                      ? `<div><strong>Tujuan Toko:</strong> ${up.targetStoreName} (#${up.targetStoreCode})</div>
+                      ? `<div><strong>Tujuan Toko:</strong> ${esc(up.targetStoreName)} (#${esc(up.targetStoreCode)})</div>
                          <div><strong>Jarak Aktual:</strong> ${
                            up.distanceToStoreMeters >= 1000
                              ? (up.distanceToStoreMeters / 1000).toFixed(1) + ' km'
                              : up.distanceToStoreMeters + ' m'
                          } (${up.isInsideRadius ? '✅ Dalam Radius' : '🚗 Menuju Lokasi'})</div>`
-                      : `<div><strong>Agenda Hari Ini:</strong> ${up.todayAgendaTitle || up.targetStoreName}</div>
+                      : `<div><strong>Agenda Hari Ini:</strong> ${esc(up.todayAgendaTitle || up.targetStoreName)}</div>
                          <div><strong>Status:</strong> ${
                            up.todayAgendaCategory === 'OFF'
                              ? '🏖️ Libur (OFF)'
+                             : up.todayAgendaCategory === 'IZIN_SAKIT'
+                             ? '🩺 Izin / Sakit'
                              : '📍 Standby / Non-Store Visit'
                          }</div>`
                   }
                   <div><strong>Sumber GPS:</strong> Web Aktif • GPS Menyala (Realtime)</div>
-                  ${up.capturedAt ? `<div><strong>Waktu:</strong> ${up.capturedAt}</div>` : ''}
+                  ${up.capturedAt ? `<div><strong>Waktu:</strong> ${esc(up.capturedAt)}</div>` : ''}
                   <div style="font-size:9.5px;color:#64748B;margin-top:2px;"><strong>Koordinat:</strong> ${up.lat.toFixed(5)}°, ${up.lng.toFixed(5)}°</div>
                 </div>
               </div>`
@@ -754,7 +765,7 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
     allMasterStores,
   ]);
 
-  // Cleanup map instance when modal closes
+  // Cleanup map instance when modal closes OR component unmounts (prevents Leaflet memory leak!)
   useEffect(() => {
     if (!isOpen && mapInstanceRef.current) {
       mapInstanceRef.current.remove();
@@ -769,6 +780,19 @@ export const LiveStoreMapsModal: React.FC<LiveStoreMapsModalProps> = ({
       setSelectedStore(null);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+        tileLayerRef.current = null;
+        canvasRendererRef.current = null;
+        vectorLayerGroupRef.current = null;
+        labelLayerGroupRef.current = null;
+      }
+    };
+  }, []);
 
   // Sync Leaflet canvas size when bottom strip drawer toggles
   useEffect(() => {

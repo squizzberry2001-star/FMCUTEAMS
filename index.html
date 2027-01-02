@@ -61,17 +61,10 @@
 
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function () {
+          // Register SW without auto-calling SKIP_WAITING; PwaUpdateBanner lets users update safely
+          // when they are ready without breaking lazy-loaded chunks mid-session.
           navigator.serviceWorker
             .register('/sw.js', { updateViaCache: 'none' })
-            .then(function (reg) {
-              // Promote an already-waiting SW only when user is NOT actively inside a form,
-              // and NEVER force-reload on controllerchange so PWA/browser tabs never enter a reload loop.
-              if (reg.waiting && !window.__fmcuActiveFormLock) {
-                try {
-                  reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-                } catch (e) {}
-              }
-            })
             .catch(function () {});
         });
       }

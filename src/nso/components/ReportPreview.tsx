@@ -409,7 +409,7 @@ function SpeedCrewPage({ rows, crews }: { rows: CrewSpeedRow[]; crews: CrewMembe
 function splitTeamTransactions(group: SpeedAccuracyGroup) {
   return splitByWeight(group.transactions, {
     maxWeight: 16,
-    maxItems: 3,
+    maxItems: 2,
     itemWeight: teamTransactionWeight
   });
 }
@@ -584,33 +584,41 @@ export function ReportPreview({ report, variant = 'standard' }: { report: Report
     report.summaryItems.map((item) => [item.id, item.jenis, item.keterangan, item.koreksi]),
     variant
   ]);
+  const [fontsLoaded, setFontsLoaded] = useState(
+    () => typeof document === 'undefined' || !('fonts' in document) || document.fonts.status === 'loaded'
+  );
+  useEffect(() => {
+    if (fontsLoaded || typeof document === 'undefined' || !('fonts' in document)) return;
+    let cancelled = false;
+    document.fonts.ready
+      .then(() => {
+        if (!cancelled) setFontsLoaded(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [fontsLoaded]);
+
+  const effectiveMeasureSignature = `${measureSignature}|${fontsLoaded ? '1' : '0'}`;
   const measureRef = useRef<HTMLDivElement | null>(null);
   const [measured, setMeasured] = useState<{ signature: string; behavior: number[]; speed: number[]; summary: number[] } | null>(null);
-  const measuredFresh = measured?.signature === measureSignature;
+  const measuredFresh = measured?.signature === effectiveMeasureSignature;
 
   useLayoutEffect(() => {
     if (measuredFresh) return;
     const root = measureRef.current;
     if (!root) return;
-    const run = () => {
-      const behaviorSection = root.querySelector<HTMLElement>('[data-measure="behavior"]');
-      const speedSection = root.querySelector<HTMLElement>('[data-measure="speed"]');
-      const summarySection = root.querySelector<HTMLElement>('[data-measure="summary"]');
-      setMeasured({
-        signature: measureSignature,
-        behavior: behaviorSection ? measureRowPageSizes(behaviorSection) : [],
-        speed: speedSection ? measureRowPageSizes(speedSection) : [],
-        summary: summarySection ? measureRowPageSizes(summarySection) : []
-      });
-    };
-    if (typeof document !== 'undefined' && 'fonts' in document) {
-      let cancelled = false;
-      run();
-      document.fonts.ready.then(() => { if (!cancelled) run(); }).catch(() => undefined);
-      return () => { cancelled = true; };
-    }
-    run();
-  }, [measureSignature, measuredFresh]);
+    const behaviorSection = root.querySelector<HTMLElement>('[data-measure="behavior"]');
+    const speedSection = root.querySelector<HTMLElement>('[data-measure="speed"]');
+    const summarySection = root.querySelector<HTMLElement>('[data-measure="summary"]');
+    setMeasured({
+      signature: effectiveMeasureSignature,
+      behavior: behaviorSection ? measureRowPageSizes(behaviorSection) : [],
+      speed: speedSection ? measureRowPageSizes(speedSection) : [],
+      summary: summarySection ? measureRowPageSizes(summarySection) : []
+    });
+  }, [effectiveMeasureSignature, measuredFresh]);
 
   const behaviorChunks = splitBySizes(orderedBehaviorRows, measuredFresh ? measured!.behavior : null, 7);
   const speedChunks = splitBySizes(orderedSpeedRows, measuredFresh ? measured!.speed : null, 7);

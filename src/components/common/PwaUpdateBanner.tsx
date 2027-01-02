@@ -23,13 +23,13 @@ export const PwaUpdateBanner: React.FC<{ hidden?: boolean }> = ({ hidden = false
     checkFormLock();
     const lockPoll = window.setInterval(checkFormLock, 2500);
 
+    let mounted = true;
     let registrationRef: ServiceWorkerRegistration | null = null;
     let onUpdateFound: (() => void) | null = null;
 
-    navigator.serviceWorker
-      .getRegistration()
+    navigator.serviceWorker.ready
       .then((reg) => {
-        if (!reg) return;
+        if (!mounted || !reg) return;
         registrationRef = reg;
 
         if (reg.waiting) {
@@ -40,6 +40,7 @@ export const PwaUpdateBanner: React.FC<{ hidden?: boolean }> = ({ hidden = false
           const installing = reg.installing;
           if (!installing) return;
           installing.addEventListener('statechange', () => {
+            if (!mounted) return;
             if (installing.state === 'installed' && navigator.serviceWorker.controller) {
               setWaitingWorker(reg.waiting || installing);
             }
@@ -59,6 +60,7 @@ export const PwaUpdateBanner: React.FC<{ hidden?: boolean }> = ({ hidden = false
     document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
+      mounted = false;
       window.clearInterval(lockPoll);
       document.removeEventListener('visibilitychange', onVisibility);
       if (registrationRef && onUpdateFound) {

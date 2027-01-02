@@ -301,6 +301,7 @@ export const ExecutiveDashboardView: React.FC<ExecutiveDashboardViewProps> = ({
       OPERATION: 0,
       OFF: 0,
       CUTI: 0,
+      IZIN_SAKIT: 0,
     };
 
     activityFilteredAgendas.forEach((a) => {
@@ -1104,6 +1105,13 @@ function getCategoryStyleMeta(category: ScheduleCategory): {
         pillBg: 'bg-rose-50 border border-rose-200',
         pillText: 'text-rose-800',
         barColor: 'bg-rose-500',
+      };
+    case 'IZIN_SAKIT':
+      return {
+        label: 'Izin / Sakit',
+        pillBg: 'bg-amber-50 border border-amber-200',
+        pillText: 'text-amber-800',
+        barColor: 'bg-amber-500',
       };
     case 'OFF':
       return {

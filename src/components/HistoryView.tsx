@@ -369,6 +369,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     const relevantAgendas = hasOwnStores ? myScheduleHistory : agendas;
     relevantAgendas.forEach((ag) => {
       if (ag.category === 'OFF' || ag.category === 'CUTI' || ag.category === 'IZIN_SAKIT') return;
+      // Only count past/completed/checked-in agendas as covered (never future unvisited schedules!)
+      const isExecutedVisit =
+        Boolean(ag.completed) ||
+        Boolean(ag.actualIn) ||
+        Boolean(ag.actualOut) ||
+        (Boolean(ag.date) && ag.date < todayStr);
+      if (!isExecutedVisit) return;
       if (ag.storeCode) coveredCodes.add(String(ag.storeCode).toUpperCase());
       if (ag.storeName) coveredNames.add(String(ag.storeName).toUpperCase());
 
@@ -394,7 +401,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       const isCompletedVisit =
         isCovered ||
         Boolean(matchedAgenda?.completed) ||
-        Boolean(matchedAgenda && matchedAgenda.date <= todayStr);
+        Boolean(matchedAgenda?.actualOut) ||
+        Boolean(matchedAgenda && matchedAgenda.date < todayStr);
 
       return {
         store: st,
@@ -435,7 +443,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const todayStr = getTodayWibYmd();
 
   const getCategoryBadge = (cat: string, dateStr: string, completed?: boolean) => {
-    if (completed || (cat === 'VISIT' && dateStr <= todayStr)) {
+    if (completed || (cat === 'VISIT' && dateStr < todayStr)) {
       return {
         label: 'Visit Selesai',
         className: 'text-emerald-700 bg-emerald-50 border border-emerald-200',
@@ -496,10 +504,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   // Effect to generate rendered PDF blob for in-web preview if direct GDrive embed isn't yet available
   useEffect(() => {
     if (!activeReportViewer) {
-      if (blobPdfUrl) {
-        URL.revokeObjectURL(blobPdfUrl);
-        setBlobPdfUrl(null);
-      }
+      setBlobPdfUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       return;
     }
 
@@ -508,13 +516,21 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
 
     let active = true;
+    let createdBlobUrl: string | null = null;
     setIsGeneratingPdf(true);
     generatePdfDoc(activeReportViewer.reportData)
       .then((doc) => {
-        if (!active) return;
         const blob = doc.output('blob');
         const url = URL.createObjectURL(blob);
-        setBlobPdfUrl(url);
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        createdBlobUrl = url;
+        setBlobPdfUrl((prev) => {
+          if (prev && prev !== url) URL.revokeObjectURL(prev);
+          return url;
+        });
         setIsGeneratingPdf(false);
       })
       .catch((err) => {
@@ -524,6 +540,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
     return () => {
       active = false;
+      if (createdBlobUrl) {
+        URL.revokeObjectURL(createdBlobUrl);
+        createdBlobUrl = null;
+      }
     };
   }, [activeReportViewer]);
 

@@ -176,10 +176,20 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
     // Category Filter
     if (previewFilter === 'visit' && item.category !== 'VISIT') return false;
     if (previewFilter === 'nso' && item.category !== 'NSO') return false;
-    if (previewFilter === 'off' && item.category !== 'OFF' && item.category !== 'CUTI') return false;
+    if (
+      previewFilter === 'off' &&
+      item.category !== 'OFF' &&
+      item.category !== 'CUTI' &&
+      item.category !== 'IZIN_SAKIT'
+    )
+      return false;
     if (
       previewFilter === 'non-store' &&
-      (item.category === 'VISIT' || item.category === 'NSO' || item.category === 'OFF' || item.category === 'CUTI')
+      (item.category === 'VISIT' ||
+        item.category === 'NSO' ||
+        item.category === 'OFF' ||
+        item.category === 'CUTI' ||
+        item.category === 'IZIN_SAKIT')
     )
       return false;
 
@@ -611,7 +621,7 @@ export const ExcelScheduleUploadModal: React.FC<ExcelScheduleUploadModalProps> =
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : ag.category === 'NSO'
                                     ? 'bg-purple-100 text-purple-800'
-                                    : ag.category === 'OFF' || ag.category === 'CUTI'
+                                    : ag.category === 'OFF' || ag.category === 'CUTI' || ag.category === 'IZIN_SAKIT'
                                     ? 'bg-amber-100 text-amber-800'
                                     : 'bg-teal-100 text-teal-800'
                                 }`}

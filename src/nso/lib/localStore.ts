@@ -406,7 +406,10 @@ export function getReport(id: string): ReportData | null {
 
 export function saveReport(report: ReportData) {
   if (typeof window === 'undefined') return;
-  const next = normalizeReportPin({ ...report, updatedAt: new Date().toISOString() });
+  const next = normalizeReportPin({
+    ...report,
+    updatedAt: report.updatedAt || new Date().toISOString(),
+  });
 
   // 1. Save full report immediately to Tier 1 (Memory) & Tier 2 (IndexedDB — 100MB+ quota)
   memoryReports.set(report.id, next);

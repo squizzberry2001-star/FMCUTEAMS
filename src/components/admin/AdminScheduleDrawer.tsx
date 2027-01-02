@@ -257,10 +257,11 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
     }
 
     const isLeaveOrOff = category === 'OFF' || category === 'CUTI' || category === 'IZIN_SAKIT';
-    const storesForCreate: (MasterStore | null)[] =
-      !isEdit && isStoreRelevant && selectedStores.length > 0
-        ? selectedStores
-        : [selectedStores[0] || null];
+    const storesForCreate: (MasterStore | null)[] = !isStoreRelevant
+      ? [null]
+      : !isEdit && selectedStores.length > 0
+      ? selectedStores
+      : [selectedStores[0] || null];
 
     const isMultiStoreBatch = !isEdit && isStoreRelevant && selectedStores.length > 1;
 
@@ -293,13 +294,14 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
               : '-'
             : 'Head Office / Area');
 
-      // Prevent inheriting old store's email/metadata when user switched to a different store or explicitly cleared store!
+      // Prevent inheriting old store's email/metadata when switched to a non-store category or cleared store!
       const isSwitchedStore = Boolean(
         storeItem &&
           editingAgenda?.storeCode &&
           storeItem.code.toUpperCase() !== String(editingAgenda.storeCode).toUpperCase()
       );
-      const keepOldStoreFallback = !isLeaveOrOff && !storeClearedOnEdit && !isSwitchedStore;
+      const clearStoreMeta = isLeaveOrOff || !isStoreRelevant || storeClearedOnEdit;
+      const keepOldStoreFallback = !clearStoreMeta && !isSwitchedStore;
 
       return {
         ...(editingAgenda || {}),
@@ -315,15 +317,15 @@ export const AdminScheduleDrawer: React.FC<AdminScheduleDrawerProps> = ({
         location: resolvedLocation,
         pic: pic.trim(),
         description: description.trim() || undefined,
-        storeCode: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.code ?? (keepOldStoreFallback ? editingAgenda?.storeCode : undefined),
-        storeName: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.name ?? (keepOldStoreFallback ? editingAgenda?.storeName : undefined),
-        storeType: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.type ?? (keepOldStoreFallback ? editingAgenda?.storeType : undefined),
-        storeHead: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.storeHead ?? (keepOldStoreFallback ? editingAgenda?.storeHead : undefined),
-        areaManager: isLeaveOrOff || storeClearedOnEdit ? undefined : storeItem?.areaManager ?? (keepOldStoreFallback ? editingAgenda?.areaManager : undefined),
-        regionalManager: isLeaveOrOff || storeClearedOnEdit
+        storeCode: clearStoreMeta ? undefined : storeItem?.code ?? (keepOldStoreFallback ? editingAgenda?.storeCode : undefined),
+        storeName: clearStoreMeta ? undefined : storeItem?.name ?? (keepOldStoreFallback ? editingAgenda?.storeName : undefined),
+        storeType: clearStoreMeta ? undefined : storeItem?.type ?? (keepOldStoreFallback ? editingAgenda?.storeType : undefined),
+        storeHead: clearStoreMeta ? undefined : storeItem?.storeHead ?? (keepOldStoreFallback ? editingAgenda?.storeHead : undefined),
+        areaManager: clearStoreMeta ? undefined : storeItem?.areaManager ?? (keepOldStoreFallback ? editingAgenda?.areaManager : undefined),
+        regionalManager: clearStoreMeta
           ? undefined
           : storeItem?.regionalManager ?? (keepOldStoreFallback ? editingAgenda?.regionalManager : undefined),
-        storeEmail: isLeaveOrOff || storeClearedOnEdit
+        storeEmail: clearStoreMeta
           ? undefined
           : storeItem
           ? storeItem.email || undefined

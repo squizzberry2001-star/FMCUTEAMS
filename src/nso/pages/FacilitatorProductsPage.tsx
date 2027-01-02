@@ -215,6 +215,31 @@ export default function ProductAdminPage() {
   const lastSnapshotRef = useRef('');
   const dirtyUntilRef = useRef(0);
   const skipAutosaveRef = useRef(false);
+  const latestReportRef = useRef<ReportData | null>(null);
+  const hasPendingAutosaveRef = useRef(false);
+  latestReportRef.current = report;
+
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (!hasPendingAutosaveRef.current || !latestReportRef.current) return;
+      hasPendingAutosaveRef.current = false;
+      const synced = syncCrewDependentRows({ ...latestReportRef.current, updatedAt: getServerNowIso() });
+      try {
+        saveReport(synced);
+        lastSnapshotRef.current = JSON.stringify({ ...synced, updatedAt: '' });
+      } catch {
+        /* ignore */
+      }
+      if (remoteDb) {
+        void upsertRemoteReport(synced).catch(() => undefined);
+      }
+    };
+    window.addEventListener('pagehide', flushPendingSave);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingSave);
+      flushPendingSave();
+    };
+  }, []);
 
   async function load() {
     let loaded: ReportData | null = null;
@@ -274,13 +299,16 @@ export default function ProductAdminPage() {
     if (skipAutosaveRef.current) {
       skipAutosaveRef.current = false;
       lastSnapshotRef.current = snapshot;
+      hasPendingAutosaveRef.current = false;
       return;
     }
     if (!lastSnapshotRef.current || snapshot === lastSnapshotRef.current) return;
     dirtyUntilRef.current = Date.now() + 2500;
+    hasPendingAutosaveRef.current = true;
     setSyncState('saving');
     setStatus('Menyimpan...');
     const timeout = window.setTimeout(async () => {
+      hasPendingAutosaveRef.current = false;
       const synced = syncCrewDependentRows({ ...report, updatedAt: getServerNowIso() });
       try {
         if (remoteDb) {
@@ -355,16 +383,28 @@ export default function ProductAdminPage() {
     trxId: string,
     nextTransaction: Partial<SpeedAccuracyGroup['transactions'][number]>
   ) {
+    const groupId = group.id;
     const ts = getServerNowIso();
-    updateGroup(group.id, {
-      transactions: group.transactions.map((trx) =>
-        trx.id === trxId ? { ...trx, ...nextTransaction, updatedAt: ts } : trx
+    patch((r) => ({
+      ...r,
+      speedGroups: r.speedGroups.map((g) =>
+        g.id === groupId
+          ? {
+              ...g,
+              updatedAt: ts,
+              transactions: g.transactions.map((trx) =>
+                trx.id === trxId ? { ...trx, ...nextTransaction, updatedAt: ts } : trx
+              ),
+            }
+          : g
       ),
-    });
+    }));
   }
 
   async function deleteTransaction(group: SpeedAccuracyGroup, trxId: string) {
-    if (group.transactions.length <= 1) {
+    const groupId = group.id;
+    const latestGroup = latestReportRef.current?.speedGroups.find((g) => g.id === groupId) ?? group;
+    if (latestGroup.transactions.length <= 1) {
       showToast('Minimal harus ada 1 transaksi.', 'warning', 2600);
       return;
     }
@@ -375,15 +415,22 @@ export default function ProductAdminPage() {
       tone: 'danger',
     });
     if (!ok) return;
-    const nextTransactions = group.transactions.filter((trx) => trx.id !== trxId);
-    patch((r) => ({
-      ...r,
-      deletedTransactionIds: Array.from(new Set([...(r.deletedTransactionIds ?? []), trxId])),
-      speedGroups: r.speedGroups.map((g) =>
-        g.id === group.id ? { ...g, transactions: g.transactions.filter((trx) => trx.id !== trxId) } : g
-      ),
-    }));
-    setSelectedTransactionId(nextTransactions[0]?.id ?? '');
+    let fallbackNextTrxId = '';
+    const ts = getServerNowIso();
+    patch((r) => {
+      const targetGroup = r.speedGroups.find((g) => g.id === groupId);
+      if (!targetGroup || targetGroup.transactions.length <= 1) return r;
+      const remaining = targetGroup.transactions.filter((trx) => trx.id !== trxId);
+      fallbackNextTrxId = remaining[0]?.id ?? '';
+      return {
+        ...r,
+        deletedTransactionIds: Array.from(new Set([...(r.deletedTransactionIds ?? []), trxId])),
+        speedGroups: r.speedGroups.map((g) =>
+          g.id === groupId ? { ...g, updatedAt: ts, transactions: remaining } : g
+        ),
+      };
+    });
+    if (fallbackNextTrxId) setSelectedTransactionId(fallbackNextTrxId);
     showToast('Transaksi dihapus', 'info', 2000);
   }
 
@@ -400,19 +447,29 @@ export default function ProductAdminPage() {
   }
 
   function addTransaction(group: SpeedAccuracyGroup) {
-    const nextNum = nextTransactionNumber(group);
+    const groupId = group.id;
+    const latestGroup = latestReportRef.current?.speedGroups.find((g) => g.id === groupId) ?? group;
+    const nextNum = nextTransactionNumber(latestGroup);
     const created = makeTransaction(nextNum, undefined, productMaster);
-    const nextTransactions = [...group.transactions, created];
-    updateGroup(group.id, { transactions: nextTransactions });
+    const ts = getServerNowIso();
+    patch((r) => ({
+      ...r,
+      speedGroups: r.speedGroups.map((g) =>
+        g.id === groupId ? { ...g, updatedAt: ts, transactions: [...g.transactions, created] } : g
+      ),
+    }));
     setSelectedTransactionId(created.id);
     triggerHaptic('light');
     showToast(`Transaksi ${nextNum} ditambahkan`, 'success', 1800);
   }
 
   function duplicateTransaction(group: SpeedAccuracyGroup, source: SpeedAccuracyGroup['transactions'][number]) {
-    const nextNum = nextTransactionNumber(group);
+    const groupId = group.id;
+    const latestGroup = latestReportRef.current?.speedGroups.find((g) => g.id === groupId) ?? group;
+    const latestSource = latestGroup.transactions.find((t) => t.id === source.id) ?? source;
+    const nextNum = nextTransactionNumber(latestGroup);
     const base = makeTransaction(nextNum, undefined, productMaster);
-    const clonedProducts: ProductLine[] = source.products.map((p) => ({
+    const clonedProducts: ProductLine[] = latestSource.products.map((p) => ({
       ...p,
       id: uid('prd'),
     }));
@@ -421,11 +478,17 @@ export default function ProductAdminPage() {
       label: String(nextNum),
       products: clonedProducts.length ? clonedProducts : base.products,
     };
-    const nextTransactions = [...group.transactions, duplicated];
-    updateGroup(group.id, { transactions: nextTransactions });
+    const nextLength = latestGroup.transactions.length + 1;
+    const ts = getServerNowIso();
+    patch((r) => ({
+      ...r,
+      speedGroups: r.speedGroups.map((g) =>
+        g.id === groupId ? { ...g, updatedAt: ts, transactions: [...g.transactions, duplicated] } : g
+      ),
+    }));
     setSelectedTransactionId(duplicated.id);
     triggerHaptic('success');
-    showToast(`Transaksi diduplikasi ke T${nextTransactions.length}`, 'success', 2000);
+    showToast(`Transaksi diduplikasi ke T${nextLength}`, 'success', 2000);
   }
 
   function updateProduct(
@@ -434,13 +497,30 @@ export default function ProductAdminPage() {
     productId: string,
     nextProduct: Partial<ProductLine>
   ) {
-    const transaction = group.transactions.find((trx) => trx.id === trxId);
-    if (!transaction) return;
-    updateTransaction(group, trxId, {
-      products: transaction.products.map((product) =>
-        product.id === productId ? { ...product, ...nextProduct } : product
+    const groupId = group.id;
+    const ts = getServerNowIso();
+    patch((r) => ({
+      ...r,
+      speedGroups: r.speedGroups.map((g) =>
+        g.id === groupId
+          ? {
+              ...g,
+              updatedAt: ts,
+              transactions: g.transactions.map((trx) =>
+                trx.id === trxId
+                  ? {
+                      ...trx,
+                      updatedAt: ts,
+                      products: trx.products.map((product) =>
+                        product.id === productId ? { ...product, ...nextProduct } : product
+                      ),
+                    }
+                  : trx
+              ),
+            }
+          : g
       ),
-    });
+    }));
   }
 
   function addGroup() {
@@ -453,19 +533,38 @@ export default function ProductAdminPage() {
   }
 
   function addProduct(group: SpeedAccuracyGroup, trxId: string) {
-    const transaction = group.transactions.find((trx) => trx.id === trxId);
+    const groupId = group.id;
     const first = productMaster[0];
-    if (!transaction || !first) return;
-    updateTransaction(group, trxId, {
-      products: [
-        ...transaction.products,
-        { id: uid('prd'), product: first.name, article: first.article, category: first.category, qty: 1 },
-      ],
-    });
+    if (!first) return;
+    const ts = getServerNowIso();
+    const addedLine: ProductLine = {
+      id: uid('prd'),
+      product: first.name,
+      article: first.article,
+      category: first.category,
+      qty: 1,
+    };
+    patch((r) => ({
+      ...r,
+      speedGroups: r.speedGroups.map((g) =>
+        g.id === groupId
+          ? {
+              ...g,
+              updatedAt: ts,
+              transactions: g.transactions.map((trx) =>
+                trx.id === trxId
+                  ? { ...trx, updatedAt: ts, products: [...trx.products, addedLine] }
+                  : trx
+              ),
+            }
+          : g
+      ),
+    }));
     triggerHaptic('light');
   }
 
   async function deleteProduct(group: SpeedAccuracyGroup, trxId: string, productId: string) {
+    const groupId = group.id;
     const ok = await confirmDialog({
       title: 'Hapus Produk',
       message: 'Hapus produk ini dari transaksi?',
@@ -473,17 +572,32 @@ export default function ProductAdminPage() {
       tone: 'danger',
     });
     if (!ok) return;
-    const transaction = group.transactions.find((trx) => trx.id === trxId);
-    if (!transaction) return;
     const first = productMaster[0];
-    const nextProducts = transaction.products.filter((product) => product.id !== productId);
-    updateTransaction(group, trxId, {
-      products: nextProducts.length
-        ? nextProducts
-        : first
-          ? [{ id: uid('prd'), product: first.name, article: first.article, category: first.category, qty: 1 }]
-          : [],
-    });
+    const ts = getServerNowIso();
+    patch((r) => ({
+      ...r,
+      speedGroups: r.speedGroups.map((g) =>
+        g.id === groupId
+          ? {
+              ...g,
+              updatedAt: ts,
+              transactions: g.transactions.map((trx) => {
+                if (trx.id !== trxId) return trx;
+                const nextProducts = trx.products.filter((product) => product.id !== productId);
+                return {
+                  ...trx,
+                  updatedAt: ts,
+                  products: nextProducts.length
+                    ? nextProducts
+                    : first
+                      ? [{ id: uid('prd'), product: first.name, article: first.article, category: first.category, qty: 1 }]
+                      : [],
+                };
+              }),
+            }
+          : g
+      ),
+    }));
     showToast('Produk dihapus', 'info', 2000);
   }
 
@@ -508,9 +622,32 @@ export default function ProductAdminPage() {
     });
     if (!ok) return;
     try {
+      const sanitizedGroups: SpeedAccuracyGroup[] = (latestReportRef.current ?? report).speedGroups.map(
+        (group) => ({
+          ...group,
+          timerEnabled: false,
+          roleAssignments: { Cashier: [], Kitchen: [], Beverage: [], Support: [] },
+          transactions: group.transactions.map((trx) => ({
+            ...trx,
+            products: trx.products.map((p) => ({ ...p })),
+            actualTime: '',
+            keterangan: '',
+            gapFinding: '',
+            correction: '',
+            customerName: undefined,
+            cashierCrewId: undefined,
+            cashierCrewName: undefined,
+            lockedByDeviceId: undefined,
+            capturedByDeviceId: undefined,
+            timerStatus: undefined,
+            timerStartedAtMs: undefined,
+            timerAccumulatedMs: undefined,
+          })),
+        })
+      );
       const templateData = {
-        speedGroups: report.speedGroups,
-        productMaster: report.productMaster,
+        speedGroups: sanitizedGroups,
+        productMaster: (latestReportRef.current ?? report).productMaster,
         updatedAt: new Date().toISOString(),
       };
       const serialized = JSON.stringify(templateData);
@@ -530,8 +667,10 @@ export default function ProductAdminPage() {
     if (!report) return;
     setBusyLabel('Membuat Excel pemakaian produk...');
     try {
-      await exportProductUsageExcel(report);
-      showToast('Excel pemakaian produk berhasil didownload', 'success', 2600);
+      const exported = await exportProductUsageExcel(report);
+      if (exported) {
+        showToast('Excel pemakaian produk berhasil didownload', 'success', 2600);
+      }
     } finally {
       setBusyLabel('');
     }

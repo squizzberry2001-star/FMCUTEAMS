@@ -14,11 +14,10 @@ interface GpsEnforcerGuardProps {
 export function isDesktopOrTabletDevice(): boolean {
   if (typeof window === 'undefined') return false;
 
-  // 1. Layar Desktop (lebar >= 1024px)
-  if (window.innerWidth >= 1024) return true;
-
-  // 2. Layar Tablet (lebar >= 600px)
-  if (window.innerWidth >= 600) return true;
+  // 1. Layar Desktop atau Tablet sejati (sisi terpendek >= 600px agar HP landscape tidak membypass GPS guard!)
+  const shortestEdge = Math.min(window.innerWidth, window.innerHeight);
+  if (window.innerWidth >= 1024 && shortestEdge >= 600) return true;
+  if (shortestEdge >= 600) return true;
 
   const ua = navigator.userAgent || '';
   const platform = navigator.platform || '';
@@ -82,6 +81,7 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
   const [isGpsConnected, setIsGpsConnected] = useState<boolean>(() => isInitiallyConnected());
   const [isRequesting, setIsRequesting] = useState<boolean>(false);
   const [permissionDenied, setPermissionDenied] = useState<boolean>(false);
+  const [gpsTimeoutMsg, setGpsTimeoutMsg] = useState<string>('');
   const [platform, setPlatform] = useState<'ios' | 'android' | 'other'>('other');
   const isMountedRef = useRef<boolean>(true);
 
@@ -105,6 +105,7 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
         setIsGpsConnected(true);
         setIsRequesting(false);
         setPermissionDenied(false);
+        setGpsTimeoutMsg('');
       }
       initSilentBackgroundPositioning();
     }
@@ -124,7 +125,13 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
         }
         setIsGpsConnected(false);
         setPermissionDenied(true);
+        setGpsTimeoutMsg('');
       }
+    } else if (err && (err.code === 2 || err.code === 3)) {
+      // POSITION_UNAVAILABLE (2) atau TIMEOUT (3) saat indoor/gedung: tampilkan pesan jelas agar tidak tampak hang
+      setGpsTimeoutMsg(
+        'Sinyal GPS belum tertangkap (mungkin di dalam ruangan/mall). Pastikan GPS HP menyala, dekati area terbuka/jendela, lalu ketuk Coba Lagi.'
+      );
     }
   }, []);
 
@@ -136,6 +143,7 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
 
     setIsRequesting(true);
     setPermissionDenied(false);
+    setGpsTimeoutMsg('');
 
     try {
       navigator.geolocation.getCurrentPosition(
@@ -173,15 +181,19 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
 
   useEffect(() => {
     isMountedRef.current = true;
+    let trackedPermStatus: PermissionStatus | null = null;
 
     // 1. Cek Permissions API jika didukung browser
     if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
       navigator.permissions
         .query({ name: 'geolocation' })
         .then((status) => {
+          if (!isMountedRef.current) return;
+          trackedPermStatus = status;
           if (status.state === 'granted') {
             setIsGpsConnected(true);
             setPermissionDenied(false);
+            setGpsTimeoutMsg('');
             sessionStorage.setItem('fmcu_gps_verified', 'true');
             initSilentBackgroundPositioning();
           } else if (status.state === 'denied' && !isDesktopOrTabletDevice()) {
@@ -190,9 +202,11 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
             sessionStorage.removeItem('fmcu_gps_verified');
           }
           status.onchange = () => {
+            if (!isMountedRef.current) return;
             if (status.state === 'granted') {
               setIsGpsConnected(true);
               setPermissionDenied(false);
+              setGpsTimeoutMsg('');
               sessionStorage.setItem('fmcu_gps_verified', 'true');
               initSilentBackgroundPositioning();
             } else if (status.state === 'denied' && !isDesktopOrTabletDevice()) {
@@ -231,6 +245,9 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
 
     return () => {
       isMountedRef.current = false;
+      if (trackedPermStatus) {
+        trackedPermStatus.onchange = null;
+      }
       window.removeEventListener('focus', handleRecheck);
       document.removeEventListener('visibilitychange', handleRecheck);
     };
@@ -300,6 +317,17 @@ export const GpsEnforcerGuard: React.FC<GpsEnforcerGuardProps> = ({ children }) 
                 </>
               )}
             </p>
+          </div>
+        )}
+
+        {/* Petunjuk Jika Sinyal GPS Timeout di Dalam Ruangan / Mall */}
+        {!permissionDenied && gpsTimeoutMsg && (
+          <div className="w-full bg-sky-50 border border-sky-200 rounded-2xl p-3.5 text-left mb-6 space-y-1.5 animate-in fade-in">
+            <div className="flex items-center gap-2 text-sky-900 font-black text-xs">
+              <AlertCircle className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>Sinyal GPS Indoor Belum Tertangkap</span>
+            </div>
+            <p className="text-[11px] text-sky-800 leading-relaxed">{gpsTimeoutMsg}</p>
           </div>
         )}
 

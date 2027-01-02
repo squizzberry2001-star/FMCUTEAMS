@@ -363,9 +363,17 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
         showOrder: activePoints.length > 1,
       });
 
+      const esc = (s: unknown) =>
+        String(s ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+
       const labelIcon = L.divIcon({
         className: 'fmcu-detail-pin-label',
-        html: `<div style="transform:translate(-50%,5px);pointer-events:none;background:${isNso ? '#78350F' : 'rgba(15,23,42,0.92)'};color:${isNso ? '#FEF3C7' : '#fff'};font-size:8px;font-weight:800;padding:1px 5px;border-radius:4px;max-width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;border:1px solid ${isNso ? '#FBBF24' : 'rgba(255,255,255,0.25)'};box-shadow:0 2px 5px rgba(0,0,0,0.25);">${isNso ? '★ NSO • ' : ''}${shortLabel}</div>`,
+        html: `<div style="transform:translate(-50%,5px);pointer-events:none;background:${isNso ? '#78350F' : 'rgba(15,23,42,0.92)'};color:${isNso ? '#FEF3C7' : '#fff'};font-size:8px;font-weight:800;padding:1px 5px;border-radius:4px;max-width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;border:1px solid ${isNso ? '#FBBF24' : 'rgba(255,255,255,0.25)'};box-shadow:0 2px 5px rgba(0,0,0,0.25);">${isNso ? '★ NSO • ' : ''}${esc(shortLabel)}</div>`,
         iconSize: [0, 0],
         iconAnchor: [0, 0],
       });
@@ -377,9 +385,9 @@ export const AgendaDetailView: React.FC<AgendaDetailViewProps> = ({
         .bindPopup(
           `<div style="font-family:system-ui,sans-serif;font-size:11px;">
             <span style="display:inline-block;margin-bottom:2px;font-size:9px;font-weight:900;padding:1px 5px;border-radius:4px;background:${isNso ? '#FEF3C7' : '#ECFDF5'};color:${isNso ? '#92400E' : '#047857'};">${isNso ? '★ NSO Toko Baru' : '🏬 Visit Toko'}</span><br/>
-            <strong>Toko ${pt.name}</strong> ${pt.code !== 'FMCU' ? `(#${pt.code})` : ''}<br/>
-            <span style="color:#64748B;font-size:10px;">${pt.address}</span><br/>
-            <span style="color:#0D9488;font-weight:800;font-size:10px;">Lat: ${pt.lat.toFixed(5)}° • Lng: ${pt.lng.toFixed(5)}° • Alt: ${pt.altitude} mdpl</span>
+            <strong>Toko ${esc(pt.name)}</strong> ${pt.code !== 'FMCU' ? `(#${esc(pt.code)})` : ''}<br/>
+            <span style="color:#64748B;font-size:10px;">${esc(pt.address)}</span><br/>
+            <span style="color:#0D9488;font-weight:800;font-size:10px;">Lat: ${pt.lat.toFixed(5)}° • Lng: ${pt.lng.toFixed(5)}° • Alt: ${esc(pt.altitude)} mdpl</span>
           </div>`
         );
     });

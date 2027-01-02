@@ -56,6 +56,8 @@ export function confirmDialog(input: string | ConfirmDialogOptions): Promise<boo
 
 export const ConfirmDialogHost: React.FC = () => {
   const [queue, setQueue] = useState<QueuedConfirm[]>([]);
+  const queueRef = useRef<QueuedConfirm[]>([]);
+  queueRef.current = queue;
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
   const active = queue[0] ?? null;
 
@@ -70,14 +72,11 @@ export const ConfirmDialogHost: React.FC = () => {
   }, []);
 
   const settle = (accepted: boolean) => {
-    setQueue((prev) => {
-      const [head, ...rest] = prev;
-      if (head) {
-        triggerHaptic(accepted ? (head.options.tone === 'danger' ? 'warning' : 'light') : 'light');
-        head.resolve(accepted);
-      }
-      return rest;
-    });
+    const head = queueRef.current[0];
+    if (!head) return;
+    setQueue((prev) => prev.filter((item) => item !== head));
+    triggerHaptic(accepted ? (head.options.tone === 'danger' ? 'warning' : 'light') : 'light');
+    head.resolve(accepted);
   };
 
   useEffect(() => {

@@ -101,14 +101,14 @@ function styleSheet(XLSX: any, worksheet: any) {
   ];
 }
 
-export async function exportProductUsageExcel(report: ReportData) {
-  if (typeof window === 'undefined') return;
+export async function exportProductUsageExcel(report: ReportData): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
   const signerInput = window.prompt('Masukkan nama tanda tangan digital sebelum export XLS:', report.general.facilitator || '');
-  if (signerInput === null) return;
+  if (signerInput === null) return false;
   const signer = signerInput.trim();
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
-  (['Beverage', 'Kitchen'] as ProductCategory[]).forEach((category) => {
+  (['Beverage', 'Kitchen', 'Grocery'] as ProductCategory[]).forEach((category) => {
     const worksheet = XLSX.utils.aoa_to_sheet(buildSheetRows(report, category, signer));
     styleSheet(XLSX, worksheet);
     XLSX.utils.book_append_sheet(workbook, worksheet, category);
@@ -117,4 +117,5 @@ export async function exportProductUsageExcel(report: ReportData) {
   styleSheet(XLSX, leftoverSheet);
   XLSX.utils.book_append_sheet(workbook, leftoverSheet, 'Sisa Produk');
   XLSX.writeFile(workbook, `Reservasi List Penggunaan Produk - ${sanitizeFileName(report.storeName)}.xlsx`);
+  return true;
 }

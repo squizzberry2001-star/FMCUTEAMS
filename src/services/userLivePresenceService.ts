@@ -485,6 +485,8 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
     sessionOpened = getRealNowMs();
   }
 
+  let lastRealGpsFixMs = 0;
+
   const pushCoords = (lat: number, lng: number, accuracyMeters: number) => {
     if (mySessionToken !== presenceSessionToken || !currentTrackingUser) return;
     const now = getRealNowMs();
@@ -536,9 +538,12 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
       return;
     }
 
+    // Track real hardware GPS fix timestamp separately from grace pushes so indoor timeout
+    // expires cleanly after INDOOR_GPS_GRACE_MS (10 min) instead of looping forever!
     // Battery Saver: Reuse fresh cached GPS snapshot (<90s) instead of waking GNSS hardware twice
     const cachedSnap = getLatestSilentGpsSnapshot(forceFresh ? 30_000 : 90_000);
     if (cachedSnap && (cachedSnap.lat !== 0 || cachedSnap.lng !== 0)) {
+      lastRealGpsFixMs = Math.max(lastRealGpsFixMs, cachedSnap.capturedAtMs || getRealNowMs());
       pushCoords(cachedSnap.lat, cachedSnap.lng, cachedSnap.accuracyMeters);
       return;
     }
@@ -546,6 +551,7 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         if (mySessionToken !== presenceSessionToken || !currentTrackingUser) return;
+        lastRealGpsFixMs = getRealNowMs();
         pushCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy || 15);
       },
       (err) => {
@@ -555,19 +561,22 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
         const prev = existing.find((p) => isSamePersonName(p.userName, user.name));
         const recentSnap = getLatestSilentGpsSnapshot(INDOOR_GPS_GRACE_MS);
 
-        // Jika BUKAN ditolak izin (mis. timeout sesaat di dalam gedung/mall) & ada koordinat valid <10 mnt,
-        // pertahankan status GPS aktif agar user tidak hilang dari Live Maps!
+        // Jika BUKAN ditolak izin (mis. timeout sesaat di dalam gedung/mall) & fix GPS NYATA <10 mnt,
+        // pertahankan status GPS aktif agar user tidak hilang sesaat di indoor mall; setelah 10 mnt nyata, matikan!
         const isPermissionDenied = err && err.code === 1;
         if (!isPermissionDenied) {
           if (recentSnap && (recentSnap.lat !== 0 || recentSnap.lng !== 0)) {
-            pushCoords(recentSnap.lat, recentSnap.lng, recentSnap.accuracyMeters);
-            return;
+            const snapAge = now - (recentSnap.capturedAtMs || 0);
+            if (snapAge < INDOOR_GPS_GRACE_MS) {
+              pushCoords(recentSnap.lat, recentSnap.lng, recentSnap.accuracyMeters);
+              return;
+            }
           }
           if (
             prev &&
             (prev.lat !== 0 || prev.lng !== 0) &&
-            prev.lastSeenMs &&
-            now - prev.lastSeenMs < INDOOR_GPS_GRACE_MS
+            lastRealGpsFixMs > 0 &&
+            now - lastRealGpsFixMs < INDOOR_GPS_GRACE_MS
           ) {
             pushCoords(prev.lat, prev.lng, prev.accuracyMeters || 25);
             return;
@@ -612,6 +621,7 @@ export function startLivePresenceHeartbeat(user: User | null | undefined): void 
   unsubscribeSilentGps = subscribeSilentGpsUpdates((snap) => {
     if (typeof document !== 'undefined' && document.hidden) return;
     if (snap.lat === 0 && snap.lng === 0) return;
+    lastRealGpsFixMs = Math.max(lastRealGpsFixMs, snap.capturedAtMs || getRealNowMs());
     const elapsedMs = Date.now() - lastCloudPushAtMs;
     const movedMeters = lastPushedCoords
       ? computeDistanceMeters(lastPushedCoords.lat, lastPushedCoords.lng, snap.lat, snap.lng)

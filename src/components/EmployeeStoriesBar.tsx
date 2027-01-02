@@ -139,27 +139,45 @@ const getTopReactedEmoji = (slides: StorySlide[]): string | null => {
 };
 
 /**
- * Merge two sets of reactions without discarding local or remote reactions
+ * Merge two sets of reactions while keeping at most one emoji per user
+ * and honoring any recent local reaction/un-reaction override for currentUser!
  */
 const mergeStoryReactions = (
-  r1?: Record<string, string[]>,
-  r2?: Record<string, string[]>
+  localReactions?: Record<string, string[]>,
+  remoteReactions?: Record<string, string[]>,
+  currentUserName?: string,
+  localOverride?: { emoji: string | null; atMs: number }
 ): Record<string, string[]> => {
-  const merged: Record<string, Set<string>> = {};
-  [r1, r2].forEach((r) => {
+  // Build user -> emoji map (remote first, then local for recency) so each user has 1 emoji
+  const userToEmoji = new Map<string, { displayName: string; emoji: string }>();
+  const ingest = (r?: Record<string, string[]>) => {
     if (!r) return;
     Object.entries(r).forEach(([emoji, names]) => {
-      if (!merged[emoji]) merged[emoji] = new Set();
-      if (Array.isArray(names)) {
-        names.forEach((n) => {
-          if (n && typeof n === 'string') merged[emoji].add(n);
-        });
-      }
+      if (!Array.isArray(names)) return;
+      names.forEach((n) => {
+        if (!n || typeof n !== 'string') return;
+        const key = n.trim().toLowerCase();
+        if (key) userToEmoji.set(key, { displayName: n, emoji });
+      });
     });
-  });
+  };
+  ingest(remoteReactions);
+  ingest(localReactions);
+
+  // Strictly enforce local user's recent toggle/switch/un-react override so 12s polling never resurrects old emoji
+  if (currentUserName && localOverride && Date.now() - localOverride.atMs < 5 * 60_000) {
+    const meKey = currentUserName.trim().toLowerCase();
+    if (localOverride.emoji) {
+      userToEmoji.set(meKey, { displayName: currentUserName, emoji: localOverride.emoji });
+    } else {
+      userToEmoji.delete(meKey);
+    }
+  }
+
   const res: Record<string, string[]> = {};
-  Object.entries(merged).forEach(([emoji, set]) => {
-    if (set.size > 0) res[emoji] = Array.from(set);
+  userToEmoji.forEach(({ displayName, emoji }) => {
+    if (!res[emoji]) res[emoji] = [];
+    res[emoji].push(displayName);
   });
   return res;
 };
@@ -190,11 +208,15 @@ const compressStoryImage = (file: File): Promise<string> => {
         if (ctx) {
           ctx.drawImage(img, 0, 0, w, h);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+          canvas.width = 0;
+          canvas.height = 0;
           URL.revokeObjectURL(objectUrl);
           resolve(dataUrl);
         } else {
+          canvas.width = 0;
+          canvas.height = 0;
           URL.revokeObjectURL(objectUrl);
-          resolve(objectUrl);
+          reject(new Error('Canvas context unavailable'));
         }
       } catch (err) {
         URL.revokeObjectURL(objectUrl);
@@ -318,11 +340,25 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
                   ...item,
                   ...existing,
                   imageUrl: item.imageUrl || existing.imageUrl,
-                  reactions: mergeStoryReactions(existing.reactions, item.reactions),
+                  reactions: mergeStoryReactions(
+                    existing.reactions,
+                    item.reactions,
+                    currentUserName,
+                    localReactionOverridesRef.current.get(item.id)
+                  ),
                   views: Array.from(new Set([...(existing.views || []), ...(item.views || [])])),
                 });
               } else {
-                map.set(item.id, item);
+                const override = localReactionOverridesRef.current.get(item.id);
+                map.set(
+                  item.id,
+                  override
+                    ? {
+                        ...item,
+                        reactions: mergeStoryReactions(undefined, item.reactions, currentUserName, override),
+                      }
+                    : item
+                );
               }
             });
 
@@ -475,11 +511,25 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
     }
   }, [viewedStoryIds, userViewedStorageKey]);
 
+  // 60-second clock tick so 24-hour story quota & expiration update live without page reload
+  const [storyClockMs, setStoryClockMs] = useState<number>(() => Date.now());
+  const localReactionOverridesRef = useRef<Map<string, { emoji: string | null; atMs: number }>>(new Map());
+  const isUploadModalOpenRef = useRef<boolean>(false);
+  const isMountedStoriesRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedStoriesRef.current = true;
+    const t = setInterval(() => setStoryClockMs(Date.now()), 60_000);
+    return () => {
+      isMountedStoriesRef.current = false;
+      clearInterval(t);
+    };
+  }, []);
+
   // Active stories (within 24h)
   const activeStories = React.useMemo(() => {
-    const nowMs = Date.now();
-    return stories.filter((s) => isStoryActive24h(s, nowMs));
-  }, [stories]);
+    return stories.filter((s) => isStoryActive24h(s, storyClockMs));
+  }, [stories, storyClockMs]);
 
   // Own active stories (within last 24h) sorted chronologically (Slide 1 -> Slide 2 -> Slide 3)
   const myActiveStories = React.useMemo(
@@ -668,6 +718,10 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
     setIsCameraStreamActive(false);
   };
 
+  useEffect(() => {
+    isUploadModalOpenRef.current = showUploadModal;
+  }, [showUploadModal]);
+
   // Start live camera stream inside the Full-Screen Story Modal
   const startLiveCamera = async (facing: 'environment' | 'user' = cameraFacingMode) => {
     stopCameraStream();
@@ -687,6 +741,11 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
         },
         audio: false,
       });
+      // Prevent camera hardware leak if user closed the modal or unmounted while getUserMedia was pending
+      if (!isMountedStoriesRef.current || !isUploadModalOpenRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       mediaStreamRef.current = stream;
       setIsCameraStreamActive(true);
       if (videoRef.current) {
@@ -806,14 +865,14 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
 
   // Auto-advance progress bar in viewer (6 seconds per slide)
   useEffect(() => {
-    if (activeViewerGroupIdx === null || !currentSlide || isPaused || showViewersList) return;
+    if (activeViewerGroupIdx === null || !currentSlide || isPaused || showViewersList || showReactorsList) return;
 
     const interval = setInterval(() => {
       setSlideProgress((prev) => Math.min(100, prev + 2)); // 50 ticks * 120ms = 6000ms
     }, 120);
 
     return () => clearInterval(interval);
-  }, [activeViewerGroupIdx, activeSlideIdx, currentSlide, isPaused, showViewersList]);
+  }, [activeViewerGroupIdx, activeSlideIdx, currentSlide, isPaused, showViewersList, showReactorsList]);
 
   // Trigger next slide when progress reaches 100% (outside state updater to prevent double firing)
   useEffect(() => {
@@ -1108,6 +1167,11 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
       cleanedReactions[emoji] = [...(cleanedReactions[emoji] || []), currentUserName];
     }
 
+    localReactionOverridesRef.current.set(currentSlide.id, {
+      emoji: alreadyPickedThisEmoji ? null : emoji,
+      atMs: Date.now(),
+    });
+
     setStories((prev) => {
       const next = prev.map((slide) => {
         if (slide.id !== currentSlide.id) return slide;
@@ -1174,6 +1238,7 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
   // Publish Story & Upload to Google Drive Folder (1IjruNS9pl5llP4k1VAlRNUhAvIEGql1a) via Google Apps Script
   const handlePublishStory = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isUploadingToGDrive) return;
     if (myActiveStories.length >= MAX_STORIES_PER_DAY) {
       setUploadError(
         `Anda sudah mencapai batas maksimal ${MAX_STORIES_PER_DAY}x upload story dalam 24 jam!`
@@ -1189,7 +1254,7 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
     const nowMs = Date.now();
     const autoFallback = buildAutoAgendaCaption();
     const newStory: StorySlide = {
-      id: `story-${nowMs}`,
+      id: `story-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
       userId: currentUserId,
       userName: currentUserName,
       userRole: currentUserRole,
@@ -1644,7 +1709,7 @@ export const EmployeeStoriesBar: React.FC<EmployeeStoriesBarProps> = ({
               <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/70 via-black/25 to-transparent pointer-events-none" />
 
               {/* Viewers List Popover (when clicking Eye icon on own story) */}
-              {activeViewerGroupIdx === -1 && showViewersList && (
+              {(activeViewerGroupIdx === -1 || (currentUser?.isAdmin && !currentUser?.isExecutiveViewer)) && showViewersList && (
                 <div
                   onClick={(e) => e.stopPropagation()}
                   className="absolute top-3 right-3 z-30 w-64 rounded-2xl bg-slate-900/95 backdrop-blur-md border border-white/15 p-3 text-white shadow-xl space-y-2"

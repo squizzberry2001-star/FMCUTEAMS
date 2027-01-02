@@ -16,7 +16,12 @@ async function waitForFrame() {
 }
 
 function safeFileName(fileName: string) {
-  return fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+  const cleaned = String(fileName || 'Regional Bestie NSO Report')
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = cleaned || 'Regional Bestie NSO Report';
+  return base.endsWith('.pdf') ? base : `${base}.pdf`;
 }
 
 function extractCssUrls(bgValue: string): string[] {

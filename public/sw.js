@@ -92,7 +92,16 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => caches.match('/index.html'))
+        .catch(() =>
+          caches.match('/index.html').then(
+            (cached) =>
+              cached ||
+              new Response(
+                '<!doctype html><html><body style="font-family:sans-serif;padding:24px;text-align:center;"><h3>Koneksi Internet Terputus</h3><p>Silakan periksa jaringan Anda lalu muat ulang halaman.</p></body></html>',
+                { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+              )
+          )
+        )
     );
     return;
   }
@@ -134,7 +143,11 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResponse;
         })
-        .catch(() => caches.match(event.request));
+        .catch(() =>
+          caches.match(event.request).then(
+            (cached) => cached || new Response('', { status: 504, statusText: 'Offline' })
+          )
+        );
     })
   );
 });
