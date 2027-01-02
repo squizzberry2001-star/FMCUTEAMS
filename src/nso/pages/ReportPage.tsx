@@ -1,20 +1,32 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowLeft, Download, Loader2, Pencil } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  CloudUpload,
+  Download,
+  ExternalLink,
+  Loader2,
+  Pencil,
+  Share2,
+} from 'lucide-react';
 import { NsoLink as Link, useParams, useSearchParams } from '@nso/routerShim';
 import { CoffeePopup } from '@nso/components/CoffeePopup';
 import { ReportPreview } from '@nso/components/ReportPreview';
 import { getReport } from '@nso/lib/localStore';
-import { loadRemoteReport, subscribeReport } from '@nso/lib/remoteStore';
+import { loadRemoteReport, subscribeReport, uploadNsoPdfToDrive } from '@nso/lib/remoteStore';
 import { ReportData } from '@nso/lib/types';
-import { exportReportToPdf } from '@nso/lib/pdfExport';
+import { exportReportToPdfBlob, triggerPdfBlobDownload } from '@nso/lib/pdfExport';
 import { syncCrewDependentRows } from '@nso/lib/reportDefaults';
 import { notifyMonitoringSheetNsoExport } from '../../services/monitoringSheetSyncService';
 import { showToast } from '../../components/common/ToastHost';
 import { triggerHaptic } from '../../utils/haptics';
 
 const COFFEE_SEEN_KEY = 'nso_coffee_popup_seen_v1';
+
+type BusyMode = '' | 'download' | 'share' | 'drive';
 
 export default function ReportPage() {
   const [showCoffeePopup, setShowCoffeePopup] = useState<boolean>(() => {
@@ -31,11 +43,13 @@ export default function ReportPage() {
 
   const [report, setReport] = useState<ReportData | null>(null);
   const [message, setMessage] = useState('Memuat preview laporan...');
-  const [downloading, setDownloading] = useState(false);
+  const [busyMode, setBusyMode] = useState<BusyMode>('');
   const [progressText, setProgressText] = useState('');
   const [progressPercent, setProgressPercent] = useState(0);
   const [exportError, setExportError] = useState('');
-  const downloadingRef = useRef(false);
+  const [savedDriveUrl, setSavedDriveUrl] = useState('');
+  const busyRef = useRef(false);
+  const cachedPdfRef = useRef<{ sig: string; blob: Blob; fileName: string } | null>(null);
 
   const closeCoffeePopup = () => {
     setShowCoffeePopup(false);
@@ -71,33 +85,49 @@ export default function ReportPage() {
   useEffect(() => {
     if (!report) return;
     const unsub = subscribeReport(id, (newData) => {
-      if (downloadingRef.current) return;
+      if (busyRef.current) return;
       const synced = syncCrewDependentRows(newData);
       setReport(synced);
     });
     return unsub;
   }, [id, report?.id]);
 
+  function getPdfCacheSig(r: ReportData) {
+    return `${r.id}|${r.storeName}|${r.updatedAt}|${r.crews.length}|${r.documentationPhotos.length}|${r.layoutCounterPhotos.length}|${r.planogramPhotos.length}`;
+  }
+
+  async function ensurePdfBlob(r: ReportData, progressCap = 98): Promise<{ blob: Blob; fileName: string }> {
+    const sig = getPdfCacheSig(r);
+    if (cachedPdfRef.current && cachedPdfRef.current.sig === sig) {
+      setProgressPercent(progressCap);
+      setProgressText('Menggunakan PDF HD siap pakai...');
+      return { blob: cachedPdfRef.current.blob, fileName: cachedPdfRef.current.fileName };
+    }
+
+    const baseName = `Regional Bestie NSO Report - ${r.storeName}`;
+    const built = await exportReportToPdfBlob(baseName, ({ current, total, stage }) => {
+      setProgressText(stage);
+      if (total > 0) {
+        const pct = Math.min(progressCap, Math.max(10, Math.round((current / total) * progressCap)));
+        setProgressPercent(pct);
+      }
+    });
+    cachedPdfRef.current = { sig, blob: built.blob, fileName: built.fileName };
+    return built;
+  }
+
   async function downloadPdf() {
-    if (!report || downloadingRef.current) return;
-    downloadingRef.current = true;
-    setDownloading(true);
+    if (!report || busyRef.current) return;
+    busyRef.current = true;
+    setBusyMode('download');
     setExportError('');
     setProgressPercent(8);
     setProgressText('Menyiapkan halaman & foto HD...');
     triggerHaptic('light');
     try {
-      await exportReportToPdf(
-        `Regional Bestie NSO Report - ${report.storeName}`,
-        ({ current, total, stage }) => {
-          setProgressText(stage);
-          if (total > 0) {
-            const pct = Math.min(99, Math.max(10, Math.round((current / total) * 100)));
-            setProgressPercent(pct);
-          }
-        }
-      );
+      const { blob, fileName } = await ensurePdfBlob(report, 98);
       setProgressPercent(100);
+      triggerPdfBlobDownload(blob, fileName);
       notifyMonitoringSheetNsoExport(report);
       triggerHaptic('success');
       showToast('PDF laporan NSO HD berhasil didownload', 'success', 2800);
@@ -110,8 +140,92 @@ export default function ReportPage() {
       setExportError(errMsg);
       showToast(errMsg, 'error', 4200);
     } finally {
-      downloadingRef.current = false;
-      setDownloading(false);
+      busyRef.current = false;
+      setBusyMode('');
+      setProgressText('');
+      setProgressPercent(0);
+    }
+  }
+
+  async function sharePdf() {
+    if (!report || busyRef.current) return;
+    busyRef.current = true;
+    setBusyMode('share');
+    setExportError('');
+    setProgressPercent(8);
+    setProgressText('Menyiapkan PDF HD untuk dibagikan...');
+    triggerHaptic('light');
+    try {
+      const { blob, fileName } = await ensurePdfBlob(report, 96);
+      const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+      const nav = navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+
+      if (typeof nav.share === 'function' && typeof nav.canShare === 'function' && nav.canShare({ files: [pdfFile] })) {
+        setProgressPercent(100);
+        setProgressText('Membuka menu Bagikan...');
+        await nav.share({
+          files: [pdfFile],
+          title: `Laporan NSO - FamilyMart ${report.storeName}`,
+          text: `Berikut laporan NSO FamilyMart ${report.storeName} (${report.general.date || '-'}).`,
+        });
+        notifyMonitoringSheetNsoExport(report);
+        triggerHaptic('success');
+        showToast('PDF NSO berhasil dibagikan', 'success', 2500);
+      } else {
+        // Clean desktop fallback: download file immediately so user can drop into WhatsApp Web
+        triggerPdfBlobDownload(blob, fileName);
+        notifyMonitoringSheetNsoExport(report);
+        showToast('Share file langsung tersedia di HP — PDF didownload agar siap dikirim.', 'info', 3800);
+      }
+    } catch (err) {
+      // User cancelling native Share Sheet is not an error
+      if (err instanceof Error && err.name === 'AbortError') return;
+      console.error('Share PDF NSO gagal:', err);
+      const detail = err instanceof Error ? err.message : String(err || '');
+      const errMsg = detail ? `Gagal membagikan PDF: ${detail}` : 'Gagal membagikan PDF.';
+      setExportError(errMsg);
+      showToast(errMsg, 'error', 4000);
+    } finally {
+      busyRef.current = false;
+      setBusyMode('');
+      setProgressText('');
+      setProgressPercent(0);
+    }
+  }
+
+  async function savePdfToDrive() {
+    if (!report || busyRef.current) return;
+    busyRef.current = true;
+    setBusyMode('drive');
+    setExportError('');
+    setProgressPercent(6);
+    setProgressText('Merender PDF HD untuk arsip Google Drive...');
+    triggerHaptic('light');
+    try {
+      const { blob, fileName } = await ensurePdfBlob(report, 75);
+      setProgressPercent(82);
+      setProgressText('Mengunggah PDF NSO ke Google Drive...');
+      const uploaded = await uploadNsoPdfToDrive(blob, fileName, report.id, {
+        maxRetries: 2,
+        onRetry: (attempt, max) =>
+          setProgressText(`Sinyal lambat, mencoba ulang upload Drive (${attempt}/${max})...`),
+      });
+      setProgressPercent(100);
+      setSavedDriveUrl(uploaded.driveUrl);
+      notifyMonitoringSheetNsoExport(report);
+      triggerHaptic('success');
+      showToast('PDF NSO berhasil disimpan ke Google Drive!', 'success', 3200);
+    } catch (err) {
+      console.error('Simpan PDF NSO ke Drive gagal:', err);
+      const detail = err instanceof Error ? err.message : String(err || '');
+      const errMsg = detail || 'Gagal menyimpan PDF NSO ke Google Drive.';
+      setExportError(errMsg);
+      showToast(errMsg, 'error', 4500);
+    } finally {
+      busyRef.current = false;
+      setBusyMode('');
       setProgressText('');
       setProgressPercent(0);
     }
@@ -141,6 +255,8 @@ export default function ReportPage() {
     );
   }
 
+  const isBusy = Boolean(busyMode);
+
   return (
     <main>
       {showCoffeePopup ? <CoffeePopup onClose={closeCoffeePopup} /> : null}
@@ -165,27 +281,48 @@ export default function ReportPage() {
           <div className="nso-rpt-actions">
             {isFromForm ? (
               <Link
-                className="nso-v3-icon-btn compact"
+                className="nso-v3-icon-btn square"
                 href={`/facilitator/${report.id}`}
-                title="Edit Data"
+                title="Edit Data Form"
+                aria-label="Edit Data Form"
               >
-                <Pencil size={13} />
-                <span>Edit</span>
+                <Pencil size={14} />
               </Link>
             ) : null}
             <button
               type="button"
-              className="nso-v3-icon-btn primary compact"
-              disabled={downloading}
-              onClick={downloadPdf}
+              className="nso-v3-icon-btn blue compact"
+              disabled={isBusy}
+              onClick={sharePdf}
+              title="Bagikan PDF langsung (WhatsApp / Share)"
             >
-              {downloading ? <Loader2 size={14} className="ct-spin" /> : <Download size={14} />}
-              <span>{downloading ? `${progressPercent}%` : 'Download PDF'}</span>
+              {busyMode === 'share' ? <Loader2 size={14} className="ct-spin" /> : <Share2 size={14} />}
+              <span>Share</span>
+            </button>
+            <button
+              type="button"
+              className="nso-v3-icon-btn compact"
+              disabled={isBusy}
+              onClick={savePdfToDrive}
+              title="Arsipkan PDF NSO ke Google Drive"
+            >
+              {busyMode === 'drive' ? <Loader2 size={14} className="ct-spin" /> : <CloudUpload size={14} />}
+              <span>Drive</span>
+            </button>
+            <button
+              type="button"
+              className="nso-v3-icon-btn primary compact"
+              disabled={isBusy}
+              onClick={downloadPdf}
+              title="Download file PDF HD"
+            >
+              {busyMode === 'download' ? <Loader2 size={14} className="ct-spin" /> : <Download size={14} />}
+              <span>{busyMode === 'download' ? `${progressPercent}%` : 'PDF'}</span>
             </button>
           </div>
         </div>
 
-        {downloading ? (
+        {isBusy ? (
           <div className="nso-rpt-progress-bar-wrap" role="status" aria-live="polite">
             <div className="nso-rpt-progress-meta">
               <span>{progressText || 'Menyiapkan PDF HD...'}</span>
@@ -197,6 +334,24 @@ export default function ReportPage() {
                 style={{ width: `${Math.max(6, progressPercent)}%` }}
               />
             </div>
+          </div>
+        ) : null}
+
+        {savedDriveUrl && !isBusy ? (
+          <div className="nso-rpt-drive-ok" role="status">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <CheckCircle2 size={15} />
+              <span>PDF NSO tersimpan di Google Drive</span>
+            </span>
+            <a
+              href={savedDriveUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="nso-rpt-drive-link"
+            >
+              <ExternalLink size={12} />
+              <span>Buka Drive</span>
+            </a>
           </div>
         ) : null}
 

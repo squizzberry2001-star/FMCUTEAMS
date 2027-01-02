@@ -3630,6 +3630,15 @@ export default function FacilitatorEditor() {
                     aspect="square"
                     onAdd={(urls) => patch((r) => ({ ...r, documentationPhotos: [...r.documentationPhotos, ...urls] }))}
                     onReplace={(index, url) => patch((r) => ({ ...r, documentationPhotos: r.documentationPhotos.map((item, i) => (i === index ? url : item)) }))}
+                    onMove={(from, to) =>
+                      patch((r) => {
+                        const next = [...r.documentationPhotos];
+                        if (from < 0 || to < 0 || from >= next.length || to >= next.length) return r;
+                        const [moved] = next.splice(from, 1);
+                        next.splice(to, 0, moved);
+                        return { ...r, documentationPhotos: next };
+                      })
+                    }
                     onDelete={(index) =>
                       patch((r) => {
                         const removed = r.documentationPhotos[index];
@@ -3652,6 +3661,15 @@ export default function FacilitatorEditor() {
                     aspect="portrait"
                     onAdd={(urls) => patch((r) => ({ ...r, layoutCounterPhotos: [...r.layoutCounterPhotos, ...urls] }))}
                     onReplace={(index, url) => patch((r) => ({ ...r, layoutCounterPhotos: r.layoutCounterPhotos.map((item, i) => (i === index ? url : item)) }))}
+                    onMove={(from, to) =>
+                      patch((r) => {
+                        const next = [...r.layoutCounterPhotos];
+                        if (from < 0 || to < 0 || from >= next.length || to >= next.length) return r;
+                        const [moved] = next.splice(from, 1);
+                        next.splice(to, 0, moved);
+                        return { ...r, layoutCounterPhotos: next };
+                      })
+                    }
                     onDelete={(index) =>
                       patch((r) => {
                         const removed = r.layoutCounterPhotos[index];
@@ -3674,6 +3692,15 @@ export default function FacilitatorEditor() {
                     aspect="portrait"
                     onAdd={(urls) => patch((r) => ({ ...r, planogramPhotos: [...r.planogramPhotos, ...urls] }))}
                     onReplace={(index, url) => patch((r) => ({ ...r, planogramPhotos: r.planogramPhotos.map((item, i) => (i === index ? url : item)) }))}
+                    onMove={(from, to) =>
+                      patch((r) => {
+                        const next = [...r.planogramPhotos];
+                        if (from < 0 || to < 0 || from >= next.length || to >= next.length) return r;
+                        const [moved] = next.splice(from, 1);
+                        next.splice(to, 0, moved);
+                        return { ...r, planogramPhotos: next };
+                      })
+                    }
                     onDelete={(index) =>
                       patch((r) => {
                         const removed = r.planogramPhotos[index];
@@ -4691,6 +4718,7 @@ const PhotoBucketPanel = memo(function PhotoBucketPanel({
   aspect,
   onAdd,
   onReplace,
+  onMove,
   onDelete
 }: {
   id: string;
@@ -4700,6 +4728,7 @@ const PhotoBucketPanel = memo(function PhotoBucketPanel({
   aspect: 'portrait' | 'square';
   onAdd: (urls: string[]) => void;
   onReplace: (index: number, url: string) => void;
+  onMove?: (from: number, to: number) => void;
   onDelete: (index: number) => void;
 }) {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -4822,6 +4851,40 @@ const PhotoBucketPanel = memo(function PhotoBucketPanel({
                 >
                   <Trash2 size={14} strokeWidth={2.3} />
                 </button>
+
+                {onMove && photos.length > 1 ? (
+                  <div className="nso-v3-photo-reorder-bar">
+                    <div className="nso-v3-photo-order-pill" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="nso-v3-photo-order-btn"
+                        disabled={isSavingThis || index === 0}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          onMove(index, index - 1);
+                        }}
+                        title="Geser foto ke kiri"
+                        aria-label={`Geser foto ${index + 1} ke kiri`}
+                      >
+                        <ChevronLeft size={13} strokeWidth={2.4} />
+                      </button>
+                      <span className="nso-v3-photo-order-num">#{index + 1}</span>
+                      <button
+                        type="button"
+                        className="nso-v3-photo-order-btn"
+                        disabled={isSavingThis || index >= photos.length - 1}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          onMove(index, index + 1);
+                        }}
+                        title="Geser foto ke kanan"
+                        aria-label={`Geser foto ${index + 1} ke kanan`}
+                      >
+                        <ChevronRight size={13} strokeWidth={2.4} />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {isSavingThis ? (
                   <div className="nso-v3-photo-saving">

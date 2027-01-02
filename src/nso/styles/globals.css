@@ -13017,3 +13017,593 @@ table.app-table td {
     animation: none !important;
   }
 }
+
+/* ============================================================================
+   NSO v3 SETTING PRODUK PAGE (Minimalist Corporate White)
+   ============================================================================ */
+.nso-prd-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 18px;
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+}
+
+.nso-prd-master-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nso-prd-master-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nso-prd-master-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  color: #059669;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nso-prd-master-info b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #0f172a;
+  line-height: 1.25;
+}
+
+.nso-prd-master-info span {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #64748b;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nso-prd-quick-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid #f1f5f9;
+}
+
+.nso-prd-quick-actions > * {
+  justify-content: center;
+  width: 100%;
+}
+
+.nso-prd-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nso-prd-step-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.nso-prd-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  color: #047857;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.nso-prd-step-title h2 {
+  margin: 0 !important;
+  font-size: 14.5px !important;
+  font-weight: 800 !important;
+  color: #0f172a;
+  line-height: 1.2;
+}
+
+.nso-prd-step-title > div > span {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  margin-top: 1px;
+}
+
+.nso-prd-group-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.nso-prd-group-pill {
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 13px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #0f172a;
+  display: grid;
+  gap: 3px;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nso-prd-group-pill:hover {
+  border-color: #cbd5e1;
+  background: #ffffff;
+}
+
+.nso-prd-group-pill.active {
+  background: #f0fdf4;
+  border-color: #00a651;
+  box-shadow: 0 0 0 2px rgba(0, 166, 81, 0.14);
+}
+
+.nso-prd-group-pill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nso-prd-group-pill b {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.nso-prd-group-pill small {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nso-prd-count-chip {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.nso-prd-group-pill.active .nso-prd-count-chip {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #047857;
+}
+
+.nso-prd-trx-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.nso-prd-trx-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  overflow: hidden;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.nso-prd-trx-chip.active {
+  background: #eff6ff;
+  border-color: #0072bc;
+  box-shadow: 0 0 0 2px rgba(0, 114, 188, 0.14);
+}
+
+.nso-prd-trx-main {
+  border: 0;
+  background: transparent;
+  padding: 7px 11px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  cursor: pointer;
+}
+
+.nso-prd-trx-main b {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.nso-prd-trx-chip.active .nso-prd-trx-main b {
+  color: #0072bc;
+}
+
+.nso-prd-trx-main small {
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.nso-prd-trx-del {
+  border: 0;
+  border-left: 1px solid #e2e8f0;
+  background: transparent;
+  width: 26px;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.nso-prd-trx-del:hover {
+  background: #fff1f2;
+  color: #e11d48;
+}
+
+.nso-prd-label-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.nso-prd-label-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #475569;
+  white-space: nowrap;
+}
+
+.nso-prd-label-row input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+  outline: none;
+}
+
+.nso-prd-label-row input:focus {
+  border-color: #00a651;
+  box-shadow: 0 0 0 3px rgba(0, 166, 81, 0.12);
+}
+
+.nso-prd-item-list {
+  display: grid;
+  gap: 9px;
+}
+
+.nso-prd-item-row {
+  padding: 10px 11px;
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: grid;
+  gap: 8px;
+}
+
+.nso-prd-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nso-prd-item-badge {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+}
+
+.nso-prd-item-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.nso-prd-qty {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  overflow: hidden;
+  height: 32px;
+}
+
+.nso-prd-qty-btn {
+  width: 28px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: #334155;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.nso-prd-qty-btn:hover:not(:disabled) {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.nso-prd-qty-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.nso-prd-qty input {
+  width: 36px;
+  height: 100%;
+  border: 0;
+  border-left: 1px solid #e2e8f0;
+  border-right: 1px solid #e2e8f0;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #0f172a;
+  background: #ffffff;
+  outline: none;
+}
+
+.nso-prd-select {
+  display: grid;
+  gap: 6px;
+}
+
+.nso-prd-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.nso-prd-search-icon {
+  position: absolute;
+  left: 10px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.nso-prd-search-box input {
+  width: 100%;
+  height: 36px;
+  padding: 0 30px 0 30px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.nso-prd-search-box input:focus {
+  border-color: #00a651;
+  box-shadow: 0 0 0 3px rgba(0, 166, 81, 0.12);
+}
+
+.nso-prd-search-clear {
+  position: absolute;
+  right: 7px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 0;
+  background: #f1f5f9;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.nso-prd-suggestions {
+  display: grid;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+
+.nso-prd-suggestion-item {
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  gap: 1px;
+}
+
+.nso-prd-suggestion-item:hover {
+  background: #f0fdf4;
+}
+
+.nso-prd-suggestion-item b {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.nso-prd-suggestion-item small {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.nso-prd-empty-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: #e11d48;
+}
+
+.nso-prd-native-select {
+  width: 100%;
+  height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.nso-prd-native-select:focus {
+  border-color: #00a651;
+  box-shadow: 0 0 0 3px rgba(0, 166, 81, 0.12);
+}
+
+/* ============================================================================
+   NSO v3 PHOTO REORDER PILL BAR (Evidence Photos)
+   ============================================================================ */
+.nso-v3-photo-reorder-bar {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.nso-v3-photo-order-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #ffffff;
+}
+
+.nso-v3-photo-order-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 120ms ease, transform 90ms ease;
+}
+
+.nso-v3-photo-order-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.nso-v3-photo-order-btn:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+.nso-v3-photo-order-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.nso-v3-photo-order-num {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+/* ReportPage Drive Saved Pill Banner */
+.nso-rpt-drive-ok {
+  max-width: 1040px;
+  margin: 8px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  color: #047857;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.nso-rpt-drive-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #86efac;
+  color: #047857;
+  text-decoration: none;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.nso-rpt-drive-link:hover {
+  background: #dcfce7;
+}

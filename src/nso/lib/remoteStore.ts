@@ -1149,6 +1149,93 @@ export async function uploadMedia(file: File, storeId: string, options?: UploadM
   throw new Error('Sistem penyimpanan Google Drive belum dikonfigurasi.');
 }
 
+export async function uploadNsoPdfToDrive(
+  blob: Blob,
+  fileName: string,
+  storeId: string,
+  options?: UploadMediaOptions
+): Promise<{ driveUrl: string; fileId?: string }> {
+  if (!GOOGLE_SCRIPT_URL || !GOOGLE_SCRIPT_URL.startsWith('https://script.google.com')) {
+    throw new Error('Sistem penyimpanan Google Drive belum dikonfigurasi.');
+  }
+
+  const safeName = (fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`)
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const pdfFile = new File([blob], safeName, { type: 'application/pdf' });
+  const base64Url = await fileToDataUrl(pdfFile);
+  const maxAttempts = Math.max(1, Math.min(3, options?.maxRetries ?? 2));
+  const timeoutMs = Math.max(30_000, options?.timeoutMs ?? 90_000);
+  const payloadBody = JSON.stringify({
+    filename: `${storeId}_${safeName}`,
+    mimeType: 'application/pdf',
+    base64: base64Url,
+  });
+
+  let lastError: Error = new Error('Gagal menyimpan PDF NSO ke Google Drive.');
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      await waitForOnlineBrief();
+      const response = await fetch(GOOGLE_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: payloadBody,
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        const nonRetryable =
+          response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
+        const err = new Error(`Server Drive mengembalikan HTTP ${response.status}.`);
+        if (nonRetryable) throw Object.assign(err, { noRetry: true });
+        throw err;
+      }
+
+      const result = await response.json();
+      const rawUrl = String(result.fileUrl || result.url || result.directUrl || '');
+      const extractedId =
+        String(result.fileId || '') ||
+        (rawUrl.match(/\/d\/([a-zA-Z0-9_-]+)/)?.[1] ?? '') ||
+        (rawUrl.match(/[?&]id=([a-zA-Z0-9_-]+)/)?.[1] ?? '');
+
+      const driveUrl =
+        (rawUrl && !rawUrl.includes('lh3.googleusercontent.com') ? rawUrl : '') ||
+        (extractedId ? `https://drive.google.com/file/d/${extractedId}/view` : '') ||
+        rawUrl;
+
+      if ((result.success || result.status === 'success' || result.status === 'ONLINE') && driveUrl) {
+        return { driveUrl, fileId: extractedId || undefined };
+      }
+
+      throw new Error(result.error || result.message || 'Server Drive tidak mengembalikan link PDF.');
+    } catch (error) {
+      window.clearTimeout(timeoutId);
+      const isAbort = error instanceof Error && error.name === 'AbortError';
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      lastError = new Error(
+        isAbort
+          ? 'Upload PDF ke Google Drive timeout. Coba ulangi saat sinyal stabil.'
+          : rawMsg.includes('Failed to fetch') || rawMsg.includes('NetworkError') || rawMsg.includes('Load failed')
+            ? 'Koneksi ke Google Drive terputus. Periksa jaringan internet.'
+            : rawMsg
+      );
+
+      const noRetry = Boolean((error as { noRetry?: boolean } | null)?.noRetry);
+      if (noRetry || attempt >= maxAttempts) throw lastError;
+
+      options?.onRetry?.(attempt + 1, maxAttempts);
+      await waitMs(1500);
+    }
+  }
+
+  throw lastError;
+}
+
 export async function getPublicStoreByToken(token: string): Promise<ReportData | null> {
   const row = await getRemoteReportByToken(token);
   return row?.report ?? null;

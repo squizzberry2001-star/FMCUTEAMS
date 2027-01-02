@@ -1044,11 +1044,13 @@ function toLightweightThumbUrl(rawUrl?: string): string {
 interface EvidencePhotoCardProps {
   photo: EvidencePhoto;
   index: number;
+  totalCount: number;
   isCa: boolean;
   isVoiceActive: boolean;
   onEditPhoto: (photo: EvidencePhoto, index: number, isCa: boolean) => void;
   onZoomPhoto: (index: number, isCa: boolean) => void;
   onUpdateCaption: (id: string, caption: string, isCa: boolean) => void;
+  onMovePhoto: (index: number, direction: -1 | 1, isCa: boolean) => void;
   onRemovePhoto: (id: string, isCa: boolean, indexDisplay: number) => void;
   onToggleVoice: (voiceKey: string, currentVal: string, onAppend: (val: string) => void) => void;
   registerFlush?: (fn: () => void) => () => void;
@@ -1058,11 +1060,13 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
   ({
     photo,
     index,
+    totalCount,
     isCa,
     isVoiceActive,
     onEditPhoto,
     onZoomPhoto,
     onUpdateCaption,
+    onMovePhoto,
     onRemovePhoto,
     onToggleVoice,
     registerFlush,
@@ -1235,8 +1239,40 @@ const EvidencePhotoCard = React.memo<EvidencePhotoCardProps>(
 
           {/* Keterangan & Actions */}
           <div className="space-y-1.5 mt-2">
-            <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-bold text-slate-500">
-              <span className="truncate">FOTO #{index + 1}</span>
+            <div className="flex items-center justify-between gap-1 text-[9px] sm:text-[10px] font-bold text-slate-500">
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="truncate">FOTO #{index + 1}</span>
+                {totalCount > 1 && (
+                  <div className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 overflow-hidden shrink-0">
+                    <button
+                      type="button"
+                      disabled={index === 0}
+                      onClick={() => {
+                        commitCaptionNow();
+                        onMovePhoto(index, -1, isCa);
+                      }}
+                      className="w-5 h-5 flex items-center justify-center text-slate-600 hover:bg-slate-200/70 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title="Geser foto ke kiri"
+                      aria-label={`Geser foto ${index + 1} ke kiri`}
+                    >
+                      <ChevronLeft className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={index >= totalCount - 1}
+                      onClick={() => {
+                        commitCaptionNow();
+                        onMovePhoto(index, 1, isCa);
+                      }}
+                      className="w-5 h-5 flex items-center justify-center text-slate-600 hover:bg-slate-200/70 border-l border-slate-200 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title="Geser foto ke kanan"
+                      aria-label={`Geser foto ${index + 1} ke kanan`}
+                    >
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
@@ -3956,6 +3992,26 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     });
   }, []);
 
+  const handleMoveEvidencePhoto = useCallback(
+    (index: number, direction: -1 | 1, isCa = false) => {
+      flushAllEditors();
+      commitLocalFormMutation(
+        (prev) => {
+          const sourceList = isCa ? [...(prev.caPhotos || [])] : [...prev.evidencePhotos];
+          const targetIdx = index + direction;
+          if (index < 0 || targetIdx < 0 || index >= sourceList.length || targetIdx >= sourceList.length) {
+            return prev;
+          }
+          const [moved] = sourceList.splice(index, 1);
+          sourceList.splice(targetIdx, 0, moved);
+          return isCa ? { ...prev, caPhotos: sourceList } : { ...prev, evidencePhotos: sourceList };
+        },
+        { persistNow: true, savePhotosNow: true, pushCloudNow: true }
+      );
+    },
+    [commitLocalFormMutation, flushAllEditors]
+  );
+
   // Helper to rotate image base64 on client canvas
   const rotateImageBase64 = (base64Url: string, degrees: number): Promise<string> => {
     return new Promise((resolve) => {
@@ -5344,23 +5400,26 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
 
             {/* Evidence Photo Grid Cards: Memoized lightweight cards (0 lag / 0 OOM while typing) */}
             <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-              {(evidenceSubTab === 'finding' ? formData.evidencePhotos : formData.caPhotos || []).map(
-                (ev, idx) => (
+              {(() => {
+                const activePhotos = evidenceSubTab === 'finding' ? formData.evidencePhotos : formData.caPhotos || [];
+                return activePhotos.map((ev, idx) => (
                   <EvidencePhotoCard
                     key={ev.id || idx}
                     photo={ev}
                     index={idx}
+                    totalCount={activePhotos.length}
                     isCa={evidenceSubTab === 'ca'}
                     isVoiceActive={activeVoiceKey === `ev-${ev.id}`}
                     onEditPhoto={handleOpenEditPhotoModal}
                     onZoomPhoto={handleOpenZoomPhoto}
                     onUpdateCaption={handleUpdateEvidenceCaption}
+                    onMovePhoto={handleMoveEvidencePhoto}
                     onRemovePhoto={handleRemoveEvidencePhoto}
                     onToggleVoice={handleToggleVoiceDictation}
                     registerFlush={registerEditorFlush}
                   />
-                )
-              )}
+                ));
+              })()}
             </div>
 
             {/* Empty State jika belum ada foto bukti */}

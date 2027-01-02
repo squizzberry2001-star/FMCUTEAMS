@@ -441,28 +441,26 @@ async function renderCrispCoverCrop(slot: PhotoOverlaySlot, isMobile: boolean): 
   });
 }
 
-function triggerPdfDownload(pdf: any, safeName: string): void {
-  try {
-    const blob = pdf.output('blob');
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = safeName;
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  } catch {
-    pdf.save(safeName);
-  }
+export function triggerPdfBlobDownload(blob: Blob, fileName: string) {
+  const safeName = safeFileName(fileName);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = safeName;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export async function exportReportToPdf(
+export async function exportReportToPdfBlob(
   fileName: string,
   onProgress?: (info: PdfExportProgress) => void
-): Promise<void> {
-  if (typeof window === 'undefined') return;
+): Promise<{ blob: Blob; fileName: string }> {
+  if (typeof window === 'undefined') {
+    throw new Error('Export PDF hanya tersedia di browser.');
+  }
 
   onProgress?.({ current: 0, total: 1, stage: 'Menyiapkan modul PDF...' });
 
@@ -635,11 +633,22 @@ export async function exportReportToPdf(
     onProgress?.({
       current: pages.length,
       total: pages.length,
-      stage: 'Menyimpan file PDF...',
+      stage: 'Menyelesaikan dokumen PDF...',
     });
 
-    triggerPdfDownload(pdf, safeFileName(fileName));
+    const resolvedName = safeFileName(fileName);
+    const blob = pdf.output('blob');
+    return { blob, fileName: resolvedName };
   } finally {
     document.body.classList.remove('exporting-pdf');
   }
+}
+
+export async function exportReportToPdf(
+  fileName: string,
+  onProgress?: (info: PdfExportProgress) => void
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const { blob, fileName: resolvedName } = await exportReportToPdfBlob(fileName, onProgress);
+  triggerPdfBlobDownload(blob, resolvedName);
 }
