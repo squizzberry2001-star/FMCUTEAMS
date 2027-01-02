@@ -668,7 +668,7 @@ export default function ProductAdminPage() {
         </div>
       </header>
 
-      <div className="nso-v3-container" style={{ display: 'grid', gap: 12, paddingBottom: 32 }}>
+      <div className="nso-v3-container" style={{ paddingBottom: 32 }}>
         {busyLabel ? (
           <div className="nso-v3-crop-status" role="status" aria-live="polite">
             <Loader2 size={14} className="ct-spin" />

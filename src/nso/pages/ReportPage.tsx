@@ -295,9 +295,10 @@ export default function ReportPage() {
               disabled={isBusy}
               onClick={sharePdf}
               title="Bagikan PDF langsung (WhatsApp / Share)"
+              aria-label="Bagikan PDF langsung"
             >
               {busyMode === 'share' ? <Loader2 size={14} className="ct-spin" /> : <Share2 size={14} />}
-              <span>Share</span>
+              <span className="nso-rpt-btn-label">Share</span>
             </button>
             <button
               type="button"
@@ -305,9 +306,10 @@ export default function ReportPage() {
               disabled={isBusy}
               onClick={savePdfToDrive}
               title="Arsipkan PDF NSO ke Google Drive"
+              aria-label="Simpan PDF ke Google Drive"
             >
               {busyMode === 'drive' ? <Loader2 size={14} className="ct-spin" /> : <CloudUpload size={14} />}
-              <span>Drive</span>
+              <span className="nso-rpt-btn-label">Drive</span>
             </button>
             <button
               type="button"
