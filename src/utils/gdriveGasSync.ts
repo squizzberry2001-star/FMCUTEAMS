@@ -232,20 +232,23 @@ export const uploadStoryToGasGDrive = async (
               driveUrl: data.driveUrl || fallbackDriveUrl,
               gdriveSynced: true,
             };
-            const existing = (await fetchActiveStoriesFromGasGDrive()) || [];
+            const existing = await fetchActiveStoriesFromGasGDrive();
+            // Abort cloud overwrite if read failed (null) so we never wipe active stories of other users!
+            if (existing === null) return;
             const updated = [
               lightweightSlide,
               ...existing.filter((s) => s && s.id !== slide.id && !isStoryDeleted(s.id)),
             ];
+            const vaultBody = JSON.stringify({
+              action: 'db_save_collection',
+              collection: 'stories',
+              data: updated,
+            });
             await fetch(GAS_VAULT_API_URL, {
               method: 'POST',
               headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: JSON.stringify({
-                action: 'db_save_collection',
-                collection: 'stories',
-                data: updated,
-              }),
-              keepalive: true,
+              body: vaultBody,
+              keepalive: vaultBody.length < 48_000,
             });
           } catch {
             // ignore
@@ -412,7 +415,8 @@ export const syncStoryReactionToGasGDrive = async (params: {
   // 1. Immediately update Edge Cloud Vault so other devices pick up the reaction in real time
   (async () => {
     try {
-      const existing = (await fetchActiveStoriesFromGasGDrive()) || [];
+      const existing = await fetchActiveStoriesFromGasGDrive();
+      if (existing === null) return;
       const updated = existing.map((s) => {
         if (s.id !== params.storyId) return s;
         let reactions = params.updatedReactions;
@@ -431,15 +435,16 @@ export const syncStoryReactionToGasGDrive = async (params: {
         return { ...s, reactions };
       });
 
+      const bodyStr = JSON.stringify({
+        action: 'db_save_collection',
+        collection: 'stories',
+        data: updated,
+      });
       await fetch(GAS_VAULT_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'db_save_collection',
-          collection: 'stories',
-          data: updated,
-        }),
-        keepalive: true,
+        body: bodyStr,
+        keepalive: bodyStr.length < 48_000,
       });
     } catch {
       // ignore
@@ -523,21 +528,21 @@ export const deleteStoryFromGasGDrive = async (storyId: string): Promise<void> =
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ action: 'db_get_collection', collection: 'stories' }),
-        keepalive: true,
       });
       if (res.ok) {
         const json = await res.json();
         if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
           const updatedStories = json.data.filter((s: any) => s && s.id !== storyId);
+          const saveBody = JSON.stringify({
+            action: 'db_save_collection',
+            collection: 'stories',
+            data: updatedStories,
+          });
           await fetch(GAS_VAULT_API_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-              action: 'db_save_collection',
-              collection: 'stories',
-              data: updatedStories,
-            }),
-            keepalive: true,
+            body: saveBody,
+            keepalive: saveBody.length < 48_000,
           });
         }
       }
@@ -548,34 +553,33 @@ export const deleteStoryFromGasGDrive = async (storyId: string): Promise<void> =
 
   const tombstonePromise = (async () => {
     try {
-      let existingTombstones: any[] = [];
       const delGetRes = await fetch(GAS_VAULT_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ action: 'db_get_collection', collection: 'deleted_stories' }),
-        keepalive: true,
       });
-      if (delGetRes.ok) {
-        const delJson = await delGetRes.json();
-        if (delJson && delJson.status === 'SUCCESS' && Array.isArray(delJson.data)) {
-          existingTombstones = delJson.data;
-        }
+      // Abort write if read failed so we NEVER overwrite existing tombstones with a 1-item array!
+      if (!delGetRes.ok) return;
+      const delJson = await delGetRes.json().catch(() => null);
+      if (!delJson || delJson.status !== 'SUCCESS' || !Array.isArray(delJson.data)) {
+        return;
       }
 
       const updatedTombstones = [
-        ...existingTombstones.filter((t: any) => t && t.id !== storyId),
+        ...delJson.data.filter((t: any) => t && t.id !== storyId),
         { id: storyId, deletedAtMs: Date.now() },
       ].slice(-300);
 
+      const tombBody = JSON.stringify({
+        action: 'db_save_collection',
+        collection: 'deleted_stories',
+        data: updatedTombstones,
+      });
       await fetch(GAS_VAULT_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'db_save_collection',
-          collection: 'deleted_stories',
-          data: updatedTombstones,
-        }),
-        keepalive: true,
+        body: tombBody,
+        keepalive: tombBody.length < 48_000,
       });
     } catch (e) {
       console.warn('Vault tombstone error:', e);

@@ -381,12 +381,15 @@ function handleInstantAgendaNoteWebhook_(payload) {
       }
     }
     if (matchRow !== -1) {
+      if (isRescheduleApproved) {
+        nsoSheet.getRange(matchRow, 2).setValue(date);
+      }
       const nextKet = mergeKeteranganWithAgendaNote_(existingKet, agendaNote);
       nsoSheet.getRange(matchRow, 14).setValue(nextKet);
       stampRealtimeHeader_(nsoSheet, 'nso');
     }
 
-    // Update Rekap Gabungan User col 10 (Keterangan)
+    // Update Rekap Gabungan User col 10 (Keterangan) + Date col 1 bila reschedule disetujui
     const combLast = Math.max(4, combinedSheet.getLastRow());
     if (combLast >= 5) {
       const vals = combinedSheet.getRange(5, 1, combLast - 4, 10).getDisplayValues();
@@ -398,6 +401,9 @@ function handleInstantAgendaNoteWebhook_(payload) {
           vals[i][2] === 'NSO' &&
           ((storeCode !== '-' && cleanStoreCode_(vals[i][3]) === storeCode) || storeNamesMatch_(vals[i][4], storeName))
         ) {
+          if (isRescheduleApproved) {
+            combinedSheet.getRange(5 + i, 1).setValue(date);
+          }
           combinedSheet.getRange(5 + i, 10).setValue(mergeKeteranganWithAgendaNote_(vals[i][9], agendaNote));
           break;
         }
@@ -531,6 +537,8 @@ function handleInstantAttendanceWebhook_(payload) {
   const lastRow = Math.max(4, visitSheet.getLastRow());
   let matchRow = -1;
   let existingRow = null;
+  let placeholderRow = -1;
+  let placeholderValues = null;
   if (lastRow >= 5) {
     const existing = visitSheet.getRange(5, 1, lastRow - 4, 15).getDisplayValues();
     for (let i = 0; i < existing.length; i++) {
@@ -538,22 +546,32 @@ function handleInstantAttendanceWebhook_(payload) {
       const rPic = existing[i][2];
       const rCode = cleanStoreCode_(existing[i][3]);
       const rStore = existing[i][4];
-      if (
-        rDate === date &&
-        picsMatch_(rPic, pic) &&
-        ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName))
-      ) {
-        matchRow = 5 + i;
-        existingRow = existing[i];
-        break;
+      if (rDate === date && picsMatch_(rPic, pic)) {
+        if ((storeCode !== '-' && rCode === storeCode) || storeNamesMatch_(rStore, storeName)) {
+          matchRow = 5 + i;
+          existingRow = existing[i];
+          break;
+        }
+        if (placeholderRow === -1 && /belum ditentukan/i.test(String(rStore || ''))) {
+          placeholderRow = 5 + i;
+          placeholderValues = existing[i];
+        }
       }
     }
+  }
+  if (matchRow === -1 && placeholderRow !== -1) {
+    matchRow = placeholderRow;
+    existingRow = placeholderValues;
   }
 
   const finalIn = actualIn || (existingRow && existingRow[6]) || '-';
   const finalOut = actualOut || (existingRow && existingRow[7]) || '-';
 
   if (matchRow !== -1) {
+    if (placeholderRow === matchRow && storeName && storeName !== '-') {
+      visitSheet.getRange(matchRow, 4).setNumberFormat('@').setValue(storeCode);
+      visitSheet.getRange(matchRow, 5).setValue(storeName);
+    }
     visitSheet.getRange(matchRow, 6, 1, 3).setValues([['Visit Terlaksana', finalIn, finalOut]]);
   } else {
     const targetRow = lastRow + 1;
@@ -1590,11 +1608,23 @@ function fetchMergedVisitReports_() {
 
 function fetchFirestoreNsoDocs_() {
   try {
-    const res = UrlFetchApp.fetch(CONFIG.FIRESTORE_NSO_URL, { muteHttpExceptions: true });
-    if (res.getResponseCode() !== 200) return [];
-    const json = JSON.parse(res.getContentText());
-    const docs = json.documents || [];
-    return docs
+    const allDocs = [];
+    let pageToken = '';
+    for (let page = 0; page < 10; page++) {
+      const url = pageToken
+        ? CONFIG.FIRESTORE_NSO_URL + '&pageToken=' + encodeURIComponent(pageToken)
+        : CONFIG.FIRESTORE_NSO_URL;
+      const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      if (res.getResponseCode() !== 200) break;
+      const json = JSON.parse(res.getContentText());
+      const docs = json.documents || [];
+      for (let i = 0; i < docs.length; i++) {
+        allDocs.push(docs[i]);
+      }
+      pageToken = json.nextPageToken ? String(json.nextPageToken) : '';
+      if (!pageToken) break;
+    }
+    return allDocs
       .map(function (d) {
         const f = d.fields || {};
         const rd = (f.reportData && f.reportData.mapValue && f.reportData.mapValue.fields) || {};
@@ -1936,10 +1966,10 @@ function buildVisitRows_(liveSchedules, appReports, driveIndex, gmailIndex, orig
     const obsCount = (appRep && appRep.observations && appRep.observations.length) || 0;
     const phoCount = (appRep && appRep.evidencePhotos && appRep.evidencePhotos.length) || 0;
     const actualIn = (s.silentAudit && s.silentAudit.manualOverrideIn)
-      ? (s.actualIn || (appRep && appRep.actualIn) || '-')
+      ? (s.actualIn || '-')
       : (s.actualIn || (appRep && appRep.actualIn) || '-');
     const actualOut = (s.silentAudit && s.silentAudit.manualOverrideOut)
-      ? (s.actualOut || (appRep && appRep.actualOut) || '-')
+      ? (s.actualOut || '-')
       : (s.actualOut || (appRep && appRep.actualOut) || '-');
     const prevProof = proofs[date + '|' + normPic_(pic) + '|' + normStoreStrict_(finalStore)] || null;
     const finalPdfUrl = (pdfHit && pdfHit.url) || (appRep && appRep.pdfUrl) || (prevProof && prevProof.pdfUrl) || '';
@@ -2284,11 +2314,12 @@ function buildCombinedRows_(visitRows, nsoRows, nsoPerUser) {
 // ============================================================================
 function writeVisitSheet_(sheet, rows, preservedChecks) {
   if (!sheet) return;
+  // CRITICAL: Abort before clearing if upstream fetch returned 0 rows (prevents wiping sheet during outage!)
+  if (!rows || rows.length === 0) return;
   const oldLast = sheet.getLastRow();
   if (oldLast >= 5) {
     sheet.getRange(5, 1, oldLast - 4, 15).clearContent();
   }
-  if (rows.length === 0) return;
 
   const data = rows.map(function (r, idx) {
     const chkKey = r.date + '|' + normPic_(r.pic) + '|' + normStoreStrict_(r.storeName);
@@ -2313,11 +2344,12 @@ function writeVisitSheet_(sheet, rows, preservedChecks) {
 
 function writeNsoSheet_(sheet, rows, preservedChecks) {
   if (!sheet) return;
+  // CRITICAL: Abort before clearing if upstream fetch returned 0 rows (prevents wiping sheet during outage!)
+  if (!rows || rows.length === 0) return;
   const oldLast = sheet.getLastRow();
   if (oldLast >= 5) {
     sheet.getRange(5, 1, oldLast - 4, 14).clearContent();
   }
-  if (rows.length === 0) return;
 
   const data = rows.map(function (r, idx) {
     const chkKey = r.date + '|' + normStoreStrict_(r.storeName);
@@ -2340,11 +2372,12 @@ function writeNsoSheet_(sheet, rows, preservedChecks) {
 
 function writeCombinedSheet_(sheet, rows) {
   if (!sheet) return;
+  // CRITICAL: Abort before clearing if upstream fetch returned 0 rows (prevents wiping sheet during outage!)
+  if (!rows || rows.length === 0) return;
   const oldLast = sheet.getLastRow();
   if (oldLast >= 5) {
     sheet.getRange(5, 1, oldLast - 4, 10).clearContent();
   }
-  if (rows.length === 0) return;
 
   const data = rows.map(function (r) {
     return [

@@ -152,10 +152,13 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
     }
   }, [selectedDate]);
 
+  const formatLocalYmd = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
   const handlePrevWeek = () => {
     const dt = new Date(currentWeekMonday + 'T12:00:00');
     dt.setDate(dt.getDate() - 7);
-    const prevMon = getMondayOfWeek(dt.toISOString().split('T')[0]);
+    const prevMon = getMondayOfWeek(formatLocalYmd(dt));
     setCurrentWeekMonday(prevMon);
     onSelectDate(prevMon);
   };
@@ -163,7 +166,7 @@ export const DesktopDashboard: React.FC<DesktopDashboardProps> = ({
   const handleNextWeek = () => {
     const dt = new Date(currentWeekMonday + 'T12:00:00');
     dt.setDate(dt.getDate() + 7);
-    const nextMon = getMondayOfWeek(dt.toISOString().split('T')[0]);
+    const nextMon = getMondayOfWeek(formatLocalYmd(dt));
     setCurrentWeekMonday(nextMon);
     onSelectDate(nextMon);
   };

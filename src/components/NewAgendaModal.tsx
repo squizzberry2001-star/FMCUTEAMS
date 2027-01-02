@@ -15,6 +15,7 @@ import {
   getStoresWithOwnership,
   findMasterStoreByCodeOrName
 } from '../data/masterStoresData';
+import { getTodayWibYmd } from '../services/actualAttendanceService';
 
 interface NewAgendaModalProps {
   initialDate?: string;
@@ -30,7 +31,7 @@ export const NewAgendaModal: React.FC<NewAgendaModalProps> = ({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<ScheduleCategory>('VISIT');
   const [date, setDate] = useState(
-    initialDate || new Date().toISOString().split('T')[0]
+    initialDate || getTodayWibYmd()
   );
   const [time, setTime] = useState('08:30');
   const [location, setLocation] = useState('');

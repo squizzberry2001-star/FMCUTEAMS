@@ -484,7 +484,7 @@ export async function checkVisitEmailBackendStatus(
       };
     }
     const json = await res.json();
-    const ready = Boolean(json?.emailSenderReady === true || json?.service === 'FMCU Visit Report - Email Sender');
+    const ready = Boolean(json?.emailSenderReady === true);
     if (!ready) {
       return {
         ok: false,
@@ -1259,19 +1259,21 @@ function isMobileDeviceBrowser(): boolean {
 export async function preparePdfReportAttachment(
   report: VisitReportData,
   cachedPdfBlob?: Blob | null,
-  forceLighterPass = false
+  forceLighterPass: boolean | 'ultralight' = false
 ): Promise<PreparedEmailAttachment> {
   const isMobile = isMobileDeviceBrowser();
+  const isUltraLight = forceLighterPass === 'ultralight';
+  const isLight = Boolean(forceLighterPass);
   const optimizeThresholdBytes = isMobile ? 1.8 * 1024 * 1024 : 4.2 * 1024 * 1024;
   const originalSizeBytes = cachedPdfBlob?.size || 0;
 
-  let blob: Blob | null = forceLighterPass ? null : cachedPdfBlob || null;
+  let blob: Blob | null = isLight ? null : cachedPdfBlob || null;
   let optimizedForEmail = false;
 
   if (!blob || blob.size === 0 || blob.size > optimizeThresholdBytes) {
     try {
-      const firstPassMaxDim = forceLighterPass ? 760 : isMobile ? 920 : 1100;
-      const firstPassQuality = forceLighterPass ? 0.56 : isMobile ? 0.66 : 0.72;
+      const firstPassMaxDim = isUltraLight ? 600 : isLight ? 760 : isMobile ? 920 : 1100;
+      const firstPassQuality = isUltraLight ? 0.44 : isLight ? 0.56 : isMobile ? 0.66 : 0.72;
       const compactDoc = await generatePdfDoc(report, {
         compactForEmail: true,
         maxImageDim: firstPassMaxDim,
@@ -1282,7 +1284,7 @@ export async function preparePdfReportAttachment(
 
       // Jika laporan sangat banyak foto dan masih > 4.5 MB di mobile (atau > 9 MB di desktop), lakukan kompresi tahap 2
       const secondPassLimit = isMobile ? 4.5 * 1024 * 1024 : 9 * 1024 * 1024;
-      if (!forceLighterPass && compactBlob.size > secondPassLimit) {
+      if (!isLight && compactBlob.size > secondPassLimit) {
         const lighterDoc = await generatePdfDoc(report, {
           compactForEmail: true,
           maxImageDim: isMobile ? 740 : 880,
@@ -1542,26 +1544,30 @@ export async function sendVisitReportEmail(params: {
     );
   }
 
-  // Client-side Trial Safety Guard (diperkuat lagi di server GAS)
+  // Client-side Trial Safety Guard (diperkuat lagi di server GAS) + deduplikasi CC terhadap To
   const finalTo = trialMode
     ? [VISIT_EMAIL_TRIAL_RECIPIENT]
     : normalizeEmailList(to);
-  const finalCc = trialMode
+  const finalToLowerSet = new Set(finalTo.map((addr) => addr.toLowerCase()));
+  const rawCc = trialMode
     ? normalizeEmailList(cc).filter(
         (addr) => addr.toLowerCase() === VISIT_EMAIL_TRIAL_RECIPIENT.toLowerCase()
       )
     : normalizeEmailList(cc);
+  const finalCc = rawCc.filter((addr) => !finalToLowerSet.has(addr.toLowerCase()));
 
   if (finalTo.length === 0) {
     throw new Error('Minimal satu alamat penerima (To) yang valid harus diisi.');
   }
 
   // Pastikan di mobile (atau saat lewat Vercel Server Proxy 4.5 MB limit) ukuran PDF lampiran selalu ringkas
+  const VERCEL_PROXY_SAFE_PAYLOAD_BYTES = 4.05 * 1024 * 1024;
   let workingAttachments = [...attachments];
   const tempBlobUrlsToRevoke: string[] = [];
   const isMobile = isMobileDeviceBrowser();
   const pdfIdx = workingAttachments.findIndex((a) => a.id === 'pdf-report');
-  const preSendPdfThreshold = useServerProxy ? 2.6 * 1024 * 1024 : 3.8 * 1024 * 1024;
+  let appliedCompressionLevel: 'normal' | 'light' | 'ultralight' = 'normal';
+  const preSendPdfThreshold = useServerProxy ? 2.4 * 1024 * 1024 : 3.8 * 1024 * 1024;
   if (
     (isMobile || useServerProxy) &&
     pdfIdx >= 0 &&
@@ -1570,6 +1576,7 @@ export async function sendVisitReportEmail(params: {
     onStageChange?.('Mengoptimalkan ukuran PDF agar pengiriman cepat & aman...');
     try {
       const lighterPdf = await preparePdfReportAttachment(report, null, true);
+      appliedCompressionLevel = 'light';
       tempBlobUrlsToRevoke.push(lighterPdf.blobUrl);
       if (lighterPdf.sizeBytes > 0 && lighterPdf.sizeBytes < workingAttachments[pdfIdx].sizeBytes) {
         workingAttachments[pdfIdx] = lighterPdf;
@@ -1658,7 +1665,37 @@ export async function sendVisitReportEmail(params: {
     }
   };
 
-  const payloadString = buildPayloadString(workingAttachments);
+  let payloadString = buildPayloadString(workingAttachments);
+
+  // Pre-check batas body 4.5 MB Vercel Server Proxy: kompres otomatis ke ultra-ringan sebelum mengirim!
+  if (useServerProxy && payloadString.length > VERCEL_PROXY_SAFE_PAYLOAD_BYTES && pdfIdx >= 0) {
+    onStageChange?.('Ukuran lampiran besar — mengompres PDF ekstra ringan agar lolos proxy...');
+    try {
+      const ultraPdf = await preparePdfReportAttachment(report, null, 'ultralight');
+      appliedCompressionLevel = 'ultralight';
+      tempBlobUrlsToRevoke.push(ultraPdf.blobUrl);
+      if (ultraPdf.sizeBytes > 0 && ultraPdf.sizeBytes < workingAttachments[pdfIdx].sizeBytes) {
+        workingAttachments[pdfIdx] = ultraPdf;
+        payloadString = buildPayloadString(workingAttachments);
+      }
+    } catch (e) {
+      console.warn('Pre-send ultra-light PDF compression failed:', e);
+    }
+  }
+
+  if (useServerProxy && payloadString.length > 4.35 * 1024 * 1024) {
+    tempBlobUrlsToRevoke.forEach((u) => {
+      try {
+        URL.revokeObjectURL(u);
+      } catch {}
+    });
+    throw new Error(
+      `Ukuran total paket email (${formatFileSize(
+        payloadString.length
+      )}) masih melebihi batas server proxy (4.3 MB). Coba kurangi jumlah foto atau kirim dari Desktop.`
+    );
+  }
+
   const payloadSizeLabel = formatFileSize(payloadString.length);
   onStageChange?.(
     `Mengirim email (${payloadSizeLabel}) via ${effectiveSenderDisplay}...`
@@ -1669,11 +1706,18 @@ export async function sendVisitReportEmail(params: {
     try {
       json = await postToSelectedBackend(payloadString);
     } catch (firstErr: any) {
-      // Jika gagal karena timeout/upload besar & PDF masih > 1.5 MB, kompres ulang otomatis lalu coba sekali lagi (dengan requestId sama!)
+      // Jika gagal karena timeout/413/jaringan, turun satu tingkat kompresi (normal -> light -> ultralight)
       const pdfIndex = workingAttachments.findIndex((a) => a.id === 'pdf-report');
+      const nextCompression: true | 'ultralight' | null =
+        appliedCompressionLevel === 'normal'
+          ? true
+          : appliedCompressionLevel === 'light'
+          ? 'ultralight'
+          : null;
       const canRetryLighter =
         pdfIndex >= 0 &&
-        workingAttachments[pdfIndex].sizeBytes > 1.5 * 1024 * 1024 &&
+        nextCompression !== null &&
+        workingAttachments[pdfIndex].sizeBytes > 900 * 1024 &&
         (firstErr?.name === 'AbortError' ||
           /PAYLOAD_TOO_LARGE_PROXY|terputus|failed to fetch|load failed|network/i.test(
             String(firstErr?.message || '')
@@ -1684,7 +1728,7 @@ export async function sendVisitReportEmail(params: {
       }
 
       onStageChange?.('Mengompres PDF lebih ringan & mencoba kirim ulang...');
-      const lighterPdf = await preparePdfReportAttachment(report, null, true);
+      const lighterPdf = await preparePdfReportAttachment(report, null, nextCompression);
       tempBlobUrlsToRevoke.push(lighterPdf.blobUrl);
       if (lighterPdf.sizeBytes > 0 && lighterPdf.sizeBytes < workingAttachments[pdfIndex].sizeBytes) {
         workingAttachments[pdfIndex] = lighterPdf;

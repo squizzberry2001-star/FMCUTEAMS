@@ -32,6 +32,7 @@ import {
   normalizeStoreNameForCompare,
 } from '../data/masterStoresData';
 import { resolveAgendaGeoPoints } from '../utils/mapGeoUtils';
+import { getTodayWibYmd } from '../services/actualAttendanceService';
 import {
   getGDriveReportRegistryEntry,
   FMCU_REPORT_GDRIVE_FOLDER_URL,
@@ -96,7 +97,7 @@ export function resolveVisitedStoreReportData(params: {
     matchedMaster?.email ||
     `store.${resolvedName.toLowerCase().replace(/[^a-z0-9]/g, '')}@familymartindonesia.com`;
   const resolvedVisitor = agenda?.pic || currentUserName || 'Auditor FMCU';
-  const resolvedDate = agenda?.date || new Date().toISOString().split('T')[0];
+  const resolvedDate = agenda?.date || getTodayWibYmd();
 
   const registryEntry = getGDriveReportRegistryEntry({
     storeCode: resolvedCode,
@@ -325,7 +326,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
   // 3. Hitung status coverage toko
   const coverageAnalysis = useMemo(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayWibYmd();
 
     const coveredCodes = new Set<string>();
     const coveredNames = new Set<string>();
@@ -431,7 +432,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     });
   }, [coverageAnalysis.storeStatuses, storeFilter, storeSearch]);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayWibYmd();
 
   const getCategoryBadge = (cat: string, dateStr: string, completed?: boolean) => {
     if (completed || (cat === 'VISIT' && dateStr <= todayStr)) {

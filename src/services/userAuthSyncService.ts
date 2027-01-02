@@ -241,21 +241,50 @@ export async function syncUserPasswordOnline(
     }
   }
 
-  // 5. Push ke Google Apps Script Vault (Backup redundansi cloud)
+  // 5. Push ke Google Apps Script Vault (Backup redundansi cloud via read-merge-save db_save_collection;
+  //    JANGAN pernah kirim action: 'db_save_item' ke GAS_VAULT_API_URL karena tidak didukung dan jatuh ke sendReport!)
   try {
-    const gasRes = await fetch(GAS_VAULT_API_URL, {
+    const gasGetRes = await fetch(GAS_VAULT_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
-        action: 'db_save_item',
+        action: 'db_get_collection',
         collection: 'users',
-        item: cloudItem,
       }),
     });
-    if (gasRes.ok) {
-      const gasJson = await gasRes.json().catch(() => null);
-      if (gasJson && gasJson.status === 'SUCCESS') {
-        cloudSynced = true;
+    if (gasGetRes.ok) {
+      const gasGetJson = await gasGetRes.json().catch(() => null);
+      if (gasGetJson && gasGetJson.status === 'SUCCESS' && Array.isArray(gasGetJson.data)) {
+        let replaced = false;
+        const mergedUsers = gasGetJson.data.map((u: any) => {
+          if (
+            u &&
+            (normalizeKey(u.name) === normalizeKey(cloudItem.name) ||
+              (u.id && cloudItem.id && String(u.id) === String(cloudItem.id)))
+          ) {
+            replaced = true;
+            return { ...u, ...cloudItem };
+          }
+          return u;
+        });
+        if (!replaced) {
+          mergedUsers.push(cloudItem);
+        }
+        const gasSaveRes = await fetch(GAS_VAULT_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'db_save_collection',
+            collection: 'users',
+            data: mergedUsers,
+          }),
+        });
+        if (gasSaveRes.ok) {
+          const gasSaveJson = await gasSaveRes.json().catch(() => null);
+          if (gasSaveJson && gasSaveJson.status === 'SUCCESS') {
+            cloudSynced = true;
+          }
+        }
       }
     }
   } catch (err) {

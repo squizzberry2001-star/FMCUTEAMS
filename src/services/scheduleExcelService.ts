@@ -13,6 +13,7 @@ import {
   formatWeekRangeDisplay,
   isGenericStaffRole,
 } from '../utils/scheduleDateUtils';
+import { getTodayWibYmd } from './actualAttendanceService';
 export {
   getMondayOfWeek,
   getFullWeekDays,
@@ -151,8 +152,8 @@ function isValidYmd(y: number, m: number, d: number): boolean {
 export function parseExcelSerialDate(val: any): string | null {
   if (val === undefined || val === null || val === '') return null;
   if (typeof val === 'number' && Number.isFinite(val)) {
-    // Excel 1900 date epoch without local timezone offset shift
-    const utcDays = Math.round(val - 25569);
+    // Excel 1900 date epoch without local timezone offset shift (Math.floor prevents noon+ timestamps rounding to tomorrow!)
+    const utcDays = Math.floor(val + 1e-6) - 25569;
     const d = new Date(utcDays * 86400 * 1000);
     const yyyy = d.getUTCFullYear();
     const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -1659,10 +1660,11 @@ export async function exportScheduleToTemplateExcel(
   const safeSheetName = sheetLabel.slice(0, 31).replace(/[\\/?*[\]]/g, '-');
   XLSX.utils.book_append_sheet(wb, ws, safeSheetName || 'Jadwal FMCU');
 
+  const todayWib = getTodayWibYmd();
   const filename =
     targetUserName === 'ALL'
-      ? `Templete_Jadwal_FMCU_All_Team_${new Date().toISOString().split('T')[0]}.xlsx`
-      : `Templete_Jadwal_${targetUserName.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.xlsx`;
+      ? `Templete_Jadwal_FMCU_All_Team_${todayWib}.xlsx`
+      : `Templete_Jadwal_${targetUserName.replace(/\s+/g, '_')}_${todayWib}.xlsx`;
 
   XLSX.writeFile(wb, filename);
 }

@@ -1,6 +1,7 @@
 import type { jsPDF as JsPDFInstance } from 'jspdf';
 import { VisitReportData, ObservationFinding, EvidencePhoto } from '../types/visitReport';
 import { notifyMonitoringSheetVisitSubmit } from './monitoringSheetSyncService';
+import { getTodayWibYmd } from './actualAttendanceService';
 
 export interface HtmlSlide {
   id: string;
@@ -10,10 +11,43 @@ export interface HtmlSlide {
   skipFooterWatermark?: boolean;
 }
 
-// Cache for loaded base64 assets & short negative cache for broken remote URLs
-const assetCache: Record<string, string> = {};
+// Bounded LRU cache for loaded base64 assets (prevents mobile OOM across multiple PDF renders)
+const MAX_REMOTE_ASSET_CACHE_ENTRIES = 36;
+const assetCache = new Map<string, string>();
 const failedAssetCache = new Map<string, number>();
 const FAILED_ASSET_TTL_MS = 25_000;
+
+function getCachedAsset(key: string): string | undefined {
+  const val = assetCache.get(key);
+  if (val !== undefined) {
+    // Refresh recency for LRU eviction
+    assetCache.delete(key);
+    assetCache.set(key, val);
+  }
+  return val;
+}
+
+function setCachedAsset(key: string, value: string): void {
+  if (!key || !value) return;
+  if (assetCache.has(key)) {
+    assetCache.delete(key);
+  }
+  assetCache.set(key, value);
+  // Count only remote URLs toward eviction cap so tiny local static /assets/ stay warm
+  let remoteCount = 0;
+  for (const k of assetCache.keys()) {
+    if (k.startsWith('http://') || k.startsWith('https://')) remoteCount++;
+  }
+  if (remoteCount > MAX_REMOTE_ASSET_CACHE_ENTRIES) {
+    for (const k of assetCache.keys()) {
+      if (remoteCount <= MAX_REMOTE_ASSET_CACHE_ENTRIES) break;
+      if (k.startsWith('http://') || k.startsWith('https://')) {
+        assetCache.delete(k);
+        remoteCount--;
+      }
+    }
+  }
+}
 
 function extractDriveFileIdFromUrl(url: string): string | null {
   const m1 = url.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]{10,})/);
@@ -189,7 +223,8 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   const resolvedUrl = url.startsWith('http://') || url.startsWith('https://')
     ? upgradeDriveUrlToHd(url)
     : url;
-  if (assetCache[resolvedUrl]) return assetCache[resolvedUrl];
+  const cachedHit = getCachedAsset(resolvedUrl);
+  if (cachedHit) return cachedHit;
 
   // Avoid re-waiting 20+ seconds on a remote URL that just failed moments ago
   const lastFailAt = failedAssetCache.get(resolvedUrl);
@@ -205,7 +240,7 @@ export async function loadImageAsBase64(url: string): Promise<string> {
         const blob = await res.blob();
         const directLocalB64 = await blobToJpegOrPngDataUrl(blob);
         if (directLocalB64 && directLocalB64.startsWith('data:image')) {
-          assetCache[resolvedUrl] = directLocalB64;
+          setCachedAsset(resolvedUrl, directLocalB64);
           return directLocalB64;
         }
       }
@@ -214,7 +249,7 @@ export async function loadImageAsBase64(url: string): Promise<string> {
     }
     const localB64 = await loadImageViaElementAsBase64(resolvedUrl, 5_000);
     if (localB64 && localB64.startsWith('data:image')) {
-      assetCache[resolvedUrl] = localB64;
+      setCachedAsset(resolvedUrl, localB64);
       return localB64;
     }
     return '';
@@ -229,19 +264,19 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   if (isDriveRedirectHost) {
     const proxiedB64 = await fetchUrlViaProxyAsBase64(resolvedUrl, 7_500);
     if (proxiedB64 && proxiedB64.startsWith('data:image')) {
-      assetCache[resolvedUrl] = proxiedB64;
+      setCachedAsset(resolvedUrl, proxiedB64);
       return proxiedB64;
     }
 
     const directB64 = await fetchImageDirectAsBase64(resolvedUrl, 3_500);
     if (directB64 && directB64.startsWith('data:image')) {
-      assetCache[resolvedUrl] = directB64;
+      setCachedAsset(resolvedUrl, directB64);
       return directB64;
     }
 
     const imgB64 = await loadImageViaElementAsBase64(resolvedUrl, 3_500);
     if (imgB64 && imgB64.startsWith('data:image')) {
-      assetCache[resolvedUrl] = imgB64;
+      setCachedAsset(resolvedUrl, imgB64);
       return imgB64;
     }
 
@@ -252,19 +287,19 @@ export async function loadImageAsBase64(url: string): Promise<string> {
   // lh3.googleusercontent.com & other CORS-enabled CDNs: direct edge fetch FIRST -> /api/proxy fallback -> <img> fallback
   const directB64 = await fetchImageDirectAsBase64(resolvedUrl, 4_000);
   if (directB64 && directB64.startsWith('data:image')) {
-    assetCache[resolvedUrl] = directB64;
+    setCachedAsset(resolvedUrl, directB64);
     return directB64;
   }
 
   const proxiedB64 = await fetchUrlViaProxyAsBase64(resolvedUrl, 7_500);
   if (proxiedB64 && proxiedB64.startsWith('data:image')) {
-    assetCache[resolvedUrl] = proxiedB64;
+    setCachedAsset(resolvedUrl, proxiedB64);
     return proxiedB64;
   }
 
   const imgB64 = await loadImageViaElementAsBase64(resolvedUrl, 3_500);
   if (imgB64 && imgB64.startsWith('data:image')) {
-    assetCache[resolvedUrl] = imgB64;
+    setCachedAsset(resolvedUrl, imgB64);
     return imgB64;
   }
 
@@ -2288,11 +2323,8 @@ export interface GDriveSyncResult {
 export function getVerticalQscFileName(report: VisitReportData): string {
   if (!report) return 'Lembar QSC-Fami track-STORE.pdf';
   const cleanStore = String(report.storeName || 'STORE').replace(/[/\\:*?"<>|]/g, ' ').trim();
-  const d = report.visitDate ? new Date(report.visitDate) : new Date();
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  return `Lembar QSC-Fami track-${cleanStore}-${dd}-${mm}-${yyyy}.pdf`;
+  const datePart = formatDateDdMmYyyy(report.visitDate || getTodayWibYmd());
+  return `Lembar QSC-Fami track-${cleanStore}-${datePart}.pdf`;
 }
 
 /**
@@ -2770,7 +2802,7 @@ export function saveGDriveReportRegistryEntry(
       storeCode: report.storeCode || '',
       storeName: report.storeName || '',
       agendaId: report.agendaId,
-      visitDate: report.visitDate || new Date().toISOString().split('T')[0],
+      visitDate: report.visitDate || getTodayWibYmd(),
       visitorName: report.visitorName || '',
       pdfUrl: syncRes?.pdfUrl || FMCU_REPORT_GDRIVE_FOLDER_URL,
       caSpreadsheetUrl: syncRes?.caSpreadsheetUrl || (report as any).caSpreadsheetUrl || report.spreadsheetUrl,

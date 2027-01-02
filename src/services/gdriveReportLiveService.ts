@@ -1,6 +1,7 @@
 import { VisitReportData } from '../types/visitReport';
 import { GAS_VAULT_API_URL } from './cloudScheduleSyncService';
 import { isVisitReportCompatibleWithAgenda } from './crossDeviceVisitSyncService';
+import { formatTimeWib, getTodayWibYmd } from './actualAttendanceService';
 import {
   FMCU_REPORT_GDRIVE_FOLDER_URL,
   getGDriveReportRegistryEntry,
@@ -133,17 +134,27 @@ export function findVerifiedGDriveReport(params: {
     return verifiedItemToMeta(verifiedMatch);
   }
 
-  // 2. Search in live cloudReports (fetched from Google Drive / Cloud Vault)
+  // 2. Search in live cloudReports (ONLY truly submitted or Drive-backed reports — never unfinished drafts!)
   let matchedReport: (VisitReportData & { updatedAtMs?: number }) | null = null;
+  const isBackedInGDrive = (r: VisitReportData & { updatedAtMs?: number }): boolean =>
+    Boolean(
+      r &&
+        (r.status === 'SUBMITTED' ||
+          (r as any).pdfUrl ||
+          (r as any).driveUrl ||
+          r.qscDriveUrl)
+    );
 
   if (cloudReports && cloudReports.length > 0) {
+    const backedReports = cloudReports.filter(isBackedInGDrive);
+
     if (agendaId) {
-      matchedReport = cloudReports.find((r) => r.agendaId === agendaId) || null;
+      matchedReport = backedReports.find((r) => r.agendaId === agendaId) || null;
     }
 
     if (!matchedReport && targetCode && targetCode !== 'STORE') {
       matchedReport =
-        cloudReports.find((r) => {
+        backedReports.find((r) => {
           const rCode = String(r.storeCode || '').toUpperCase().trim();
           if (rCode !== targetCode) return false;
           if (targetDate && r.visitDate) return r.visitDate === targetDate;
@@ -153,7 +164,7 @@ export function findVerifiedGDriveReport(params: {
 
     if (!matchedReport && targetName) {
       matchedReport =
-        cloudReports.find((r) => {
+        backedReports.find((r) => {
           const rName = String(r.storeName || '').toUpperCase().trim();
           if (!rName) return false;
           const isNameMatch = rName === targetName || rName.includes(targetName) || targetName.includes(rName);
@@ -176,15 +187,13 @@ export function findVerifiedGDriveReport(params: {
     const saveTimestamp =
       matchedReport.updatedAtMs ||
       (matchedReport.submittedAt ? new Date(matchedReport.submittedAt).getTime() : 0) ||
-      (matchedReport.visitDate ? new Date(matchedReport.visitDate).getTime() : Date.now());
+      (matchedReport.visitDate ? new Date(`${matchedReport.visitDate}T00:00:00+07:00`).getTime() : Date.now());
 
     const saveDateObj = new Date(saveTimestamp);
-    const hours = String(saveDateObj.getHours()).padStart(2, '0');
-    const minutes = String(saveDateObj.getMinutes()).padStart(2, '0');
     const gdriveSavedDate = `${formatIndonesianDate(
-      saveDateObj.toISOString().split('T')[0],
+      getTodayWibYmd(saveDateObj),
       false
-    )}, ${hours}:${minutes} WIB`;
+    )}, ${formatTimeWib(saveDateObj)}`;
 
     const gdrivePdfUrl =
       (matchedReport as any).pdfUrl ||

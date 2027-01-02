@@ -1,7 +1,7 @@
 import { ActualAttendanceSilentAudit, ScheduleAgenda } from '../types';
 import { isSamePersonName } from '../data/masterStoresData';
 import { resolvePrimaryAgendaGeoPoint } from '../utils/mapGeoUtils';
-import { pushSingleAgendaToCloud } from './cloudScheduleSyncService';
+import { pushSingleAgendaToCloud, loadAgendasFromIdb } from './cloudScheduleSyncService';
 import { notifyMonitoringSheetAttendance } from './monitoringSheetSyncService';
 
 // ============================================================================
@@ -644,16 +644,40 @@ export function hydrateAgendasWithLocalAttendance(
   return agendas.map((item) => {
     const local = map[item.id];
     if (!local) return item;
+
+    const remoteManualIn = Boolean(item.silentAudit?.manualOverrideIn);
+    const localManualIn = Boolean(local.silentAudit?.manualOverrideIn);
+    const remoteManualOut = Boolean(item.silentAudit?.manualOverrideOut);
+    const localManualOut = Boolean(local.silentAudit?.manualOverrideOut);
+
+    // Honor authoritative manual overrides from cloud unless local also carries a manual override
+    const useRemoteIn = remoteManualIn && !localManualIn && Boolean(item.actualIn);
+    const useRemoteOut = remoteManualOut && !localManualOut && Boolean(item.actualOut);
+
     return {
       ...item,
-      actualIn: local.actualIn || item.actualIn,
-      actualOut: local.actualOut || item.actualOut,
-      actualInIso: local.actualInIso || item.actualInIso,
-      actualOutIso: local.actualOutIso || item.actualOutIso,
-      completed: local.completed !== undefined ? local.completed : item.completed,
+      actualIn: useRemoteIn ? item.actualIn : local.actualIn || item.actualIn,
+      actualOut: useRemoteOut ? item.actualOut : local.actualOut || item.actualOut,
+      actualInIso: useRemoteIn ? item.actualInIso : local.actualInIso || item.actualInIso,
+      actualOutIso: useRemoteOut ? item.actualOutIso : local.actualOutIso || item.actualOutIso,
+      completed: local.completed !== undefined ? Boolean(local.completed || item.completed) : item.completed,
       silentAudit: {
         ...(item.silentAudit || {}),
         ...(local.silentAudit || {}),
+        ...(useRemoteIn
+          ? {
+              manualOverrideIn: item.silentAudit?.manualOverrideIn,
+              inTimingStatus: item.silentAudit?.inTimingStatus,
+              lateMinutes: item.silentAudit?.lateMinutes,
+            }
+          : {}),
+        ...(useRemoteOut
+          ? {
+              manualOverrideOut: item.silentAudit?.manualOverrideOut,
+              outTimingStatus: item.silentAudit?.outTimingStatus,
+              earlyOutMinutes: item.silentAudit?.earlyOutMinutes,
+            }
+          : {}),
       },
     };
   });
@@ -671,7 +695,9 @@ function enqueueOfflineAttendanceSync(updatedAgenda: ScheduleAgenda): void {
 }
 
 /**
- * Flush pending offline attendance records to Cloud Server
+ * Flush pending offline attendance records to Cloud Server.
+ * Patches ONLY attendance fields onto the latest known agenda snapshot so newer
+ * kendala / rescheduleRequest edits are never clobbered, and notifies Monitoring Sheet.
  */
 export async function flushOfflineAttendanceQueue(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -682,18 +708,34 @@ export async function flushOfflineAttendanceQueue(): Promise<void> {
     const ids = Object.keys(queue);
     if (ids.length === 0) return;
 
+    const idbSnap = await loadAgendasFromIdb().catch(() => null);
+    const latestById = new Map<string, ScheduleAgenda>();
+    if (idbSnap && Array.isArray(idbSnap.agendas)) {
+      for (const a of idbSnap.agendas) {
+        if (a && a.id) latestById.set(String(a.id), a);
+      }
+    }
+
     for (const id of ids) {
-      const agenda = queue[id];
+      const queuedAgenda = queue[id];
+      const latestBase = latestById.get(String(id)) || queuedAgenda;
       const syncedAgenda: ScheduleAgenda = {
-        ...agenda,
+        ...latestBase,
+        actualIn: queuedAgenda.actualIn || latestBase.actualIn,
+        actualOut: queuedAgenda.actualOut || latestBase.actualOut,
+        actualInIso: queuedAgenda.actualInIso || latestBase.actualInIso,
+        actualOutIso: queuedAgenda.actualOutIso || latestBase.actualOutIso,
+        completed: Boolean(queuedAgenda.completed || latestBase.completed),
         silentAudit: {
-          ...(agenda.silentAudit || {}),
+          ...(latestBase.silentAudit || {}),
+          ...(queuedAgenda.silentAudit || {}),
           syncStatus: 'SYNCED',
           lastSyncedAt: new Date().toISOString(),
         },
       };
       const pushRes = await pushSingleAgendaToCloud(syncedAgenda);
       if (pushRes && pushRes.ok) {
+        notifyMonitoringSheetAttendance(syncedAgenda);
         saveLocalAttendanceEntry(id, {
           actualIn: syncedAgenda.actualIn,
           actualOut: syncedAgenda.actualOut,

@@ -526,6 +526,7 @@ export const App: React.FC = () => {
       }
 
       // Gently patch completion & actual IN/OUT status onto already-displayed agendas
+      // IMPORTANT: Never mark an agenda completed=true from an unfinished DRAFT report!
       setAgendas((prev) => {
         let changed = false;
         const patched = prev.map((a) => {
@@ -533,13 +534,20 @@ export const App: React.FC = () => {
           if (!matchedRep) return a;
           const nextIn = a.actualIn || matchedRep.actualIn;
           const nextOut = a.actualOut || matchedRep.actualOut;
-          if (a.completed && a.actualIn === nextIn && a.actualOut === nextOut) {
+          const isFinalizedReport =
+            matchedRep.status === 'SUBMITTED' || Boolean(matchedRep.actualOut);
+          const nextCompleted = Boolean(a.completed || isFinalizedReport);
+          if (
+            a.completed === nextCompleted &&
+            a.actualIn === nextIn &&
+            a.actualOut === nextOut
+          ) {
             return a;
           }
           changed = true;
           return {
             ...a,
-            completed: true,
+            completed: nextCompleted,
             actualIn: nextIn,
             actualOut: nextOut,
           };
@@ -946,19 +954,28 @@ export const App: React.FC = () => {
       loadAgendasFromIdb().catch(() => null),
     ]);
 
+    const batchIdSet = new Set(newBatch.map((a) => String(a.id)));
+    const deletedIds = getDeletedAgendaIds();
+
     const byId = new Map<string, ScheduleAgenda>();
     if (Array.isArray(cloudExisting)) {
       cloudExisting.forEach((a) => {
-        if (a && a.id) byId.set(String(a.id), a);
+        if (a && a.id && (!deletedIds.has(String(a.id)) || batchIdSet.has(String(a.id)))) {
+          byId.set(String(a.id), a);
+        }
       });
     }
     if (idbSnap && Array.isArray(idbSnap.agendas)) {
       idbSnap.agendas.forEach((a) => {
-        if (a && a.id && !byId.has(String(a.id))) byId.set(String(a.id), a);
+        if (a && a.id && !byId.has(String(a.id)) && (!deletedIds.has(String(a.id)) || batchIdSet.has(String(a.id)))) {
+          byId.set(String(a.id), a);
+        }
       });
     }
     agendas.forEach((a) => {
-      if (a && a.id) byId.set(String(a.id), a);
+      if (a && a.id && (!deletedIds.has(String(a.id)) || batchIdSet.has(String(a.id)))) {
+        byId.set(String(a.id), a);
+      }
     });
     newBatch.forEach((a) => {
       if (a && a.id) byId.set(String(a.id), a);
@@ -989,7 +1006,11 @@ export const App: React.FC = () => {
     const cleanId = String(id);
     const deletedAgenda = agendas.find((a) => String(a.id) === cleanId);
     markAgendaDeletedLocally(cleanId);
-    setAgendas((prev) => prev.filter((a) => String(a.id) !== cleanId));
+    setAgendas((prev) => {
+      const next = prev.filter((a) => String(a.id) !== cleanId);
+      saveAgendasToIdb(next, 'local');
+      return next;
+    });
     if (selectedAgenda && String(selectedAgenda.id) === cleanId) {
       setSelectedAgenda(null);
     }
@@ -1062,19 +1083,33 @@ export const App: React.FC = () => {
       loadAgendasFromIdb().catch(() => null),
     ]);
 
+    const importedIdSet = new Set(importedAgendas.map((a) => String(a.id)));
+    const deletedIds = getDeletedAgendaIds();
+
     const baseById = new Map<string, ScheduleAgenda>();
     if (Array.isArray(cloudExisting)) {
       cloudExisting.forEach((a) => {
-        if (a && a.id) baseById.set(String(a.id), a);
+        if (a && a.id && (!deletedIds.has(String(a.id)) || importedIdSet.has(String(a.id)))) {
+          baseById.set(String(a.id), a);
+        }
       });
     }
     if (idbExisting && Array.isArray(idbExisting.agendas)) {
       idbExisting.agendas.forEach((a) => {
-        if (a && a.id && !baseById.has(String(a.id))) baseById.set(String(a.id), a);
+        if (
+          a &&
+          a.id &&
+          !baseById.has(String(a.id)) &&
+          (!deletedIds.has(String(a.id)) || importedIdSet.has(String(a.id)))
+        ) {
+          baseById.set(String(a.id), a);
+        }
       });
     }
     agendas.forEach((a) => {
-      if (a && a.id) baseById.set(String(a.id), a);
+      if (a && a.id && (!deletedIds.has(String(a.id)) || importedIdSet.has(String(a.id)))) {
+        baseById.set(String(a.id), a);
+      }
     });
 
     // Always auto-merge by exact Tanggal, Bulan & Tahun (YYYY-MM-DD) + PIC so older dates/months/years stay intact

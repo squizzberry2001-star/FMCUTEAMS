@@ -531,6 +531,8 @@ export function clearPendingSchedulesQueue(): void {
   }
 }
 
+const PENDING_SCHEDULE_LOCK_MAX_TTL_MS = 15 * 60_000; // Never lock cloud reads indefinitely (>15 min)
+
 export function isScheduleSyncProtected(): boolean {
   if (isBulkWriteInFlight) return true;
   const now = Date.now();
@@ -548,6 +550,10 @@ export function isScheduleSyncProtected(): boolean {
     // If GAS already succeeded and only D1 is pending while D1 quota is exhausted,
     // GAS is already authoritative — allow normal reads from GAS instead of locking forever!
     if (pending.d1Pending && !pending.gasPending && isD1QuotaExhausted()) {
+      return false;
+    }
+    // Safety cap: if a pending queue is older than 15 minutes, stop freezing cloud reads!
+    if (pending.savedAtMs && now - pending.savedAtMs > PENDING_SCHEDULE_LOCK_MAX_TTL_MS) {
       return false;
     }
     return true;
@@ -571,10 +577,8 @@ export async function flushPendingSchedulesQueue(): Promise<CloudSyncResult | nu
     if (Date.now() - (pending.savedAtMs || 0) < 30_000) {
       return null;
     }
-    // Safety guard: never fire 1,000+ individual D1 POSTs from a huge bulk queue if D1 bulk endpoint is throttled!
-    if (pending.agendas.length > 150) {
-      return null;
-    }
+    // syncSchedulesToD1Delta diffs against live D1 and only upserts changed rows,
+    // so even >150 agendas resolve cleanly without permanent deadlock!
     isFlushingPendingQueue = true;
     try {
       const enriched = pending.agendas.map(enrichAgendaForCloud);
@@ -1415,6 +1419,12 @@ async function cleanGasTombstonesForIds(idsToRestore: Set<string>, replaceAll = 
 }
 
 function scheduleD1DiffSignature(raw: Record<string, any>): string {
+  const rr = raw.rescheduleRequest
+    ? `${raw.rescheduleRequest.status || ''}:${raw.rescheduleRequest.requestedDate || ''}:${raw.rescheduleRequest.requestedTime || ''}:${raw.rescheduleRequest.reason || ''}:${raw.rescheduleRequest.reviewedAt || ''}:${raw.rescheduleRequest.adminNote || ''}`
+    : '';
+  const sa = raw.silentAudit
+    ? `${raw.silentAudit.manualOverrideIn ? 1 : 0}:${raw.silentAudit.manualOverrideOut ? 1 : 0}:${raw.silentAudit.inTimingStatus || ''}:${raw.silentAudit.outTimingStatus || ''}`
+    : '';
   return [
     raw.date || '',
     raw.endDate || '',
@@ -1427,10 +1437,23 @@ function scheduleD1DiffSignature(raw: Record<string, any>): string {
     raw.description || '',
     raw.refStoreCode || raw.storeCode || '',
     raw.refStoreName || raw.storeName || '',
+    raw.storeType || '',
+    raw.storeHead || '',
+    raw.areaManager || '',
+    raw.regionalManager || '',
+    raw.storeEmail || '',
+    raw.priority || '',
     raw.completed ? 1 : 0,
     raw.actualIn || '',
     raw.actualOut || '',
+    raw.actualInIso || '',
+    raw.actualOutIso || '',
     raw.kendala || '',
+    raw.kendalaCategory || '',
+    raw.kendalaReportedAt || '',
+    raw.kendalaReportedBy || '',
+    rr,
+    sa,
   ].join('|');
 }
 
@@ -1555,7 +1578,7 @@ async function syncSchedulesToD1Delta(
     return isCloudRespSuccess(resp);
   });
   const succeeded = results.filter(Boolean).length;
-  return succeeded >= Math.ceil(itemsToUpsert.length * 0.95);
+  return succeeded === itemsToUpsert.length;
 }
 
 /**
@@ -1674,9 +1697,7 @@ export async function pushAllSchedulesToCloud(
         );
         if (cleanUsers) {
           await pushCollectionWithFallback(GAS_VAULT_API_URL, 'users', cleanUsers, {
-            singleItemAction: 'db_save_item',
-            singleItemKey: 'item',
-            concurrency: 4,
+            disablePerItemFallback: true,
             maxDirectCollectionBytes: 2_500_000,
             timeoutMs: 20_000,
           });
@@ -1794,75 +1815,88 @@ export async function pushAllSchedulesToCloud(
   }
 }
 
+let gasScheduleRmwQueue: Promise<unknown> = Promise.resolve();
+
+function runSerializedGasScheduleRmw<T>(fn: () => Promise<T>): Promise<T> {
+  const next = gasScheduleRmwQueue.then(fn, fn);
+  gasScheduleRmwQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
 /**
  * SAFE single-schedule upsert on GAS Vault using read-merge-save (`db_save_collection`)
- * with strict anti-wipe guards.
+ * with strict anti-wipe guards and serialized in-process RMW mutex.
  *
  * CRITICAL: NEVER call GAS `action: 'db_save_schedule'`! On large (>2 MB) schedules collections,
  * GAS `db_save_schedule` can reset the entire schedules collection to a 1-row array.
  */
 async function safeUpsertSingleScheduleInGas(enriched: Record<string, any>): Promise<boolean> {
-  try {
-    const [getRes, idbSnap] = await Promise.all([
-      postCloudEndpoint(
-        GAS_VAULT_API_URL,
-        { action: 'db_get_collection', collection: 'schedules' },
-        { timeoutMs: 25_000, retries: 1 }
-      ),
-      loadAgendasFromIdb().catch(() => null),
-    ]);
+  return runSerializedGasScheduleRmw(async () => {
+    try {
+      const [getRes, idbSnap] = await Promise.all([
+        postCloudEndpoint(
+          GAS_VAULT_API_URL,
+          { action: 'db_get_collection', collection: 'schedules' },
+          { timeoutMs: 25_000, retries: 1 }
+        ),
+        loadAgendasFromIdb().catch(() => null),
+      ]);
 
-    if (!isCloudRespSuccess(getRes) || !Array.isArray(getRes.data)) {
-      console.warn('[FMCU CloudSync] Aborting GAS single-schedule upsert: failed to read live collection.');
-      return false;
-    }
-
-    const existing = getRes.data;
-    const localKnownCount = Array.isArray(idbSnap?.agendas) ? idbSnap.agendas.length : 0;
-
-    // Anti-wipe guard: NEVER save if GAS returned an unexpectedly tiny/corrupt array vs known local history
-    if (existing.length === 0 && localKnownCount > 1) {
-      console.warn('[FMCU CloudSync] Aborting GAS single-schedule upsert: empty remote read vs local count', localKnownCount);
-      return false;
-    }
-    if (localKnownCount >= 10 && existing.length < Math.floor(localKnownCount * 0.5)) {
-      console.warn(
-        `[FMCU CloudSync] Aborting GAS single-schedule upsert: remote (${existing.length}) < 50% of local (${localKnownCount}).`
-      );
-      return false;
-    }
-
-    const targetId = String(enriched.id);
-    let replaced = false;
-    const merged = existing.map((item: any) => {
-      if (item && String(item.id) === targetId) {
-        replaced = true;
-        return enriched;
+      if (!isCloudRespSuccess(getRes) || !Array.isArray(getRes.data)) {
+        console.warn('[FMCU CloudSync] Aborting GAS single-schedule upsert: failed to read live collection.');
+        return false;
       }
-      return item;
-    });
-    if (!replaced) {
-      merged.push(enriched);
-    }
 
-    if (merged.length < existing.length) {
+      const existing = getRes.data;
+      const localKnownCount = Array.isArray(idbSnap?.agendas) ? idbSnap.agendas.length : 0;
+
+      // Anti-wipe guard: NEVER save if GAS returned an unexpectedly tiny/corrupt array vs known local history
+      if (existing.length === 0 && localKnownCount > 1) {
+        console.warn('[FMCU CloudSync] Aborting GAS single-schedule upsert: empty remote read vs local count', localKnownCount);
+        return false;
+      }
+      if (localKnownCount >= 10 && existing.length < Math.floor(localKnownCount * 0.5)) {
+        console.warn(
+          `[FMCU CloudSync] Aborting GAS single-schedule upsert: remote (${existing.length}) < 50% of local (${localKnownCount}).`
+        );
+        return false;
+      }
+
+      const targetId = String(enriched.id);
+      let replaced = false;
+      const merged = existing.map((item: any) => {
+        if (item && String(item.id) === targetId) {
+          replaced = true;
+          return enriched;
+        }
+        return item;
+      });
+      if (!replaced) {
+        merged.push(enriched);
+      }
+
+      if (merged.length < existing.length) {
+        return false;
+      }
+
+      const saveRes = await postCloudEndpoint(
+        GAS_VAULT_API_URL,
+        {
+          action: 'db_save_collection',
+          collection: 'schedules',
+          data: merged,
+        },
+        { timeoutMs: 45_000, retries: 1 }
+      );
+      return isCloudRespSuccess(saveRes);
+    } catch (err) {
+      console.warn('[FMCU CloudSync] safeUpsertSingleScheduleInGas warning:', err);
       return false;
     }
-
-    const saveRes = await postCloudEndpoint(
-      GAS_VAULT_API_URL,
-      {
-        action: 'db_save_collection',
-        collection: 'schedules',
-        data: merged,
-      },
-      { timeoutMs: 45_000, retries: 1 }
-    );
-    return isCloudRespSuccess(saveRes);
-  } catch (err) {
-    console.warn('[FMCU CloudSync] safeUpsertSingleScheduleInGas warning:', err);
-    return false;
-  }
+  });
 }
 
 /**
@@ -1870,35 +1904,37 @@ async function safeUpsertSingleScheduleInGas(enriched: Record<string, any>): Pro
  * NEVER calls `db_delete_schedule` (which risks wiping large collections on parse/read errors).
  */
 async function safeDeleteSingleScheduleInGas(cleanId: string): Promise<boolean> {
-  try {
-    const getRes = await postCloudEndpoint(
-      GAS_VAULT_API_URL,
-      { action: 'db_get_collection', collection: 'schedules' },
-      { timeoutMs: 25_000, retries: 1 }
-    );
-    if (!isCloudRespSuccess(getRes) || !Array.isArray(getRes.data) || getRes.data.length === 0) {
+  return runSerializedGasScheduleRmw(async () => {
+    try {
+      const getRes = await postCloudEndpoint(
+        GAS_VAULT_API_URL,
+        { action: 'db_get_collection', collection: 'schedules' },
+        { timeoutMs: 25_000, retries: 1 }
+      );
+      if (!isCloudRespSuccess(getRes) || !Array.isArray(getRes.data) || getRes.data.length === 0) {
+        return false;
+      }
+      const existing = getRes.data;
+      const filtered = existing.filter((item: any) => item && String(item.id) !== cleanId);
+      // Strict guard: only save if exactly the target row(s) were removed
+      if (filtered.length === existing.length || existing.length - filtered.length > 3) {
+        return false;
+      }
+      const saveRes = await postCloudEndpoint(
+        GAS_VAULT_API_URL,
+        {
+          action: 'db_save_collection',
+          collection: 'schedules',
+          data: filtered,
+        },
+        { timeoutMs: 45_000, retries: 1 }
+      );
+      return isCloudRespSuccess(saveRes);
+    } catch (err) {
+      console.warn('[FMCU CloudSync] safeDeleteSingleScheduleInGas warning:', err);
       return false;
     }
-    const existing = getRes.data;
-    const filtered = existing.filter((item: any) => item && String(item.id) !== cleanId);
-    // Strict guard: only save if exactly the target row(s) were removed
-    if (filtered.length === existing.length || existing.length - filtered.length > 3) {
-      return false;
-    }
-    const saveRes = await postCloudEndpoint(
-      GAS_VAULT_API_URL,
-      {
-        action: 'db_save_collection',
-        collection: 'schedules',
-        data: filtered,
-      },
-      { timeoutMs: 45_000, retries: 1 }
-    );
-    return isCloudRespSuccess(saveRes);
-  } catch (err) {
-    console.warn('[FMCU CloudSync] safeDeleteSingleScheduleInGas warning:', err);
-    return false;
-  }
+  });
 }
 
 /**
@@ -1961,9 +1997,9 @@ export async function deleteAgendaFromCloud(agendaId: string): Promise<void> {
   const gasSchedulePromise = safeDeleteSingleScheduleInGas(cleanId);
 
   // 3. Save tombstone to GAS Vault 'deleted_schedules' so all devices/roles pick it up
+  //    CRITICAL: Abort write if db_get_collection fails so we NEVER wipe existing tombstones!
   const tombstonePromise = (async () => {
     try {
-      let existingTombstones: any[] = [];
       const getRes = await postCloudEndpoint(
         GAS_VAULT_API_URL,
         {
@@ -1972,14 +2008,16 @@ export async function deleteAgendaFromCloud(agendaId: string): Promise<void> {
         },
         { timeoutMs: 12_000 }
       );
-      if (isCloudRespSuccess(getRes) && Array.isArray(getRes.data)) {
-        existingTombstones = getRes.data;
+      if (!isCloudRespSuccess(getRes) || !Array.isArray(getRes.data)) {
+        console.warn('[FMCU CloudSync] Aborting deleted_schedules tombstone write: read failed.');
+        return;
       }
       const updated = [
-        ...existingTombstones.filter((t: any) => String(t?.id || t) !== cleanId),
+        ...getRes.data.filter((t: any) => String(t?.id || t) !== cleanId),
         { id: cleanId, deletedAtMs: Date.now() },
       ].slice(-500);
 
+      const estimatedBytes = JSON.stringify(updated).length;
       await postCloudEndpoint(
         GAS_VAULT_API_URL,
         {
@@ -1987,7 +2025,7 @@ export async function deleteAgendaFromCloud(agendaId: string): Promise<void> {
           collection: 'deleted_schedules',
           data: updated,
         },
-        { keepalive: true, timeoutMs: 15_000 }
+        { keepalive: estimatedBytes < 44_000, timeoutMs: 15_000 }
       );
     } catch (e) {
       console.warn('Save deleted_schedules tombstone error:', e);
@@ -2190,11 +2228,11 @@ export async function fetchMasterStoresFromCloud(): Promise<{
 
 async function pushMasterStoresBackupToGas(
   flatItems: Record<string, any>[],
-  chunks: Record<string, any>[],
+  _chunks: Record<string, any>[],
   metaItem: Record<string, any>
 ): Promise<boolean> {
   try {
-    // 1. Try fast single-call collection save first (~250 KB JSON fits easily in Drive)
+    // 1. GAS Vault only supports db_save_collection (never db_save_item, which falls through to sendReport!)
     const directResp = await postCloudEndpoint(
       GAS_VAULT_API_URL,
       {
@@ -2202,36 +2240,18 @@ async function pushMasterStoresBackupToGas(
         collection: MASTER_STORES_COLLECTION,
         data: flatItems,
       },
-      { timeoutMs: 25_000, retries: 1 }
+      { timeoutMs: 30_000, retries: 1 }
     );
 
-    let storesOk = isCloudRespSuccess(directResp);
-
-    // 2. Fallback to bounded chunks only if direct collection save fails
-    if (!storesOk) {
-      const chunkResults = await runWithConcurrency(chunks, 2, async (chunkItem) => {
-        const resp = await postCloudEndpoint(
-          GAS_VAULT_API_URL,
-          {
-            action: 'db_save_item',
-            collection: MASTER_STORES_COLLECTION,
-            item: chunkItem,
-          },
-          { timeoutMs: 25_000, retries: 1 }
-        );
-        return isCloudRespSuccess(resp);
-      });
-      storesOk = chunkResults.every(Boolean);
-    }
-
+    const storesOk = isCloudRespSuccess(directResp);
     if (!storesOk) return false;
 
     const metaResp = await postCloudEndpoint(
       GAS_VAULT_API_URL,
       {
-        action: 'db_save_item',
+        action: 'db_save_collection',
         collection: GAS_MASTER_STORES_META_COLLECTION,
-        item: metaItem,
+        data: [metaItem],
       },
       { timeoutMs: 20_000, retries: 1 }
     );

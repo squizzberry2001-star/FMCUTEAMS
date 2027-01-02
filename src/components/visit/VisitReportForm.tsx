@@ -81,6 +81,7 @@ import {
   getStoresWithOwnership,
   getBestieByStoreCode,
   normalizeStoreNameForCompare,
+  isSamePersonName,
 } from '../../data/masterStoresData';
 import {
   performSilentActualCheckIn,
@@ -2262,14 +2263,16 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     let mounted = true;
 
     // Helper to safely merge remote photos WITHOUT losing local base64/IDB URLs,
-    // newly added local photos, or newer local photo captions!
+    // newly added local photos, or newer local photo captions — while respecting tombstones!
     const mergePhotosSafely = (
       remoteList?: EvidencePhoto[],
       localList: EvidencePhoto[] = [],
       preferLocalText = false
     ): EvidencePhoto[] => {
-      if (!Array.isArray(remoteList) || remoteList.length === 0) return localList;
       const deletedSet = getDeletedPhotoIds(agenda.id);
+      if (!Array.isArray(remoteList) || remoteList.length === 0) {
+        return localList.filter((lp) => lp?.id && !deletedSet.has(lp.id));
+      }
       const localMap = new Map<string, EvidencePhoto>();
       for (const lp of localList) {
         if (lp?.id && !deletedSet.has(lp.id)) localMap.set(lp.id, lp);
@@ -2328,8 +2331,10 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       localList: ObservationFinding[] = [],
       preferLocalText = false
     ): ObservationFinding[] => {
-      if (!Array.isArray(remoteList) || remoteList.length === 0) return localList;
       const deletedObs = getDeletedObsIds(agenda.id);
+      if (!Array.isArray(remoteList) || remoteList.length === 0) {
+        return localList.filter((lo) => lo?.id && !deletedObs.has(lo.id));
+      }
       const localMap = new Map<string, ObservationFinding>();
       for (const lo of localList) {
         if (lo?.id && !deletedObs.has(lo.id)) localMap.set(lo.id, lo);
@@ -2353,6 +2358,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
         if (!lo) {
           merged.push(ro);
         } else {
+          const mergedDeadline = preferLocalText
+            ? lo.deadline || ro.deadline
+            : ro.deadline || lo.deadline;
+          const mergedDeadlineFormatted = mergedDeadline
+            ? formatIndonesianDate(mergedDeadline, false)
+            : '';
           merged.push({
             ...ro,
             title: pickText(lo.title, ro.title),
@@ -2363,7 +2374,8 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
             actionPlan: pickText(lo.actionPlan, ro.actionPlan),
             rootCause: pickText(lo.rootCause, ro.rootCause),
             expectedResult: pickText(lo.expectedResult, ro.expectedResult),
-            deadline: preferLocalText ? lo.deadline || ro.deadline : ro.deadline || lo.deadline,
+            deadline: mergedDeadline,
+            deadlineFormatted: mergedDeadlineFormatted,
           });
         }
       }
@@ -2527,27 +2539,38 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           const blockIdbQscRestore =
             qscDeletedTs > 0 && qscDeletedTs >= Number(mergedFromIdbDraft.updatedAtMs || 0);
 
+          // ONLY restore scalar photo fields from IndexedDB when draft holds '__IDB__' stub!
+          // Never let stale IDB entries resurrect explicitly deleted storeFrontPhoto / QSC photos.
+          const restoreScalarFromIdb = (draftVal?: string, idbVal?: string, blocked = false): string => {
+            if (blocked) return '';
+            if (draftVal === '__IDB__') {
+              return idbVal && idbVal !== '__IDB__' ? idbVal : '';
+            }
+            return draftVal || '';
+          };
+
           const nextState: VisitReportData = {
             ...mergedFromIdbDraft,
-            storeFrontPhoto:
-              cachedPhotos?.storeFrontPhoto && cachedPhotos.storeFrontPhoto !== '__IDB__'
-                ? cachedPhotos.storeFrontPhoto
-                : mergedFromIdbDraft.storeFrontPhoto,
-            qscSheetPhoto: blockIdbQscRestore
-              ? ''
-              : cachedPhotos?.qscSheetPhoto && cachedPhotos.qscSheetPhoto !== '__IDB__'
-              ? cachedPhotos.qscSheetPhoto
-              : mergedFromIdbDraft.qscSheetPhoto,
-            qscSheetTop: blockIdbQscRestore
-              ? ''
-              : cachedPhotos?.qscSheetTop && cachedPhotos.qscSheetTop !== '__IDB__'
-              ? cachedPhotos.qscSheetTop
-              : mergedFromIdbDraft.qscSheetTop,
-            qscSheetBottom: blockIdbQscRestore
-              ? ''
-              : cachedPhotos?.qscSheetBottom && cachedPhotos.qscSheetBottom !== '__IDB__'
-              ? cachedPhotos.qscSheetBottom
-              : mergedFromIdbDraft.qscSheetBottom,
+            storeFrontPhoto: restoreScalarFromIdb(
+              mergedFromIdbDraft.storeFrontPhoto,
+              cachedPhotos?.storeFrontPhoto,
+              false
+            ),
+            qscSheetPhoto: restoreScalarFromIdb(
+              mergedFromIdbDraft.qscSheetPhoto,
+              cachedPhotos?.qscSheetPhoto,
+              blockIdbQscRestore
+            ),
+            qscSheetTop: restoreScalarFromIdb(
+              mergedFromIdbDraft.qscSheetTop,
+              cachedPhotos?.qscSheetTop,
+              blockIdbQscRestore
+            ),
+            qscSheetBottom: restoreScalarFromIdb(
+              mergedFromIdbDraft.qscSheetBottom,
+              cachedPhotos?.qscSheetBottom,
+              blockIdbQscRestore
+            ),
             ...(blockIdbQscRestore ? { qscDeletedAtMs: qscDeletedTs } : {}),
             evidencePhotos: restoredEvidence,
             caPhotos: restoredCa,
@@ -2872,28 +2895,41 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
   }, []);
 
   // Automatic System Actual IN & Exit Detection (Battery-Safe Adaptive GPS Lifecycle)
-  // - High-accuracy GNSS runs ONLY while waiting for today's Actual IN (1-50m)
-  // - Immediately switches to 90s low-power monitor once Actual IN is recorded
-  // - Completely shuts down GPS once both Actual IN and Actual OUT are recorded
+  // - STRICT: Only runs when the logged-in user IS the assigned PIC (never remote-check-in/out colleagues!)
+  // - Reads latest agenda / allAgendas / onUpdateAgenda via refs to avoid stale closures
+  const isAssignedVisitPic = Boolean(
+    user?.name && agenda.pic && isSamePersonName(user.name, agenda.pic)
+  );
+  const canRunVisitAutoGeofence = isAssignedVisitPic && !user?.isExecutiveViewer;
+  const latestAgendaPropRef = useRef<ScheduleAgenda>(agenda);
+  latestAgendaPropRef.current = agenda;
+  const latestAllAgendasRef = useRef<ScheduleAgenda[]>(allAgendas);
+  latestAllAgendasRef.current = allAgendas;
+  const latestOnUpdateAgendaRef = useRef(onUpdateAgenda);
+  latestOnUpdateAgendaRef.current = onUpdateAgenda;
+
   const hasActualInRecorded = Boolean(formData.actualIn || agenda.actualIn);
   const hasActualOutRecorded = Boolean(formData.actualOut || agenda.actualOut);
 
   useEffect(() => {
+    if (!canRunVisitAutoGeofence) return;
     const todayWib = getTodayWibYmd();
     if (agenda.date && agenda.date !== todayWib) return;
     if (hasActualInRecorded && hasActualOutRecorded) return;
 
     let active = true;
-    const list = allAgendas.length > 0 ? allAgendas : [agenda];
     const releaseGpsWatch = startStoreGeofenceWatch({
       mode: hasActualInRecorded ? 'monitor' : 'checkin',
     });
 
     const evaluateAutoAttendance = async () => {
+      const currentAgenda = latestAgendaPropRef.current;
+      const list =
+        latestAllAgendasRef.current.length > 0 ? latestAllAgendasRef.current : [currentAgenda];
       const latestAgenda: ScheduleAgenda = {
-        ...agenda,
-        actualIn: formDataRef.current?.actualIn || agenda.actualIn,
-        actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+        ...currentAgenda,
+        actualIn: formDataRef.current?.actualIn || currentAgenda.actualIn,
+        actualOut: formDataRef.current?.actualOut || currentAgenda.actualOut,
       };
       const res = await performSilentActualCheckIn(latestAgenda, list);
       if (!active) return;
@@ -2908,11 +2944,12 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       setSystemDetectedTimeStr((prev) => (prev === nextTimeStr ? prev : nextTimeStr));
 
       if (res.recorded && res.withinRadius50m) {
-        if (res.autoClosedPrevStore && onUpdateAgenda) {
-          onUpdateAgenda(res.autoClosedPrevStore);
+        const updateCb = latestOnUpdateAgendaRef.current;
+        if (res.autoClosedPrevStore && updateCb) {
+          updateCb(res.autoClosedPrevStore);
         }
-        if (onUpdateAgenda) {
-          onUpdateAgenda(res.updatedTarget);
+        if (updateCb) {
+          updateCb(res.updatedTarget);
         }
         updateFormDataSynced((prev) => ({
           ...prev,
@@ -2920,8 +2957,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
           actualInSubmitted: true,
         }));
       } else if (res.autoCheckedOutTarget) {
-        if (onUpdateAgenda) {
-          onUpdateAgenda(res.autoCheckedOutTarget);
+        const updateCb = latestOnUpdateAgendaRef.current;
+        if (updateCb) {
+          updateCb(res.autoCheckedOutTarget);
         }
         updateFormDataSynced((prev) => ({
           ...prev,
@@ -2943,17 +2981,19 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       unsubscribe();
       releaseGpsWatch();
     };
-  }, [agenda.id, agenda.date, hasActualInRecorded, hasActualOutRecorded]);
+  }, [agenda.id, agenda.date, canRunVisitAutoGeofence, hasActualInRecorded, hasActualOutRecorded]);
 
   // Automatic System Actual OUT Recording when opening PDF Preview / finishing report
   useEffect(() => {
-    if (!showPreview) return;
+    if (!showPreview || !canRunVisitAutoGeofence) return;
     let active = true;
-    const list = allAgendas.length > 0 ? allAgendas : [agenda];
+    const currentAgenda = latestAgendaPropRef.current;
+    const list =
+      latestAllAgendasRef.current.length > 0 ? latestAllAgendasRef.current : [currentAgenda];
     const latestAgenda: ScheduleAgenda = {
-      ...agenda,
-      actualIn: formDataRef.current?.actualIn || agenda.actualIn,
-      actualOut: formDataRef.current?.actualOut || agenda.actualOut,
+      ...currentAgenda,
+      actualIn: formDataRef.current?.actualIn || currentAgenda.actualIn,
+      actualOut: formDataRef.current?.actualOut || currentAgenda.actualOut,
     };
 
     performSilentActualCheckOut(latestAgenda, list, {
@@ -2966,8 +3006,9 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
       }
       setIsWithin50mRadius(res.withinRadius50m);
       if (res.recorded) {
-        if (onUpdateAgenda) {
-          onUpdateAgenda(res.updatedTarget);
+        const updateCb = latestOnUpdateAgendaRef.current;
+        if (updateCb) {
+          updateCb(res.updatedTarget);
         }
         updateFormDataSynced((prev) => ({
           ...prev,
@@ -2981,7 +3022,7 @@ export const VisitReportForm: React.FC<VisitReportFormProps> = ({
     return () => {
       active = false;
     };
-  }, [showPreview]);
+  }, [showPreview, canRunVisitAutoGeofence]);
 
   // Zero-React-Render Scroll Controller (toggles data-scroll-compact directly on root DOM node -> 0ms React work!)
   const lastScrollYRef = useRef(0);

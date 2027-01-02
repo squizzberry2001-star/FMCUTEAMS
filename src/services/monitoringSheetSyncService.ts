@@ -1,6 +1,7 @@
 import type { VisitReportData } from '../types/visitReport';
 import type { ReportData as NsoReportData } from '../nso/lib/types';
 import type { ScheduleAgenda } from '../types';
+import { getTodayWibYmd } from './actualAttendanceService';
 
 // ============================================================================
 // REALTIME MONITORING SPREADSHEET WEBHOOK CLIENT (FULL CRUD: CREATE/EDIT/DELETE)
@@ -340,22 +341,17 @@ export async function checkMonitoringSheetStatus(
 
 /**
  * Trigger full reconciliation (D1 + Firestore + Drive + Gmail -> Visit Store Bestie) on demand!
+ * Tries server proxy /api/sheets/sync FIRST when no overrideUrl is supplied so setups configured
+ * solely via Vercel Env MONITORING_SHEET_WEBHOOK_URL work seamlessly.
  */
 export async function triggerMonitoringSheetFullSync(
   overrideUrl?: string
 ): Promise<MonitoringSheetFullSyncResult> {
-  const targetUrl = String(overrideUrl || '').trim() || (await loadSharedMonitoringWebhookUrl(true));
-  if (!targetUrl || !isValidMonitoringWebhookUrl(targetUrl)) {
-    return {
-      ok: false,
-      message: 'URL Web App MonitoringAutoSync.gs belum terhubung.',
-    };
-  }
-
+  const explicitOverride = String(overrideUrl || '').trim();
   const payload = { event: 'trigger_full_sync', sentAtIso: new Date().toISOString() };
 
-  // Prefer server proxy /api/sheets/sync (uses server-trusted URL + secret exclusively)
-  if (typeof window !== 'undefined') {
+  // 1. Prefer server proxy /api/sheets/sync when no explicit overrideUrl (uses Vercel Env + Firestore)
+  if (!explicitOverride && typeof window !== 'undefined') {
     try {
       const res = await fetch(`/api/sheets/sync?t=${Date.now()}`, {
         method: 'POST',
@@ -367,15 +363,25 @@ export async function triggerMonitoringSheetFullSync(
         body: JSON.stringify(payload),
       });
       if (res.ok) {
-        const json = await res.json();
+        const json = await res.json().catch(() => null);
         if (json?.ok) {
           return { ok: true, summary: json.result || json.summary, message: json.message };
         }
-        return { ok: false, message: json?.message || 'Gagal menjalankan sync penuh.' };
+        if (json?.configured !== false) {
+          return { ok: false, message: json?.message || 'Gagal menjalankan sync penuh.' };
+        }
       }
     } catch {
-      // fallback direct below
+      // fallback to direct GAS below
     }
+  }
+
+  const targetUrl = explicitOverride || (await loadSharedMonitoringWebhookUrl(true));
+  if (!targetUrl || !isValidMonitoringWebhookUrl(targetUrl)) {
+    return {
+      ok: false,
+      message: 'URL Web App MonitoringAutoSync.gs belum terhubung.',
+    };
   }
 
   try {
@@ -453,7 +459,8 @@ async function sendWebhookOnce(
     });
     if (!res.ok) return false;
     const json = await res.json().catch(() => null);
-    return Boolean(json ? json.status === 'SUCCESS' || json.ok === true : true);
+    // Require valid JSON response (never treat GAS HTML error/login page as success!)
+    return Boolean(json && (json.status === 'SUCCESS' || json.ok === true));
   } catch (err) {
     console.warn('[MonitoringSheetWebhook] Non-blocking sync warning:', err);
     return false;
@@ -589,8 +596,12 @@ export function notifyMonitoringSheetSchedulesSynced(
   });
 }
 
+// Trailing timer map so the final edit inside a 15-second burst still flushes to Monitoring Sheet
+const draftTrailingTimerByAgenda = new Map<string, ReturnType<typeof setTimeout>>();
+
 /**
- * UPDATE DRAFT Form Visit (observasi / foto / waktu di Form Visit) — throttled 15s per agenda!
+ * UPDATE DRAFT Form Visit (observasi / foto / waktu di Form Visit) — throttled 15s per agenda
+ * with trailing flush so the last edit inside a burst is never silently dropped!
  */
 export function notifyMonitoringSheetVisitDraft(report: VisitReportData): void {
   if (!report || !report.agendaId) return;
@@ -602,25 +613,52 @@ export function notifyMonitoringSheetVisitDraft(report: VisitReportData): void {
   const sig = `${report.status || 'DRAFT'}|${obsCount}|${photoCount}|${report.actualIn || ''}|${report.actualOut || ''}|${report.storeCode || ''}|${report.storeName || ''}`;
   const now = Date.now();
   const prev = lastDraftWebhookByAgenda.get(key);
-  if (prev && (prev.sig === sig || now - prev.atMs < DRAFT_WEBHOOK_MIN_INTERVAL_MS)) {
+  if (prev && prev.sig === sig) {
     return;
   }
-  lastDraftWebhookByAgenda.set(key, { atMs: now, sig });
 
-  void postMonitoringWebhook({
-    event: 'visit_draft_updated',
-    agendaId: report.agendaId || '',
-    visitDate: report.visitDate || new Date().toISOString().slice(0, 10),
-    visitorName: report.visitorName || '',
-    storeCode: report.storeCode || '',
-    storeName: report.storeName || '',
-    actualIn: report.actualIn || '',
-    actualOut: report.actualOut || '',
-    obsCount,
-    photoCount,
-    status: report.status || 'DRAFT',
-    sentAtIso: new Date().toISOString(),
-  });
+  const dispatchDraft = (rep: VisitReportData, draftSig: string) => {
+    lastDraftWebhookByAgenda.set(key, { atMs: Date.now(), sig: draftSig });
+    void postMonitoringWebhook({
+      event: 'visit_draft_updated',
+      agendaId: rep.agendaId || '',
+      visitDate: rep.visitDate || getTodayWibYmd(),
+      visitorName: rep.visitorName || '',
+      storeCode: rep.storeCode || '',
+      storeName: rep.storeName || '',
+      actualIn: rep.actualIn || '',
+      actualOut: rep.actualOut || '',
+      obsCount: Array.isArray(rep.observations) ? rep.observations.length : 0,
+      photoCount: Array.isArray(rep.evidencePhotos) ? rep.evidencePhotos.length : 0,
+      status: rep.status || 'DRAFT',
+      sentAtIso: new Date().toISOString(),
+    });
+  };
+
+  if (prev && now - prev.atMs < DRAFT_WEBHOOK_MIN_INTERVAL_MS) {
+    const existingTimer = draftTrailingTimerByAgenda.get(key);
+    if (existingTimer) clearTimeout(existingTimer);
+    const delayMs = Math.max(500, DRAFT_WEBHOOK_MIN_INTERVAL_MS - (now - prev.atMs));
+    const snapshot = { ...report };
+    draftTrailingTimerByAgenda.set(
+      key,
+      setTimeout(() => {
+        draftTrailingTimerByAgenda.delete(key);
+        const curPrev = lastDraftWebhookByAgenda.get(key);
+        if (!curPrev || curPrev.sig !== sig) {
+          dispatchDraft(snapshot, sig);
+        }
+      }, delayMs)
+    );
+    return;
+  }
+
+  const existingTimer = draftTrailingTimerByAgenda.get(key);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    draftTrailingTimerByAgenda.delete(key);
+  }
+  dispatchDraft(report, sig);
 }
 
 /**
@@ -637,7 +675,7 @@ export function notifyMonitoringSheetAgendaNote(
     event: options?.eventType || 'visit_kendala',
     agendaId: agenda.id || '',
     category: agenda.category || 'VISIT',
-    visitDate: agenda.date || new Date().toISOString().slice(0, 10),
+    visitDate: agenda.date || getTodayWibYmd(),
     previousDate: options?.previousDate || '',
     visitorName: agenda.pic || '',
     storeCode: agenda.storeCode || '',
@@ -662,7 +700,7 @@ export function notifyMonitoringSheetAttendance(agenda: ScheduleAgenda): void {
   const payload = {
     event: 'visit_attendance',
     agendaId: agenda.id || '',
-    visitDate: agenda.date || new Date().toISOString().slice(0, 10),
+    visitDate: agenda.date || getTodayWibYmd(),
     visitorName: agenda.pic || '',
     storeCode: agenda.storeCode || '',
     storeName: agenda.storeName || agenda.location || agenda.title || '',
@@ -686,7 +724,7 @@ export function notifyMonitoringSheetVisitSubmit(
   const payload = {
     event: 'visit_submitted',
     agendaId: report.agendaId || '',
-    visitDate: report.visitDate || new Date().toISOString().slice(0, 10),
+    visitDate: report.visitDate || getTodayWibYmd(),
     visitorName: report.visitorName || '',
     storeCode: report.storeCode || '',
     storeName: report.storeName || '',
@@ -718,7 +756,7 @@ export function notifyMonitoringSheetNsoExport(report: NsoReportData, pdfUrl = '
   const payload = {
     event: 'nso_exported',
     reportId: report.id || '',
-    date: report.general?.date || String(report.updatedAt || '').slice(0, 10) || new Date().toISOString().slice(0, 10),
+    date: report.general?.date || String(report.updatedAt || '').slice(0, 10) || getTodayWibYmd(),
     storeCode: report.general?.storeCode || report.storeKey || '',
     storeName: report.storeName || '',
     facilitator: facilitatorList,

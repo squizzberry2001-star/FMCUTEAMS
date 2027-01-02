@@ -21,6 +21,9 @@ function isMeaningful(value: any): boolean {
 
 function escapeXml(value: any): string {
   return String(value === undefined || value === null ? '' : value)
+    // Strip illegal XML 1.0 control characters so Excel never prompts repair/corrupt workbook warning
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -71,16 +74,31 @@ export function stripFormatMarkers(value: any): string {
 export function formatDateId(value: any): string {
   const raw = safeText(value);
   if (!raw || raw === '-') return '';
-  const date = new Date(raw + (raw.includes('T') ? '' : 'T00:00:00'));
-  if (Number.isNaN(date.getTime())) return raw;
   const monthNames = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
   ];
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = monthNames[date.getMonth()] || String(date.getMonth() + 1).padStart(2, '0');
-  const year = String(date.getFullYear());
-  return `${day} ${month} ${year}`;
+  // Strictly parse YYYY-MM-DD or YYYY/MM/DD without timezone shift
+  const ymdMatch = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
+  if (ymdMatch) {
+    const y = Number(ymdMatch[1]);
+    const m = Number(ymdMatch[2]);
+    const d = Number(ymdMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${String(d).padStart(2, '0')} ${monthNames[m - 1]} ${y}`;
+    }
+  }
+  // Parse DD/MM/YYYY or DD-MM-YYYY
+  const dmyMatch = raw.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmyMatch) {
+    const d = Number(dmyMatch[1]);
+    const m = Number(dmyMatch[2]);
+    const y = Number(dmyMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${String(d).padStart(2, '0')} ${monthNames[m - 1]} ${y}`;
+    }
+  }
+  return raw;
 }
 
 export function sanitizeFileName(value: string): string {
@@ -105,7 +123,10 @@ export function collectCAAssignmentRows(report: Partial<VisitReportData>): CaFin
   return observations
     .map((obs) => {
       const finding = stripFormatMarkers(obs.auditFinding || (obs as any).temuan || '');
-      const deadline = safeText(obs.deadlineFormatted || obs.deadline);
+      const rawDeadline = safeText(obs.deadline);
+      const deadline = rawDeadline
+        ? formatDateId(rawDeadline)
+        : safeText(obs.deadlineFormatted);
       return {
         temuan: finding,
         deadline: deadline

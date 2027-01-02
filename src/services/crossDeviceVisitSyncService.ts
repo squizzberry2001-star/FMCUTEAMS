@@ -6,7 +6,7 @@ import {
   inspectD1ErrorPayload,
   clearD1QuotaCooldown,
 } from './cloudScheduleSyncService';
-import { calibrateServerClockFromHeader } from './actualAttendanceService';
+import { calibrateServerClockFromHeader, getTodayWibYmd } from './actualAttendanceService';
 import { notifyMonitoringSheetVisitDraft } from './monitoringSheetSyncService';
 import {
   isSamePersonName,
@@ -441,7 +441,7 @@ async function offloadVisitReportPhotosToGDrive<
     storeCode: report.storeCode || 'STORE',
     storeName: report.storeName || '',
     visitorName: report.visitorName || '',
-    visitDate: report.visitDate || new Date().toISOString().slice(0, 10),
+    visitDate: report.visitDate || getTodayWibYmd(),
   };
 
   const queueScalarField = (
@@ -556,13 +556,19 @@ export const saveVisitPhotosToIdb = async (
     evidencePhotos?: EvidencePhoto[];
     caPhotos?: EvidencePhoto[];
   }
-): Promise<void> => {
+): Promise<boolean> => {
   try {
     const db = await openPhotoDb();
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(payload, key);
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(payload, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    });
   } catch (e) {
     console.warn('IDB Save Warning:', e);
+    return false;
   }
 };
 
@@ -954,14 +960,17 @@ export function cacheVisitReportSafelyToLocal(
     if (hasAnyHeavyPhoto) {
       const nextSig = computeVisitPhotosBinarySignature(report);
       if (lastSavedIdbPhotoSigByKey.get(repKey) !== nextSig) {
-        lastSavedIdbPhotoSigByKey.set(repKey, nextSig);
-        saveVisitPhotosToIdb(repKey, {
+        void saveVisitPhotosToIdb(repKey, {
           storeFrontPhoto: report.storeFrontPhoto,
           qscSheetPhoto: report.qscSheetPhoto,
           qscSheetTop: report.qscSheetTop,
           qscSheetBottom: report.qscSheetBottom,
           evidencePhotos: report.evidencePhotos,
           caPhotos: report.caPhotos,
+        }).then((committed) => {
+          if (committed) {
+            lastSavedIdbPhotoSigByKey.set(repKey, nextSig);
+          }
         });
       }
     }
@@ -975,7 +984,7 @@ export function cacheVisitReportSafelyToLocal(
 /**
  * Boot-time migration: evicts any previously cached multi-megabyte visit reports (>100 KB)
  * from localStorage into IndexedDB so mobile browsers immediately reclaim their 5 MB quota
- * and can persist schedules cleanly.
+ * and can persist schedules cleanly. Awaits IDB tx.oncomplete before stubbing localStorage to '__IDB__'.
  */
 export function purgeBloatedVisitReportsFromLocalStorage(): void {
   if (typeof localStorage === 'undefined') return;
@@ -994,16 +1003,26 @@ export function purgeBloatedVisitReportsFromLocalStorage(): void {
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          saveVisitPhotosToIdb(k, {
+          void saveVisitPhotosToIdb(k, {
             storeFrontPhoto: parsed.storeFrontPhoto,
             qscSheetPhoto: parsed.qscSheetPhoto,
             qscSheetTop: parsed.qscSheetTop,
             qscSheetBottom: parsed.qscSheetBottom,
             evidencePhotos: parsed.evidencePhotos,
             caPhotos: parsed.caPhotos,
+          }).then((committed) => {
+            if (!committed) return;
+            try {
+              const latestRaw = localStorage.getItem(k);
+              // Only stub if entry wasn't replaced with an even newer draft in the meantime
+              if (latestRaw === raw) {
+                const lightStub = buildLightVisitReportStub(parsed);
+                localStorage.setItem(k, JSON.stringify(lightStub));
+              }
+            } catch {
+              // ignore quota error
+            }
           });
-          const lightStub = buildLightVisitReportStub(parsed);
-          localStorage.setItem(k, JSON.stringify(lightStub));
         }
       } catch {
         localStorage.removeItem(k);
@@ -1607,13 +1626,14 @@ export async function pushVisitReportToCloud(report: VisitReportData): Promise<b
 }
 
 /**
- * Fast synchronous-like flush to Cloud during beforeunload / pagehide / tab close
+ * Fast synchronous-like flush to Cloud during beforeunload / pagehide / tab close.
+ * CRITICAL: Only bumps latestPushSeqByAgenda when a keepalive payload ACTUALLY fits (<48 KB)
+ * and gets dispatched. If payload has un-uploaded Base64 photos (>=48 KB), we enqueue a stub
+ * in OFFLINE_VISIT_QUEUE_KEY and let any in-flight pushVisitReportToCloud upload complete!
  */
 export function flushVisitReportImmediate(report: VisitReportData & { updatedAtMs?: number }): void {
   if (!report || !report.agendaId) return;
   const agendaKey = String(report.agendaId);
-  // Advance sequence counter so any older in-flight async photo offload from pushVisitReportToCloud cannot overwrite this newer flush!
-  latestPushSeqByAgenda.set(agendaKey, (latestPushSeqByAgenda.get(agendaKey) || 0) + 1);
   const nowMs = report.updatedAtMs || Date.now();
 
   // Synchronously swap any Base64 photo whose public Drive URL is already cached in memory
@@ -1652,10 +1672,26 @@ export function flushVisitReportImmediate(report: VisitReportData & { updatedAtM
     caPhotos: swapPhotoList(report.caPhotos) || [],
   };
 
-  // Immediate safe local persistence (self-healing localStorage + unlimited IndexedDB visit_drafts!)
-  cacheVisitReportSafelyToLocal(enrichedReport, { skipPhotoIdbWrite: true });
+  // Immediate safe local persistence (including persisting any newly captured heavy photos to IDB!)
+  cacheVisitReportSafelyToLocal(enrichedReport);
 
-  // Send keepalive fetch directly to Cloudflare D1 (never send db_save_item to GAS Vault!)
+  const enqueueForLaterFlush = () => {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const rawQueue = localStorage.getItem(OFFLINE_VISIT_QUEUE_KEY);
+      const queue: Record<string, any> = rawQueue ? JSON.parse(rawQueue) : {};
+      const existingQueued = queue[agendaKey];
+      if (!existingQueued || Number(existingQueued.updatedAtMs || 0) <= nowMs) {
+        queue[agendaKey] = buildLightVisitReportStub(enrichedReport);
+        localStorage.setItem(OFFLINE_VISIT_QUEUE_KEY, JSON.stringify(queue));
+      }
+    } catch {
+      // ignore quota error
+    }
+  };
+
+  // Send keepalive fetch directly to Cloudflare D1 ONLY when payload fits (<48 KB)
+  let dispatchedKeepalive = false;
   if (typeof navigator !== 'undefined' && navigator.onLine && !isD1QuotaExhausted()) {
     try {
       const payloadStr = JSON.stringify({
@@ -1665,6 +1701,8 @@ export function flushVisitReportImmediate(report: VisitReportData & { updatedAtM
       });
 
       if (payloadStr.length < KEEP_ALIVE_MAX_BYTES) {
+        // Only advance sequence counter when keepalive is actually dispatched!
+        latestPushSeqByAgenda.set(agendaKey, (latestPushSeqByAgenda.get(agendaKey) || 0) + 1);
         if (typeof fetch !== 'undefined') {
           fetch(CLOUDFLARE_D1_API_URL, {
             method: 'POST',
@@ -1674,14 +1712,19 @@ export function flushVisitReportImmediate(report: VisitReportData & { updatedAtM
             body: payloadStr,
             keepalive: true,
           }).catch(() => {});
+          dispatchedKeepalive = true;
         } else if (navigator.sendBeacon) {
           const blob = new Blob([payloadStr], { type: 'application/json' });
-          navigator.sendBeacon(CLOUDFLARE_D1_API_URL, blob);
+          dispatchedKeepalive = navigator.sendBeacon(CLOUDFLARE_D1_API_URL, blob);
         }
       }
     } catch {
-      // ignore
+      // fall through to offline queue
     }
+  }
+
+  if (!dispatchedKeepalive) {
+    enqueueForLaterFlush();
   }
 }
 

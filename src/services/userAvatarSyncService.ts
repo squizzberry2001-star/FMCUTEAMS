@@ -56,7 +56,7 @@ export function getLocalCustomAvatars(): Record<string, CustomUserAvatar> {
     console.warn('Failed to parse local custom avatars:', err);
   }
 
-  // Also check currently logged-in user session if it has a real avatar
+  // Also check currently logged-in user session if it has a real avatar (updatedAtMs: 0 so real cloud avatars always win)
   try {
     const savedUserRaw = localStorage.getItem('fmcu_user_session_v3');
     if (savedUserRaw) {
@@ -68,7 +68,7 @@ export function getLocalCustomAvatars(): Record<string, CustomUserAvatar> {
             userName: u.name,
             userEmail: u.email,
             avatar: u.avatar,
-            updatedAtMs: Date.now(),
+            updatedAtMs: 0,
           };
         }
       }
@@ -77,29 +77,31 @@ export function getLocalCustomAvatars(): Record<string, CustomUserAvatar> {
     // ignore
   }
 
-  // Also check fmcu_users_v5
-  try {
-    const savedUsersRaw = localStorage.getItem('fmcu_users_v5');
-    if (savedUsersRaw) {
-      const list = JSON.parse(savedUsersRaw);
-      if (Array.isArray(list)) {
-        list.forEach((u: any) => {
-          if (u?.name && isCustomOrRealAvatar(u.avatar)) {
-            const key = u.name.trim().toLowerCase();
-            if (!result[key] || !result[key].avatar) {
-              result[key] = {
-                userName: u.name,
-                userEmail: u.email,
-                avatar: u.avatar,
-                updatedAtMs: Date.now(),
-              };
+  // Also check fmcu_users_v6 and legacy fmcu_users_v5 (updatedAtMs: 0 fallback)
+  for (const storageKey of ['fmcu_users_v6', 'fmcu_users_v5']) {
+    try {
+      const savedUsersRaw = localStorage.getItem(storageKey);
+      if (savedUsersRaw) {
+        const list = JSON.parse(savedUsersRaw);
+        if (Array.isArray(list)) {
+          list.forEach((u: any) => {
+            if (u?.name && isCustomOrRealAvatar(u.avatar)) {
+              const key = u.name.trim().toLowerCase();
+              if (!result[key] || !result[key].avatar) {
+                result[key] = {
+                  userName: u.name,
+                  userEmail: u.email,
+                  avatar: u.avatar,
+                  updatedAtMs: 0,
+                };
+              }
             }
-          }
-        });
+          });
+        }
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   return result;
@@ -127,27 +129,29 @@ export function saveCustomUserAvatarLocally(
 
     localStorage.setItem(LOCAL_CUSTOM_AVATARS_KEY, JSON.stringify(current));
 
-    // Also update fmcu_users_v5 if present
-    try {
-      const savedUsersRaw = localStorage.getItem('fmcu_users_v5');
-      if (savedUsersRaw) {
-        const list = JSON.parse(savedUsersRaw);
-        if (Array.isArray(list)) {
-          let modified = false;
-          const nextList = list.map((u: any) => {
-            if (u?.name && isSamePersonName(u.name, userName)) {
-              modified = true;
-              return { ...u, avatar: avatarData };
+    // Update both fmcu_users_v6 and legacy fmcu_users_v5 if present
+    for (const storageKey of ['fmcu_users_v6', 'fmcu_users_v5']) {
+      try {
+        const savedUsersRaw = localStorage.getItem(storageKey);
+        if (savedUsersRaw) {
+          const list = JSON.parse(savedUsersRaw);
+          if (Array.isArray(list)) {
+            let modified = false;
+            const nextList = list.map((u: any) => {
+              if (u?.name && isSamePersonName(u.name, userName)) {
+                modified = true;
+                return { ...u, avatar: avatarData };
+              }
+              return u;
+            });
+            if (modified) {
+              localStorage.setItem(storageKey, JSON.stringify(nextList));
             }
-            return u;
-          });
-          if (modified) {
-            localStorage.setItem('fmcu_users_v5', JSON.stringify(nextList));
           }
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
     // Broadcast update across tabs
@@ -205,7 +209,7 @@ export async function fetchCustomAvatarsFromCloud(): Promise<Record<string, Cust
               userName: item.userName,
               userEmail: item.userEmail,
               avatar: item.avatar,
-              updatedAtMs: item.updatedAtMs || Date.now(),
+              updatedAtMs: item.updatedAtMs || 1,
             };
             hasNew = true;
           }
@@ -229,6 +233,7 @@ export async function fetchCustomAvatarsFromCloud(): Promise<Record<string, Cust
 
 /**
  * Push user's custom avatar to Cloud Vault so every device immediately sees it.
+ * Reads and merges live cloud avatars FIRST so we NEVER wipe other users' avatars on partial cache or timeout!
  */
 export async function pushCustomAvatarToCloud(
   userName: string,
@@ -241,11 +246,63 @@ export async function pushCustomAvatarToCloud(
   saveCustomUserAvatarLocally(userName, avatarData, userEmail);
 
   try {
+    // 1. Read authoritative cloud collection before writing (abort if read fails so we never overwrite!)
+    const getRes = await fetch(GAS_VAULT_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'db_get_collection',
+        collection: 'user_avatars',
+      }),
+    });
+    if (!getRes.ok) return false;
+    const getJson = await getRes.json().catch(() => null);
+    if (!getJson || getJson.status !== 'SUCCESS') {
+      return false;
+    }
+
+    const mergedMap: Record<string, CustomUserAvatar> = {};
+    const cloudRaw = getJson.data;
+    const cloudItems: CustomUserAvatar[] = Array.isArray(cloudRaw)
+      ? cloudRaw
+      : cloudRaw && typeof cloudRaw === 'object'
+        ? Object.values(cloudRaw)
+        : [];
+
+    cloudItems.forEach((item) => {
+      if (item?.userName && isCustomOrRealAvatar(item.avatar)) {
+        const k = item.userName.trim().toLowerCase();
+        mergedMap[k] = {
+          userName: item.userName,
+          userEmail: item.userEmail,
+          avatar: item.avatar,
+          updatedAtMs: item.updatedAtMs || 1,
+        };
+      }
+    });
+
+    // Merge local entries (only when newer) and guarantee current user's fresh avatar wins
     const currentLocal = getLocalCustomAvatars();
+    Object.entries(currentLocal).forEach(([k, item]) => {
+      if (!item?.userName || !isCustomOrRealAvatar(item.avatar)) return;
+      const existing = mergedMap[k];
+      if (!existing || (item.updatedAtMs || 0) >= (existing.updatedAtMs || 0)) {
+        mergedMap[k] = item;
+      }
+    });
+
+    const targetKey = userName.trim().toLowerCase();
+    mergedMap[targetKey] = {
+      userName,
+      userEmail,
+      avatar: avatarData,
+      updatedAtMs: Math.max(Date.now(), (mergedMap[targetKey]?.updatedAtMs || 0) + 1),
+    };
+
     const payload = {
       action: 'db_save_collection',
       collection: 'user_avatars',
-      data: currentLocal,
+      data: mergedMap,
     };
 
     const res = await fetch(GAS_VAULT_API_URL, {
