@@ -16,7 +16,6 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import { NsoLink as Link, useParams } from '@nso/routerShim';
@@ -202,42 +201,6 @@ function QtyStepper({ value, onCommit }: { value: number; onCommit: (qty: number
       </button>
     </div>
   );
-}
-
-async function parseProductMasterExcel(file: File): Promise<ProductMasterItem[]> {
-  const XLSX = await import('xlsx');
-  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-  const items: ProductMasterItem[] = [];
-  workbook.SheetNames.forEach((sheetName) => {
-    const sheet = workbook.Sheets[sheetName];
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-      header: 1,
-      defval: '',
-    }) as unknown as unknown[][];
-    const headerIndex = rows.findIndex((row) =>
-      row
-        .map((cell) => String(cell).toLowerCase())
-        .some((cell) => cell.includes('article') || cell.includes('description'))
-    );
-    const header = headerIndex >= 0 ? rows[headerIndex].map((cell) => String(cell).toLowerCase()) : [];
-    const articleIndex = header.findIndex((cell) => cell.includes('article'));
-    const nameIndex = header.findIndex(
-      (cell) => cell.includes('description') || cell.includes('produk') || cell.includes('nama')
-    );
-    const startRow = headerIndex >= 0 ? headerIndex + 1 : 0;
-    rows.slice(startRow).forEach((row, rowIndex) => {
-      const article = String((articleIndex >= 0 ? row[articleIndex] : row[1]) ?? '')
-        .replace(/\.0$/, '')
-        .trim();
-      const name = String((nameIndex >= 0 ? row[nameIndex] : row[2]) ?? '').trim();
-      if (!article || !name || name.toLowerCase().includes('nama menu')) return;
-      if (!/^\d+/.test(article)) return;
-      const category = sheetName.toLowerCase().includes('bev') ? 'Beverage' : 'Kitchen';
-      items.push({ id: `master_${category}_${article}_${items.length + rowIndex}`, category, article, name });
-    });
-  });
-  const dedup = new Map(items.map((item) => [`${item.category}-${item.article}-${item.name}`, item]));
-  return Array.from(dedup.values());
 }
 
 export default function ProductAdminPage() {
@@ -524,21 +487,6 @@ export default function ProductAdminPage() {
     showToast('Produk dihapus', 'info', 2000);
   }
 
-  async function handleMasterUpload(file: File | null) {
-    if (!file || !report) return;
-    setBusyLabel('Membaca master produk Excel...');
-    try {
-      const master = await parseProductMasterExcel(file);
-      if (!master.length) throw new Error('Master produk tidak ditemukan di Excel.');
-      patch((r) => ({ ...r, productMaster: master }));
-      showToast(`Master produk berhasil diupload (${master.length} item)`, 'success', 2800);
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Upload master produk gagal.', 'error', 4000);
-    } finally {
-      setBusyLabel('');
-    }
-  }
-
   async function printProductList() {
     if (!report) return;
     setBusyLabel('Membuat Reservasi List...');
@@ -714,19 +662,6 @@ export default function ProductAdminPage() {
           </div>
 
           <div className="nso-prd-quick-actions">
-            <label className="nso-v3-icon-btn compact" style={{ cursor: 'pointer' }} title="Upload Master Excel">
-              <Upload size={13} />
-              <span>Upload Excel</span>
-              <input
-                hidden
-                type="file"
-                accept=".xlsx,.xls"
-                onChange={(event) => {
-                  void handleMasterUpload(event.target.files?.[0] ?? null);
-                  event.target.value = '';
-                }}
-              />
-            </label>
             <button
               type="button"
               className="nso-v3-icon-btn compact"
